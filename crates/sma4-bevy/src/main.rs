@@ -313,6 +313,7 @@ fn main() -> AppExit {
                 spade::SpadePlugin,
                 title::TitlePlugin,
                 castle::CastlePlugin,
+                audio::AudioPlugin,
             ));
     }
     app.run()
@@ -323,7 +324,6 @@ fn spawn_camera(mut commands: Commands) {
         Camera2d,
         Msaa::Off,
         // Always show (at least) the GBA's 240x160, whatever size the window ends up.
-                audio::AudioPlugin,
         Projection::Orthographic(OrthographicProjection {
             scaling_mode: ScalingMode::AutoMin { min_width: SCREEN_W as f32, min_height: SCREEN_H as f32 },
             ..OrthographicProjection::default_2d()

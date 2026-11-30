@@ -1225,10 +1225,8 @@ fn extract_item(
         height: 16,
         pixels: px,
     }
-    .write_png(&growth_item_path(out_dir))
-    .map_err(|e| ExtractError(e.to_string()))?;
-    println!("  growth item");
-    Ok(())
+    .write_png(path)
+    .map_err(|e| ExtractError(e.to_string()))
 }
 
 /// Walker frames side by side in 16x16 cells.

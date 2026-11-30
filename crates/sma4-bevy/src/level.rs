@@ -396,8 +396,6 @@ fn load_pending_level(
     level_res.0 = level;
 }
 
-/// Pushes cells the game changed (hit blocks, collected coins) into the tilemaps; redraws
-/// everything when the level was restored (a new attempt from the map).
 /// A pipe led to the level's other area (0x08005690): load it and come out of its pipe.
 /// Without the area's asset, the player just climbs back out.
 fn load_pending_area(
@@ -509,6 +507,8 @@ fn follow_area(
     level_res.0 = level;
 }
 
+/// Pushes cells the game changed (hit blocks, collected coins) into the tilemaps; redraws
+/// everything when the level was restored (a new attempt from the map).
 fn sync_tiles(
     mut game: ResMut<GameRes>,
     mut generation: Local<u32>,
@@ -614,16 +614,6 @@ fn sync_bumps(
         let y = -((b.ty * 16 + 8) as f32) + (b.lift / SUB) as f32;
         commands.spawn((BumpSprite, Sprite::from_image(image), Transform::from_xyz(x, y, Z_BUMP)));
     }
-}
-
-fn sync_items(mut commands: Commands, game: Res<GameRes>, art: Res<ItemArt>, old: Query<Entity, With<ItemSprite>>) {
-    for e in &old {
-        commands.entity(e).despawn();
-    }
-    for item in &game.0.items {
-        let leaf = item.kind == sma4_core::blocks::LEAF;
-        let image = match item.kind {
-            sma4_core::blocks::LEAF => &art.leaf,
     // Grab blocks (object 0x5C) look like the cell they came out of (metatile 0x32).
     for e in game.0.enemies.iter().filter(|e| e.kind == sma4_core::enemies::GRAB_BLOCK) {
         if matches!(e.state, sma4_core::enemies::EnemyState::Puff(_)) {
@@ -633,11 +623,23 @@ fn sync_items(mut commands: Commands, game: Res<GameRes>, art: Res<ItemArt>, old
         let (x, y) = e.px();
         commands.spawn((BumpSprite, Sprite::from_image(image), Transform::from_xyz((x + 8) as f32, -((y + 8) as f32), Z_GRAB_BLOCK)));
     }
-            sma4_core::blocks::FIRE_FLOWER => &art.flower,
-            sma4_core::blocks::STAR => &art.star,
+}
+
 /// A carried or thrown grab block: with the enemies (0x08043060 draws it as an object).
 const Z_GRAB_BLOCK: f32 = 8.0;
 
+fn sync_items(mut commands: Commands, game: Res<GameRes>, art: Res<ItemArt>, old: Query<Entity, With<ItemSprite>>) {
+    for e in &old {
+        commands.entity(e).despawn();
+    }
+    for item in &game.0.items {
+        let leaf = item.kind == sma4_core::blocks::LEAF;
+        let image = match item.kind {
+            sma4_core::blocks::LEAF => &art.leaf,
+            sma4_core::blocks::FIRE_FLOWER => &art.flower,
+            sma4_core::blocks::STAR => &art.star,
+            // Without its art (an older extraction) the 1-Up shows as a mushroom.
+            sma4_core::blocks::ONE_UP if art.one_up.is_some() => &art.one_up,
             _ => &art.mushroom,
         };
         let Some(image) = image else { continue };
@@ -648,8 +650,6 @@ const Z_GRAB_BLOCK: f32 = 8.0;
         sprite.flip_x = leaf && item.vx > 0;
         commands.spawn((
             ItemSprite,
-            // Without its art (an older extraction) the 1-Up shows as a mushroom.
-            sma4_core::blocks::ONE_UP if art.one_up.is_some() => &art.one_up,
             sprite,
             Transform::from_xyz((x + 8) as f32, -((y + 8) as f32), z),
         ));
@@ -925,6 +925,7 @@ fn sync_background(
 fn load_item_art(mut commands: Commands, dir: Res<crate::AssetDir>, mut images: ResMut<Assets<Image>>) {
     let mut load = |path: std::path::PathBuf| crate::player::load_cells(&path, 16, 16, &mut images).into_iter().next();
     let mushroom = load(sma4_assets::growth_item_path(&dir.0));
+    let one_up = load(sma4_assets::one_up_path(&dir.0));
     let leaf = load(sma4_assets::leaf_path(&dir.0));
     let flower = load(sma4_assets::fire_flower_path(&dir.0));
     let star = load(sma4_assets::star_path(&dir.0));
@@ -935,7 +936,6 @@ fn load_item_art(mut commands: Commands, dir: Res<crate::AssetDir>, mut images: 
 /// For now: column `tx`, standing on the lowest surface (normally the ground).
 /// Where a level starts (0x08014F20): the header's start y (top of the 32 px frame, so a
 /// small player's box is 16 px lower); x near the left edge, like `--spawn-col 2`.
-    let one_up = load(sma4_assets::one_up_path(&dir.0));
 // TODO(re): the start x is set outside the level loader; SMB3 starts at x 0x18.
 fn start_point(level: &LevelAsset) -> (i32, i32) {
     (2 * sma4_core::level::TILE_PX + 2, level.start_y as i32 + 32 - 16)

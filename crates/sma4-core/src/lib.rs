@@ -44,11 +44,11 @@ pub mod water;
 /// the 9th (0x080488E4 caps +0x107 at 8).
 const FIRE_POPUP: u8 = 5;
 const STAR_CHAIN_MAX: u16 = 8;
-
 /// A grab block breaking (0x080518A8).
 const SOUND_BLOCK_BREAK: u8 = 0x5D;
 /// The P-switch timer once pressed (0x08026C8C: 0x84 becomes 0x7F).
 const PSWITCH_TIME: u8 = 0x7F;
+
 pub use blocks::{Bump, CoinPop, HitFrom, HitOutcome, Item, ItemPhase};
 pub use coins::Sparkle;
 pub use enemies::{Contact, Enemy, EnemyState, Spawner};
@@ -237,12 +237,6 @@ pub struct Game {
     /// entered from the map by 0x08017170): (level id, cell, used metatile). The object
     /// stream loaders (0x08017FC0) put them back used when their area is loaded again.
     hidden_used: Vec<(u16, (i32, i32), u16)>,
-    /// The ball was touched: the clock tally (`goal::tally`) and the frames to the map.
-    pub fortress_clear: Option<goal::ClockTally>,
-    /// 0x03003D0F set by Boom Boom's burst or the opened chest: the clock (0x080044B8) holds.
-    clock_stopped: bool,
-    /// The castle's tables and messages (`sma4_assets::CastleAsset`); without them the
-    /// throne room is an empty room.
     /// The airship's stormy sky (scene 2: its cloud bands, lightning and front clouds).
     pub sky: Option<sky::Sky>,
     /// Sound effects started this frame, as the ROM's sound ids (0x080E7D54's argument).
@@ -256,6 +250,12 @@ pub struct Game {
     camera_limits: (Option<i32>, Option<i32>),
     /// Boom Boom's intro holds the player (+0x40 = 0xFF).
     boss_freeze: bool,
+    /// The ball was touched: the clock tally (`goal::tally`) and the frames to the map.
+    pub fortress_clear: Option<goal::ClockTally>,
+    /// 0x03003D0F set by Boom Boom's burst or the opened chest: the clock (0x080044B8) holds.
+    clock_stopped: bool,
+    /// The castle's tables and messages (`sma4_assets::CastleAsset`); without them the
+    /// throne room is an empty room.
     pub castle_data: Option<std::sync::Arc<sma4_assets::CastleAsset>>,
     /// The King's throne room (list type 0x1A9).
     pub throne: Option<castle::Throne>,
@@ -339,16 +339,18 @@ impl Game {
         self.start = Some((level.clone(), enemies.to_vec()));
         self.dying = None;
         self.level = level;
+        // The deck's scene 2 (0x080247C4 -> 0x08024650) starts its sky.
+        self.sky = (self.level.start_kind == airship::LANDING_KIND).then(sky::Sky::default);
         self.spawner = Spawner::new(enemies);
         self.enemies.clear();
         self.fireballs.clear();
         self.micro_goombas.clear();
         self.player_fireballs.clear();
         self.boomerangs.clear();
-        // The deck's scene 2 (0x080247C4 -> 0x08024650) starts its sky.
-        self.sky = (self.level.start_kind == airship::LANDING_KIND).then(sky::Sky::default);
         self.hammers.clear();
         self.debris.clear();
+        self.pswitch = 0;
+        self.hidden_used.clear();
         self.goomba_pipes.clear();
         self.ship = ship::Ship::default();
         self.scroll_step = (0, 0);
@@ -364,8 +366,6 @@ impl Game {
         self.goal_spawn = enemies.iter().find(|e| e.kind == goal::GOAL).map(|e| goal::spawn_px(e.col, e.row));
         self.goal = None;
         self.goal_camera = None;
-        self.pswitch = 0;
-        self.hidden_used.clear();
         self.end_coins.clear();
         self.end_coin_chain = 0;
         self.pipe = None;
@@ -427,15 +427,8 @@ impl Game {
         let airship = self.world_map.as_ref().is_none_or(|m| m.objects.slots[0].kind != 0);
         self.throne = match &self.castle_data {
             Some(d) if enemies.iter().any(|e| e.kind == castle::THRONE) => Some(castle::Throne::new(d, world, airship)),
-        let hidden = std::mem::take(&mut self.hidden_used);
             _ => None,
         };
-        for &(id, (tx, ty), m) in &hidden {
-            if id == self.level.id {
-                self.level.set(tx, ty, m);
-            }
-        }
-        self.hidden_used = hidden;
         if let Some(t) = &self.throne {
             self.obj_sprites = t.sprites();
         }
@@ -474,8 +467,15 @@ impl Game {
     pub fn enter_area(&mut self, level: Level, enemies: &[sma4_assets::EnemySpawn], to: &AreaRequest) {
         let (start, spawn, player) = (self.start.take(), self.spawn, self.player);
         let coins = (self.level_coins, self.coin_quota, self.coin_reward, self.advance_taken);
+        let hidden = std::mem::take(&mut self.hidden_used);
         self.enter_level(level, spawn, enemies);
         (self.level_coins, self.coin_quota, self.coin_reward, self.advance_taken) = coins;
+        for &(id, (tx, ty), m) in &hidden {
+            if id == self.level.id {
+                self.level.set(tx, ty, m);
+            }
+        }
+        self.hidden_used = hidden;
         self.start = start;
         self.player = player;
         // The camera the ROM sets on arrival (0x08005290); an autoscroll starting there
@@ -903,51 +903,6 @@ impl Game {
         done
     }
 
-    /// Coins and debris from a block hit.
-    fn block_outcome(&mut self, tx: i32, ty: i32, outcome: HitOutcome) {
-        let coin = match outcome {
-            HitOutcome::Coin => true,
-            HitOutcome::Broken { coin } => {
-                // 0x080A0024: 10 points (0x030038AC = 1) and the pieces.
-                self.status.add_score(1);
-                self.debris.push(blocks::BrickDebris::new(tx, ty));
-                coin
-            }
-            // 0x080A0234: the puff on the cell above, where the P-switch now sits.
-            HitOutcome::Switch => {
-                self.puffs.push(fortress::Puff::new((tx * level::TILE_PX, (ty - 1) * level::TILE_PX)));
-                false
-            }
-            HitOutcome::Item | HitOutcome::Nothing | HitOutcome::Hidden => false,
-        };
-        if coin {
-            self.status.add_coin();
-            self.level_coins = self.level_coins.wrapping_add(1);
-            self.coin_pops.push(CoinPop::new(tx, ty));
-        }
-    }
-
-    /// One frame of the course clear: the player walks off, coins pay out, the goal runs
-    /// its texts and clock tally; then back to the map.
-    fn step_course_clear(&mut self, camera: (i32, i32)) {
-        let stop = Goal::player_stopped(&self.player, camera);
-        self.player.goal_walk(&self.level, self.frame, stop);
-        self.skid_dust.step(&self.player);
-        let (level, frame) = (&mut self.level, self.frame);
-        let player = &mut self.player;
-        self.bumps.retain_mut(|b| !b.step(level, player, false).1);
-        let (level, player) = (&*level, &self.player);
-        self.enemies.retain_mut(|e| e.step(level, player, frame));
-        self.coin_pops.retain_mut(|c| c.step());
-        self.sparkles.retain_mut(|s| s.step(frame));
-        let mut paid = Vec::new();
-        self.end_coins.retain_mut(|c| {
-            let alive = c.step();
-            if !alive {
-                paid.push(c.px());
-            }
-            alive
-        });
     /// 0x0809E40C's probes 2, 1, 0 (probe 3, the upper wall one, never grabs) on the grab
     /// block's cell (code 0x32) with B pressed and nothing carried (0x0809A450 ->
     /// 0x0809A63C): the cell takes tile change 2 and the block is held (`Enemy::grab_block`).
@@ -1009,7 +964,7 @@ impl Game {
         }
     }
 
-        for (x, y) in paid {
+    /// Coins and debris from a block hit.
     /// The P-switch (0x0809A450): the player's feet probe (probe 0, the frame's (8, 32))
     /// on it flattens it (tile change 9, a puff, sound 0x67) and starts the swap: 0x84,
     /// which 0x08026C8C turns into 0x7F the next frame; 0x08094AB4 then counts it down on
@@ -1031,6 +986,51 @@ impl Game {
         self.level.set_pswitch(self.pswitch != 0);
     }
 
+    fn block_outcome(&mut self, tx: i32, ty: i32, outcome: HitOutcome) {
+        let coin = match outcome {
+            HitOutcome::Coin => true,
+            HitOutcome::Broken { coin } => {
+                // 0x080A0024: 10 points (0x030038AC = 1) and the pieces.
+                self.status.add_score(1);
+                self.debris.push(blocks::BrickDebris::new(tx, ty));
+                coin
+            }
+            // 0x080A0234: the puff on the cell above, where the P-switch now sits.
+            HitOutcome::Switch => {
+                self.puffs.push(fortress::Puff::new((tx * level::TILE_PX, (ty - 1) * level::TILE_PX)));
+                false
+            }
+            HitOutcome::Item | HitOutcome::Nothing | HitOutcome::Hidden => false,
+        };
+        if coin {
+            self.status.add_coin();
+            self.level_coins = self.level_coins.wrapping_add(1);
+            self.coin_pops.push(CoinPop::new(tx, ty));
+        }
+    }
+
+    /// One frame of the course clear: the player walks off, coins pay out, the goal runs
+    /// its texts and clock tally; then back to the map.
+    fn step_course_clear(&mut self, camera: (i32, i32)) {
+        let stop = Goal::player_stopped(&self.player, camera);
+        self.player.goal_walk(&self.level, self.frame, stop);
+        self.skid_dust.step(&self.player);
+        let (level, frame) = (&mut self.level, self.frame);
+        let player = &mut self.player;
+        self.bumps.retain_mut(|b| !b.step(level, player, false).1);
+        let (level, player) = (&*level, &self.player);
+        self.enemies.retain_mut(|e| e.step(level, player, frame));
+        self.coin_pops.retain_mut(|c| c.step());
+        self.sparkles.retain_mut(|s| s.step(frame));
+        let mut paid = Vec::new();
+        self.end_coins.retain_mut(|c| {
+            let alive = c.step();
+            if !alive {
+                paid.push(c.px());
+            }
+            alive
+        });
+        for (x, y) in paid {
             self.status.add_coin();
             let kind = (goal::COIN_POPUP + self.end_coin_chain).min(status::POPUP_1UP as u16) as u8;
             self.status.popup(x, y, kind);
@@ -1182,16 +1182,31 @@ impl Game {
         let camera_y = self.camera().1;
         let hits = self.ship.step_balls(&view, autoscroll, &self.player, camera_y);
         for (x, y) in &hits.stomped {
+            self.sounds.push(ship::SOUND_STOMP);
             self.player.vy = ship::BALL_BOUNCE;
             self.player.on_ground = false;
             // 0x0808C8E0 -> 0x0808C850(5, 0x0809347C): the stomp chain's popup.
             self.status.ball_popup(*x, *y, self.player.stomp_chain, camera_y);
             self.player.stomp_chain += 1;
         }
+        let shells = self.ship.hit_shells(&mut self.enemies, &view);
+        for &((x, y), chain) in &shells.popups {
+            self.status.chain_popup(x, y, chain);
+        }
+        if let Some((x, y)) = shells.star {
+            self.hit_star = Some(wand::HitStar { x, y, timer: wand::HIT_STAR_TIME });
+        }
+        self.sounds.extend(shells.sounds);
+        self.player.carrying = self.enemies.iter().any(|e| matches!(e.state, EnemyState::Carried(_)));
         self.ship.step_propellers(view.camera.0);
         self.obj_sprites = self.ship.sprites(&view, &self.enemies);
         let rand = self.rng.bytes();
         self.ship.step_guns(&view, &rand, &self.player, &mut self.enemies);
+        if self.ship.fired {
+            self.sounds.push(ship::SOUND_SHOT);
+        }
+        // 0x08028478 after the generators: the rotating cannon's barrel turns.
+        self.ship.turn_barrel(&mut self.level);
         hits.hurt && !hidden
     }
 
@@ -1219,31 +1234,16 @@ impl Game {
             self.player.on_ground = false;
         }
         if let Some(vx) = ev.push {
-            self.sounds.push(ship::SOUND_STOMP);
             self.player.vx = vx;
             // 0x080735DC: +0x70 = 8 (`Player::push_timer`).
             self.player.push_timer = larry::PUSH_TIME;
         }
         // 0x03003D0F = 0x81: the clock stops; objects in slots 4..0 become puffs.
         if ev.beaten {
-        let shells = self.ship.hit_shells(&mut self.enemies, &view);
-        for &((x, y), chain) in &shells.popups {
-            self.status.chain_popup(x, y, chain);
-        }
-        if let Some((x, y)) = shells.star {
-            self.hit_star = Some(wand::HitStar { x, y, timer: wand::HIT_STAR_TIME });
-        }
-        self.sounds.extend(shells.sounds);
-        self.player.carrying = self.enemies.iter().any(|e| matches!(e.state, EnemyState::Carried(_)));
             self.clock_stopped = true;
             self.enemies.iter_mut().for_each(enemies::Enemy::larry_beaten);
         }
         for f in &mut self.player_fireballs {
-        if self.ship.fired {
-            self.sounds.push(ship::SOUND_SHOT);
-        }
-        // 0x08028478 after the generators: the rotating cannon's barrel turns.
-        self.ship.turn_barrel(&mut self.level);
             if f.live() && l.fireball(f.px()) {
                 f.hit();
             }
@@ -1992,6 +1992,9 @@ impl Game {
         }
         let was_left = self.player.facing_left;
         let head_hit = if frozen || landing { None } else { self.player.step(held, pressed, &self.level, self.frame) };
+        if !frozen && !landing {
+            self.try_grab_block(pressed);
+        }
         self.player.step_hold(was_left);
         // Tile 0x79 on an idle Advance Coin's cell (0x080750F0) for everything else.
         let camera = self.camera();
@@ -2058,9 +2061,6 @@ impl Game {
             self.p_blink = self.p_blink.wrapping_sub(1);
         }
         // Blocks react the same to a head hit and to the raccoon's tail (0x0809A748); the
-        if !frozen && !landing {
-            self.try_grab_block(pressed);
-        }
         // feet probe bumps note blocks the player stands on.
         let hits = head_hit
             .map(|t| (t, HitFrom::Below, true))
@@ -2077,6 +2077,9 @@ impl Game {
             {
                 self.block_outcome(tx, ty, outcome);
                 if let Some(bump) = bump {
+                    if outcome == HitOutcome::Hidden {
+                        self.hidden_used.push((self.level.id, (tx, ty), bump.final_metatile));
+                    }
                     if head {
                         self.player.vy = blocks::HEAD_BUMP_PUSH;
                     }
@@ -2131,6 +2134,11 @@ impl Game {
         });
         for (kind, (x, y)) in taken {
             match kind {
+                // A 1-UP popup (the life comes with it, 0x08093A48).
+                blocks::ONE_UP => {
+                    self.status.popup(x, y, status::POPUP_1UP);
+                    continue;
+                }
                 blocks::LEAF => self.player.leaf(),
                 blocks::FIRE_FLOWER => self.player.fire_flower(),
                 blocks::STAR => self.player.starman(),
@@ -2138,20 +2146,23 @@ impl Game {
             }
             self.status.popup(x, y, 9);
         }
+        self.step_pswitch();
 
         self.invulnerable = self.invulnerable.saturating_sub(1);
         let before = self.enemies.len();
         // Autoscroll (0x08092BF0, after the player and the objects): held while the player
         // is busy (transforming).
-                    if outcome == HitOutcome::Hidden {
-                        self.hidden_used.push((self.level.id, (tx, ty), bump.final_metatile));
-                    }
         if !self.player.transforming()
             && let (Some(a), Some(scripts)) = (&mut self.autoscroll, &self.autoscroll_scripts)
         {
             let before = a.camera().0;
             let before_y = a.camera().1;
             a.step(scripts);
+            if a.stepped
+                && let Some(sky) = &mut self.sky
+            {
+                sky.autoscroll_step(self.status.world.saturating_sub(1));
+            }
             self.scroll_step = (a.camera().0 - before, a.camera().1 - before_y);
             let speed = a.vx * player::UNIT;
             if self.landing.is_some() {
@@ -2199,17 +2210,7 @@ impl Game {
         // 0x08076C94: none once one has been hit in this level (+0xE67).
         if self.progress != 0 && !self.advance_taken {
             self.advance_coins.extend(coins.iter().map(advance_coin::AdvanceCoin::spawn));
-            if a.stepped
-                && let Some(sky) = &mut self.sky
-            {
-                sky.autoscroll_step(self.status.world.saturating_sub(1));
-            }
         }
-                // A 1-UP popup (the life comes with it, 0x08093A48).
-                blocks::ONE_UP => {
-                    self.status.popup(x, y, status::POPUP_1UP);
-                    continue;
-                }
         self.step_advance_coins();
         for (i, e) in self.enemies.iter_mut().enumerate().skip(before) {
             e.init_random(self.rng.byte(i));
@@ -2217,7 +2218,6 @@ impl Game {
         // Generators run before the objects (0x08090448).
         for i in 0..self.goomba_pipes.len() {
             let room = self.enemies.iter().filter(|e| e.from_pipe).count() < enemies::PIPE_GOOMBA_SLOTS;
-        self.step_pswitch();
             if let Some(e) = self.goomba_pipes[i].step(&self.player, room) {
                 self.enemies.push(e);
             }
@@ -2231,6 +2231,10 @@ impl Game {
             e.rand = self.rng.byte(i);
         }
         let b_held = held.contains(Buttons::B);
+        // 0x0805432C -> 0x080542D4: while the autoscroll runs (+0xCC4) and the scroll mode
+        // (0x03003CB2) is not 1, a Bullet Bill with no floor probe (+0x13 bit 2; it only
+        // moves across, 0x08049DE0, so never set) moves with its y step (0x03003876).
+        let carry_dy = if self.autoscroll.is_some() && self.level.camera.mode != 1 { self.scroll_step.1 } else { 0 };
         self.enemies.retain_mut(|e| {
             e.spits_twice = twice;
             let gone = if e.kind == ship::BULLET_BILL { e.leaves(camera.0, frame) } else { e.from_pipe && e.off_screen(camera) };
@@ -2276,10 +2280,6 @@ impl Game {
                 b.slot = slot;
                 self.boomerangs.push(b);
             }
-        // 0x0805432C -> 0x080542D4: while the autoscroll runs (+0xCC4) and the scroll mode
-        // (0x03003CB2) is not 1, a Bullet Bill with no floor probe (+0x13 bit 2; it only
-        // moves across, 0x08049DE0, so never set) moves with its y step (0x03003876).
-        let carry_dy = if self.autoscroll.is_some() && self.level.camera.mode != 1 { self.scroll_step.1 } else { 0 };
             // 0x08068A84 -> 0x0808C8FC: the same.
             let taken: Vec<u8> = self
                 .boomerangs
@@ -2364,6 +2364,7 @@ impl Game {
         }
         // Sliding shells bump blocks they run into, like the player's head (0x08042EF8).
         let walls: Vec<(i32, i32)> = self.enemies.iter().filter_map(|e| e.wall_hit).collect();
+        self.shatter_grab_blocks();
         for (tx, ty) in walls {
             if self.bumps.len() < MAX_BUMPS
                 && let Some((bump, outcome)) = blocks::hit_block(&mut self.level, &self.player, tx, ty, HitFrom::Side)
@@ -2443,7 +2444,14 @@ impl Game {
         if self.step_ship(hidden) {
             hurt = true;
         }
-        self.shatter_grab_blocks();
+        // 0x08028C78 -> 0x080263C0, and the VBlank's 0x080008C8.
+        if let Some(sky) = &mut self.sky {
+            sky.step(self.rng.byte(0), self.dying.is_none());
+            sky.move_front();
+            if sky.thunder {
+                self.sounds.push(sky::SOUND_THUNDER);
+            }
+        }
         self.step_wand();
         if hurt {
             self.hurt();
@@ -2594,93 +2602,6 @@ mod tests {
         top
     }
 
-    #[test]
-    fn landing_on_a_note_block_bounces_the_player_and_a_bounces_it_higher() {
-        let low = bounce_height(false);
-        let high = bounce_height(true);
-        assert!(high < low - 32, "A during the bounce: {high} vs {low}");
-    }
-
-    /// A big player gets a Super Leaf; it pops up, sways down and makes the player a raccoon.
-    #[test]
-    fn big_player_gets_a_leaf_that_sways_down_and_makes_a_raccoon() {
-        let block = (4, 5);
-        let mut g = Game::new();
-        let ground = 9 * TILE_PX - 16;
-        g.enter_level(block_level(block), (block.0 as i32 * TILE_PX + 2, ground), &[]);
-        g.player.set_form(Form::Big);
-        for _ in 0..60 {
-            g.step(Buttons::empty());
-        }
-        for _ in 0..12 {
-            g.step(Buttons::A);
-        }
-        assert_eq!(g.items.len(), 1);
-        assert_eq!(g.items[0].kind, blocks::LEAF);
-        let start_y = block.1 as i32 * TILE_PX;
-        let mut highest = g.items[0].px().1;
-        let mut xs = Vec::new();
-        for _ in 0..120 {
-            g.step(Buttons::empty());
-            if let Some(i) = g.items.first() {
-                highest = highest.min(i.px().1);
-                xs.push(i.px().0);
-            }
-        }
-        assert!(start_y - highest >= 30, "pops up about 33 px, got {}", start_y - highest);
-        let (lo, hi) = (*xs.iter().min().unwrap(), *xs.iter().max().unwrap());
-        assert!(hi - lo >= 16, "sways from side to side");
-        // It falls onto the player standing under the block.
-        for _ in 0..200 {
-            if g.player.form == Form::Raccoon {
-                break;
-            }
-            let leaf_x = g.items.first().map_or(0, |i| i.px().0);
-            let dir = if leaf_x > g.player.px().0 { Buttons::RIGHT } else { Buttons::LEFT };
-            g.step(dir);
-        }
-        assert_eq!(g.player.form, Form::Raccoon);
-        assert!(g.items.is_empty());
-    }
-
-    /// The raccoon's tail bumps a question block beside it (0x0809A748).
-    #[test]
-    fn tail_whip_bumps_a_block_beside_the_player() {
-        // Block on the ground row level with the tail probe (24 px below the frame top), in
-        // front of the player: by whip frame 9 the spin has turned the player around, so
-        // the probe (x + 22 facing left) points the way the player started facing.
-        let block = (8, 8);
-        let mut g = Game::new();
-        let ground = 9 * TILE_PX - 26;
-        g.enter_level(block_level(block), (7 * TILE_PX + 4, ground), &[]);
-        g.player.set_form(Form::Raccoon);
-        g.player.facing_left = false;
-        for _ in 0..30 {
-            g.step(Buttons::empty());
-        }
-        g.step(Buttons::B);
-        for _ in 0..20 {
-            g.step(Buttons::B);
-        }
-        assert_eq!(g.level.metatile(8, 8), Some(0x5F), "block used up");
-        assert_eq!(g.items.len(), 1, "it released its item");
-    }
-
-    #[test]
-    fn tail_whip_knocks_out_goombas_and_flips_koopas() {
-        let mut g = Game::new();
-        let ground = 9 * TILE_PX - 26;
-        g.enter_level(block_level((20, 2)), (8 * TILE_PX, ground), &[]);
-        g.player.set_form(Form::Raccoon);
-        g.player.facing_left = true;
-        for _ in 0..30 {
-            g.step(Buttons::empty());
-        }
-        let p = g.player;
-        let place = |kind, x: i32| {
-            let mut e = enemies::Enemy::spawn_at(kind, x, 8 * TILE_PX, &p);
-            e.vx = 0;
-            e
     /// A P-switch on the ground at column 6, a coin at 10 and a brick at 12 on the row above
     /// the ground.
     fn pswitch_level() -> Level {
@@ -2789,6 +2710,44 @@ mod tests {
     fn b_pulls_out_a_grab_block_that_puffs_away_when_held_too_long() {
         let mut g = Game::new();
         g.enter_level(grab_level(), (4 * TILE_PX, 9 * TILE_PX - 16), &[]);
+        g.screen = Screen::Level;
+        assert!(grab(&mut g), "grabbed");
+        assert_eq!(g.level.metatile(5, 8), Some(SKY), "the cell is empty");
+        let b = g.enemies.iter().find(|e| e.kind == enemies::GRAB_BLOCK).expect("the block");
+        assert_eq!(b.state, EnemyState::Carried(enemies::GRAB_BLOCK_LIFE));
+        let mut frames = 0;
+        while g.player.carrying {
+            g.step(Buttons::B);
+            frames += 1;
+            assert!(frames < 2000);
+        }
+        assert!(g.enemies.iter().any(|e| e.kind == enemies::GRAB_BLOCK && matches!(e.state, EnemyState::Puff(_))));
+        assert!(frames > enemies::GRAB_BLOCK_LIFE as u32, "{frames} frames");
+    }
+
+    /// 0x080436A0 throws it like a shell; at the wall (0x08042FF0 -> 0x08042EB4) it does not
+    /// turn but breaks (state 6 -> 0x08052034): gone, four pieces, sound 0x5D.
+    #[test]
+    fn a_thrown_grab_block_breaks_on_a_wall() {
+        let mut g = Game::new();
+        g.enter_level(grab_level(), (4 * TILE_PX, 9 * TILE_PX - 16), &[]);
+        g.screen = Screen::Level;
+        assert!(grab(&mut g));
+        g.player.facing_left = false;
+        g.step(Buttons::B);
+        g.step(Buttons::empty());
+        assert!(g.enemies.iter().any(|e| e.kind == enemies::GRAB_BLOCK && e.state == EnemyState::Kicked), "thrown");
+        let mut broke = false;
+        for _ in 0..120 {
+            g.step(Buttons::empty());
+            broke |= g.sounds.contains(&SOUND_BLOCK_BREAK);
+            if g.enemies.iter().all(|e| e.kind != enemies::GRAB_BLOCK) {
+                break;
+            }
+        }
+        assert!(broke && g.enemies.is_empty() && !g.debris.is_empty());
+    }
+
     #[test]
     fn landing_on_a_note_block_bounces_the_player_and_a_bounces_it_higher() {
         let low = bounce_height(false);
@@ -2876,44 +2835,6 @@ mod tests {
             let mut e = enemies::Enemy::spawn_at(kind, x, 8 * TILE_PX, &p);
             e.vx = 0;
             e
-        g.screen = Screen::Level;
-        assert!(grab(&mut g), "grabbed");
-        assert_eq!(g.level.metatile(5, 8), Some(SKY), "the cell is empty");
-        let b = g.enemies.iter().find(|e| e.kind == enemies::GRAB_BLOCK).expect("the block");
-        assert_eq!(b.state, EnemyState::Carried(enemies::GRAB_BLOCK_LIFE));
-        let mut frames = 0;
-        while g.player.carrying {
-            g.step(Buttons::B);
-            frames += 1;
-            assert!(frames < 2000);
-        }
-        assert!(g.enemies.iter().any(|e| e.kind == enemies::GRAB_BLOCK && matches!(e.state, EnemyState::Puff(_))));
-        assert!(frames > enemies::GRAB_BLOCK_LIFE as u32, "{frames} frames");
-    }
-
-    /// 0x080436A0 throws it like a shell; at the wall (0x08042FF0 -> 0x08042EB4) it does not
-    /// turn but breaks (state 6 -> 0x08052034): gone, four pieces, sound 0x5D.
-    #[test]
-    fn a_thrown_grab_block_breaks_on_a_wall() {
-        let mut g = Game::new();
-        g.enter_level(grab_level(), (4 * TILE_PX, 9 * TILE_PX - 16), &[]);
-        g.screen = Screen::Level;
-        assert!(grab(&mut g));
-        g.player.facing_left = false;
-        g.step(Buttons::B);
-        g.step(Buttons::empty());
-        assert!(g.enemies.iter().any(|e| e.kind == enemies::GRAB_BLOCK && e.state == EnemyState::Kicked), "thrown");
-        let mut broke = false;
-        for _ in 0..120 {
-            g.step(Buttons::empty());
-            broke |= g.sounds.contains(&SOUND_BLOCK_BREAK);
-            if g.enemies.iter().all(|e| e.kind != enemies::GRAB_BLOCK) {
-                break;
-            }
-        }
-        assert!(broke && g.enemies.is_empty() && !g.debris.is_empty());
-    }
-
         };
         // Tail box covers x + 17..+29 (facing left) and x - 12..x (facing right).
         let fx = p.centre().0 - 8;
