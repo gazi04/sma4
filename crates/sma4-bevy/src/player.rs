@@ -137,7 +137,7 @@ fn sync_sprite(
     transform.translation = Vec3::new(centre_x as f32, -((feet - PLAYER_H as i32 / 2) as f32), z);
     sprite.flip_x = !p.facing_left;
     // Blink while invulnerable after a hit.
-    let hidden = game.0.invulnerable > 0 && (game.0.invulnerable / 4) % 2 == 1;
+    let hidden = game.0.invulnerable > 0 && (game.0.invulnerable / 4) % 2 == 1 || game.0.player_hidden();
     sprite.color = if hidden { Color::NONE } else { Color::WHITE };
     match p.pose() {
         // 0x080A90C0: only the smoke, two 8x16 halves at the frame's x, 8 px below its top.

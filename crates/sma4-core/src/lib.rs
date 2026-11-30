@@ -290,6 +290,12 @@ pub struct Game {
     pub level_hidden: bool,
     /// BG colour 0 (BGR555) when a sequence sets it, instead of the level's backdrop.
     pub backdrop: Option<u16>,
+    /// After a world's castle (`ending`): the level's end, the throne room with the King
+    /// changed back, the Princess's letter and "WORLD n CLEAR!".
+    pub ending: Option<ending::Ending>,
+    /// The letter's and the save screen's video state and tables
+    /// (`sma4_assets::EndingAsset`); without them the castle's end goes back to the map.
+    pub ending_data: Option<std::sync::Arc<sma4_assets::EndingAsset>>,
 }
 
 /// Autoscroll kind of the crushing ceiling (row >> 4).
@@ -322,6 +328,8 @@ impl Game {
     }
 
     pub fn enter_level(&mut self, level: Level, spawn: (i32, i32), enemies: &[sma4_assets::EnemySpawn]) {
+        // The form the restored throne room's message is picked by (the spawn resets it).
+        let form = self.player.form.id();
         self.start = Some((level.clone(), enemies.to_vec()));
         self.dying = None;
         self.level = level;
@@ -423,6 +431,21 @@ impl Game {
         self.hidden_used = hidden;
         if let Some(t) = &self.throne {
             self.obj_sprites = t.sprites();
+        }
+        // The castle's end (0x08017170 loads the map node's level again): the room with the
+        // King changed back (`ending::Restored`) instead of the first visit's.
+        if matches!(self.ending, Some(ending::Ending::Leaving(_)))
+            && let (Some(data), Some(castle)) = (&self.ending_data, &self.castle_data)
+        {
+            let r = ending::Restored::new(data.clone(), |id| castle.message(id).to_vec(), world, form);
+            // Two cameras (0x08029918): the objects and the player at (0, 0x20), the BGs at
+            // y 0x108: the level drawn 0xE8 px higher (`step_ending`).
+            self.level.camera_x = Some((0, 0));
+            self.level.camera_y = Some(ending::OBJ_CAMERA_Y);
+            self.throne = None;
+            self.obj_sprites = r.sprites();
+            self.obj_front = 0;
+            self.ending = Some(ending::Ending::Throne(r));
         }
     }
 
@@ -1342,9 +1365,13 @@ impl Game {
         let (level, player, frame) = (&self.level, &self.player, self.frame);
         self.enemies.retain_mut(|e| e.step(level, player, frame));
         if ev.done {
-            // TODO(port): what follows (mode 1 sub-states 0x1B..: the fade, the King changed
-            // back, the letter, "WORLD 1 CLEAR!") is not ported; the level ends as cleared.
             self.wand_clear = None;
+            // 0x08073548: 0x0300386B set, mode 1 sub-state 0x1B: the castle's end
+            // (`step_ending`). The sky stays up while the palette fades.
+            if self.ending_data.is_some() && self.castle_data.is_some() {
+                self.ending = Some(ending::Ending::Leaving(0));
+                return true;
+            }
             self.obj_sprites.clear();
             self.obj_front = 0;
             self.level_hidden = false;
@@ -1353,6 +1380,118 @@ impl Game {
             self.finish_level();
         }
         true
+    }
+
+    /// The castle's end in the level (`ending`): sub-states 0x1B-0x1F (the fade, black, the
+    /// throne room loading) and the restored room (0x20, 0x21). True while it holds the game.
+    fn step_ending(&mut self) -> bool {
+        match &mut self.ending {
+            Some(ending::Ending::Leaving(t)) => {
+                *t = t.saturating_add(1);
+                // 0x080277EC: the map node's level again (World 1: 0x1C5, list 0xCE).
+                if *t == ending::LOAD {
+                    let (y, x) = self.world_map.as_ref().map_or((0, 0), |m| (m.y, m.x));
+                    self.pending_level = Some(sma4_assets::MapNode {
+                        y,
+                        x,
+                        tileset: ending::THRONE_TILESET,
+                        level: ending::THRONE_LEVEL,
+                        enemies: ending::THRONE_ENEMIES,
+                    });
+                }
+                true
+            }
+            Some(ending::Ending::Throne(r)) => {
+                // Set from the scene's first frame on (the host has the room's tiles by then).
+                self.level.shift = Some((self.level.pixel_height(), ending::OBJ_CAMERA_Y - ending::BG_CAMERA_Y));
+                let ev = r.step(self.frame);
+                self.obj_sprites = r.sprites();
+                // 0x0802A8C0 moves and draws the player (x 0x60 facing right, y from -0x100).
+                self.player.x = ending::Restored::MARIO_X * player::SUB;
+                self.player.y = r.mario_y;
+                self.player.vx = 0;
+                self.player.vy = 0;
+                self.player.facing_left = false;
+                self.player.forced_pose = Some(if r.mario_falling { player::Pose::EndFall } else { player::Pose::EndStand });
+                if let Some(ending::RestoredEvent::Letter { item }) = ev {
+                    // 0x08029C14: the world's item into the first free slot (the last one when
+                    // they are all taken).
+                    if item != 0 {
+                        if self.inventory.len() < inventory::SLOTS {
+                            self.inventory.push(item);
+                        } else {
+                            self.inventory[inventory::SLOTS - 1] = item;
+                        }
+                    }
+                    if let Some(data) = &self.ending_data {
+                        self.ending = Some(ending::Ending::Letter(ending::Letter::new(data.clone(), item)));
+                        self.obj_sprites.clear();
+                        self.player.forced_pose = None;
+                        self.screen = Screen::Ending;
+                    }
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The letter, its fade (sub-state 0x22) and "WORLD n CLEAR!" (0x48 / 0x49), then the
+    /// next world's map (sub-state 0x0A).
+    fn step_ending_screen(&mut self) {
+        let (pressed, frame) = (self.input.pressed, self.frame);
+        let Some(data) = self.ending_data.clone() else {
+            self.ending = None;
+            self.to_map(world_map::Arrival::Walk);
+            return;
+        };
+        match &mut self.ending {
+            Some(ending::Ending::Letter(l)) => {
+                if l.step(pressed, frame) {
+                    let video = Box::new(l.video.clone());
+                    self.ending = Some(ending::Ending::Closing(0, video));
+                }
+            }
+            Some(ending::Ending::Closing(t, video)) => {
+                if ending::Ending::close(t, video) {
+                    let world = self.status.world.saturating_sub(1);
+                    self.ending = Some(ending::Ending::Clear(ending::WorldClear::new(data, world, frame)));
+                }
+            }
+            Some(ending::Ending::Clear(c)) => {
+                if c.step(pressed, frame) {
+                    // 0x0802AA34 moved the world on; the bar kept the old one until now.
+                    self.ending = None;
+                    self.status.world += 1;
+                    self.pending_world = Some(self.status.world - 1);
+                    self.screen = Screen::Map;
+                }
+            }
+            _ => {
+                self.ending = None;
+                self.to_map(world_map::Arrival::Walk);
+            }
+        }
+    }
+
+    /// The player is not drawn: before the restored throne room's scene starts (0x20) and
+    /// after its letter.
+    pub fn player_hidden(&self) -> bool {
+        match &self.ending {
+            Some(ending::Ending::Throne(r)) => !r.mario_shown(),
+            Some(ending::Ending::Leaving(t)) => *t >= ending::LOAD,
+            _ => false,
+        }
+    }
+
+    /// The status bar is the map's (BG0 0x0300374C = 0xFF88): the throne rooms and the
+    /// castle's end.
+    pub fn map_bar_shown(&self) -> bool {
+        match &self.ending {
+            Some(ending::Ending::Throne(_)) => self.screen == Screen::Level,
+            Some(ending::Ending::Clear(c)) => c.loaded(),
+            _ => self.throne.is_some() && self.screen == Screen::Level,
+        }
     }
 
     /// The airship's intro (`airship::Intro`): the player is scripted, the clock holds
@@ -1488,7 +1627,7 @@ impl Game {
         self.status.start_clock(seconds);
         // The throne room hides and holds the clock (0x08093CE4: 0x03003D0F = 0x81); its
         // digits stay for the airship, whose landing clears 0x03003D0F (0x0809F43C).
-        let throne = self.throne.is_some();
+        let throne = self.throne.is_some() || matches!(self.ending, Some(ending::Ending::Throne(_)));
         self.status.clock_hidden = throne;
         self.clock_stopped |= throne;
     }
@@ -1706,9 +1845,16 @@ impl Game {
                 }
                 return;
             }
+            Screen::Ending => {
+                self.step_ending_screen();
+                return;
+            }
             Screen::Level => {}
         }
         if self.level.width == 0 {
+            return;
+        }
+        if self.step_ending() {
             return;
         }
         if self.step_curtain() {
@@ -4022,6 +4168,62 @@ mod tests {
         assert!(g.clock_stopped, "the third stomp stops the clock");
         assert_eq!(g.larry.as_ref().map(|l| l.state), Some(2), "flew off the top");
         assert!(g.wand.is_some(), "the wand falls");
+    }
+
+    #[test]
+    fn the_castle_end_brings_back_the_throne_room_then_the_letter_and_the_save_screen() {
+        use std::sync::Arc;
+        let mut g = Game::new();
+        g.castle_data = Some(Arc::new(sma4_assets::CastleAsset::default()));
+        g.ending_data = Some(Arc::new(sma4_assets::EndingAsset::default()));
+        g.enter_level(block_level((20, 2)), (0x7C, 9 * TILE_PX - 16), &[]);
+        g.player.set_form(Form::Big);
+        g.ending = Some(ending::Ending::Leaving(0));
+        // The fade and the black screen, then the map node's level again.
+        let mut frames = 0;
+        while g.pending_level.is_none() {
+            assert!(g.ending.as_ref().unwrap().darkness() <= 16);
+            g.step(Buttons::empty());
+            frames += 1;
+            assert!(frames < 100);
+        }
+        assert_eq!(frames, ending::LOAD as u32);
+        assert_eq!(g.ending.as_ref().unwrap().darkness(), 16);
+        let node = g.pending_level.take().unwrap();
+        assert_eq!((node.level, node.tileset, node.enemies), (ending::THRONE_LEVEL, ending::THRONE_TILESET, ending::THRONE_ENEMIES));
+        g.play(block_level((20, 2)), (0x7C, 9 * TILE_PX - 16), &[], 0);
+        assert!(matches!(g.ending, Some(ending::Ending::Throne(_))) && g.throne.is_none());
+        assert!(g.map_bar_shown() && g.player_hidden() && g.status.clock_hidden);
+        assert_eq!(g.camera(), (0, ending::OBJ_CAMERA_Y));
+        // Mario drops in (4 px a frame from -0x100) and lands at y 0x88, then the box and
+        // the text; the fade ends in the letter.
+        let mut landed = false;
+        while g.screen == Screen::Level {
+            g.step(Buttons::RIGHT | Buttons::A);
+            frames += 1;
+            assert!(frames < 3000);
+            if !g.player_hidden() {
+                assert_eq!(g.player.x, ending::Restored::MARIO_X * player::SUB, "the scene places him");
+                landed |= g.player.forced_pose == Some(player::Pose::EndStand);
+            }
+        }
+        assert!(landed && g.player.y == 0x88 << 8);
+        assert_eq!(g.level.shift, Some((g.level.pixel_height(), ending::OBJ_CAMERA_Y - ending::BG_CAMERA_Y)));
+        assert!(matches!(g.ending, Some(ending::Ending::Letter(_))) && g.screen == Screen::Ending);
+        assert!(g.ending.as_ref().unwrap().video().is_some() && !g.map_bar_shown());
+        // A ends the letter (once it has faded in); its palette fades out over 15 frames.
+        for _ in 0..200 {
+            g.step(Buttons::empty());
+        }
+        g.step(Buttons::A);
+        assert!(matches!(g.ending, Some(ending::Ending::Closing(0, _))));
+        for k in 1..ending::CLOSING {
+            g.step(Buttons::empty());
+            assert!(matches!(g.ending, Some(ending::Ending::Closing(t, _)) if t == k));
+        }
+        g.step(Buttons::empty());
+        let Some(ending::Ending::Clear(c)) = &g.ending else { panic!("the save screen") };
+        assert_eq!(c.world, 0, "World 1 cleared");
     }
 
     #[test]

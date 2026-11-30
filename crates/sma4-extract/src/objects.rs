@@ -78,6 +78,9 @@ const SLIDE_POSE: u8 = 0x31;
 const CROUCH_POSE: u8 = 0x0F;
 /// 0x081737CC[form]: hanging on the airship's anchor.
 const HANG_POSES: u32 = 0x0817_37CC;
+/// 0x0813F9DF / 0x0813F9E7[form]: Mario dropping into the restored throne room, landed.
+const END_FALL_POSES: u32 = 0x0813_F9DF;
+const END_STAND_POSES: u32 = 0x0813_F9E7;
 /// Shell carrying (0x0809EEB4): poses 0x0813DEC0[0x0813DD6F[form] + step], the raccoon's
 /// in the air 0x0813DF00[+0x65 >> 2]; the turn and kick poses are immediates in 0x08097ACC.
 const HOLD_POSES: u32 = 0x0813_DEC0;
@@ -1360,6 +1363,9 @@ fn player_poses(rom: &Rom, form: u8) -> Result<Vec<u8>, ExtractError> {
         let swim = poses[sma4_assets::PLAYER_SWIM..sma4_assets::PLAYER_SWIM + 11].to_vec();
         poses.extend(swim);
     }
+    // The restored throne room (0x0802A8C0): falling, then standing.
+    poses.push(rom.u8(END_FALL_POSES + f)?);
+    poses.push(rom.u8(END_STAND_POSES + f)?);
     debug_assert_eq!(poses.len(), PLAYER_FRAMES as usize);
     Ok(poses)
 }

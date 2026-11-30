@@ -66,6 +66,8 @@ pub struct StartOptions {
     /// `--wand`: Larry's wand drops at the start (his cabin, level 0x213; Larry is not
     /// ported yet).
     pub wand: bool,
+    /// `--ending`: the castle's end starts (the restored throne room loads at once).
+    pub ending: bool,
 }
 
 pub struct LevelPlugin;
@@ -319,6 +321,9 @@ fn spawn_level(
         game.0.inventory = s.items.clone();
         if s.wand {
             game.0.drop_wand();
+        }
+        if s.ending {
+            game.0.ending = Some(sma4_core::ending::Ending::Leaving(sma4_core::ending::LOAD - 1));
         }
     }
     let start = start.map(|s| (s.on_map, s.hit, s.form, s.lives, s.behind, s.progress)).unwrap_or_default();

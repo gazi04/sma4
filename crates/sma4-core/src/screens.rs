@@ -335,6 +335,9 @@ pub enum Screen {
     Spade,
     /// The title screen (`Game::title`), after QUIT.
     Title,
+    /// After a world's castle: the Princess's letter and "WORLD n CLEAR!" (`Game::ending`,
+    /// drawn from `ending::Ending::video`).
+    Ending,
 }
 
 #[cfg(test)]

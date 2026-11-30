@@ -44,6 +44,9 @@ fn message(rom: &Rom, id: u8) -> Result<Vec<u8>, ExtractError> {
     }
 }
 
+/// The restored throne room's message by form (0x08029A40 reads 0x0813F6A8[form]).
+const ENDING_MESSAGE_BY_FORM: u32 = 0x0813_F6A8;
+
 /// The throne room (level 0x1C5 extracted): its tables, messages, box and OBJ bank.
 pub fn extract_throne(rom: &Rom, m: &mut Machine, out_dir: &std::path::Path, level: u16) -> Result<(), ExtractError> {
     let mut asset = CastleAsset::default();
@@ -52,6 +55,14 @@ pub fn extract_throne(rom: &Rom, m: &mut Machine, out_dir: &std::path::Path, lev
     }
     for id in sma4_assets::CASTLE_MESSAGES {
         asset.messages.push((id, message(rom, id)?));
+    }
+    // The restored throne room's message by form (0x0813F6A8, `sma4_core::ending`); its
+    // pictures are drawn into the ending's 10-row box (`ending::extract_letter`).
+    for f in 0..8 {
+        let id = rom.u8(ENDING_MESSAGE_BY_FORM + f * 2)?;
+        if !asset.messages.iter().any(|(i, _)| *i == id) {
+            asset.messages.push((id, message(rom, id)?));
+        }
     }
     asset.write(out_dir).map_err(err)?;
 
@@ -70,7 +81,7 @@ pub fn extract_throne(rom: &Rom, m: &mut Machine, out_dir: &std::path::Path, lev
     }
     let png = |px: Vec<u8>, path: std::path::PathBuf| Rgba { width: w, height: h, pixels: px }.write_png(&path).map_err(err);
     png(boxed.clone(), sma4_assets::castle_box_path(out_dir))?;
-    for (id, bytes) in &asset.messages {
+    for (id, bytes) in asset.messages.iter().filter(|(id, _)| sma4_assets::CASTLE_MESSAGES.contains(id)) {
         let mut px = boxed.clone();
         let (mut line, mut col) = (0, 0);
         for &b in bytes {

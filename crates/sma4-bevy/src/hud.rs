@@ -80,8 +80,8 @@ fn sync_status_bar(
     mut cells: Query<(&HudCell, &mut Sprite, &mut Visibility, &mut Transform)>,
 ) {
     let Some(asset) = &art.asset else { return };
-    // Only in the level; the map screen has its own bar.
-    if game.0.screen != sma4_core::Screen::Level {
+    // Only in the level; the map screen has its own bar, which the throne rooms show too.
+    if game.0.screen != sma4_core::Screen::Level || game.0.map_bar_shown() {
         for (_, _, mut vis, _) in &mut cells {
             *vis = Visibility::Hidden;
         }

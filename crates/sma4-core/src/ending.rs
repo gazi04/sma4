@@ -114,6 +114,8 @@ pub struct Restored {
     /// Mario's y (1/256 px, from -0x100 px down to 0x88) and pose (0x0813F9DF / F9E7).
     pub mario_y: i32,
     pub mario_pose: u8,
+    /// Mario's pose this frame is the falling one (0x0813F9DF), else the standing one.
+    pub mario_falling: bool,
     oam: Vec<[u16; 3]>,
 }
 
@@ -157,6 +159,7 @@ impl Restored {
             wand_frame: 0,
             mario_y: -0x1_0000,
             mario_pose: data.rom_u8(MARIO_FALLING + form as u32),
+            mario_falling: true,
             oam: vec![HIDDEN; OAM_ENTRIES],
             data,
         }
@@ -384,6 +387,7 @@ impl Restored {
     /// 0x0802A8C0: Mario drops 4 px a frame (holding 0x03003850) until y 0x88.
     fn mario(&mut self) {
         let falling = ((self.mario_y >> 8) & 0xFF) < 0x88 || (self.mario_y >> 16) & 0xFFFF != 0;
+        self.mario_falling = falling;
         if falling {
             self.mario_y += 0x400;
             self.delay = self.delay.wrapping_add(1);
@@ -881,13 +885,22 @@ pub enum Ending {
     Leaving(u16),
     Throne(Restored),
     Letter(Letter),
-    /// Sub-state 0x22 (0x0802AA34): the palette fades out (frames since).
-    Closing(u8),
+    /// Sub-state 0x22 (0x0802AA34): the letter's palette fades out (frames since).
+    Closing(u8, Box<Video>),
     Clear(WorldClear),
 }
 
-/// Sub-state 0x22's fade: 15 frames (mGBA).
+/// Sub-state 0x22's fade: 15 frames (mGBA: A on the letter at frame 0, 0x48 at 16).
 pub const CLOSING: u8 = 15;
+
+/// 0x0800373C: on the first frame and every other one after, 4 off each colour channel of
+/// the palette buffer (to 0); after the 8th step (frame 15) the next sub-state.
+pub fn fade_palette(palette: &mut [u16]) {
+    for c in palette {
+        let ch = |s: u16| (*c >> s & 0x1F).saturating_sub(4) << s;
+        *c = ch(0) | ch(5) | ch(10);
+    }
+}
 
 impl Ending {
     /// How dark the screen is (BLDY or the palette fade, 0-16) over the level's scene.
@@ -897,15 +910,24 @@ impl Ending {
                 if *t >= FADE_OUT { 16 } else { (*t as u32 * 16 / FADE_OUT as u32) as u8 }
             }
             Ending::Throne(r) => r.bldy.min(16),
-            Ending::Closing(t) => (*t as u32 * 16 / CLOSING as u32).min(16) as u8,
             _ => 0,
         }
+    }
+
+    /// One frame of sub-state 0x22; true once it is over.
+    pub fn close(t: &mut u8, video: &mut Video) -> bool {
+        *t += 1;
+        if *t & 1 == 1 {
+            fade_palette(&mut video.palette);
+        }
+        *t >= CLOSING
     }
 
     /// The scene shows as the GBA's video memory (`Video`) instead of the level.
     pub fn video(&self) -> Option<&Video> {
         match self {
             Ending::Letter(l) => Some(&l.video),
+            Ending::Closing(_, v) => Some(v),
             Ending::Clear(c) => Some(&c.video),
             _ => None,
         }

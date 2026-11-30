@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use bevy::prelude::*;
-use sma4_assets::{CASTLE_BOX_AT, CASTLE_BOX_H, CASTLE_BOX_W, CASTLE_MESSAGES, CASTLE_TEXT_AT, CastleAsset, ObjBank, Rgba};
+use sma4_assets::{CASTLE_BOX_AT, CASTLE_BOX_H, CASTLE_BOX_W, CASTLE_MESSAGES, CASTLE_TEXT_AT, CastleAsset, ENDING_BOX_H, ObjBank, Rgba};
 use sma4_core::obj::ObjSprite;
 use sma4_core::{SCREEN_H, SCREEN_W};
 
@@ -19,7 +19,7 @@ pub struct CastlePlugin;
 
 impl Plugin for CastlePlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, load_data).add_systems(Update, (sync_objs, sync_box, sync_curtain, sync_sky));
+        app.add_systems(Startup, load_data).add_systems(Update, (sync_objs, sync_box, sync_curtain, sync_sky, sync_shade));
     }
 }
 
@@ -44,6 +44,9 @@ struct Art {
     iris_drawn: Option<i32>,
     message_box: Option<Handle<Image>>,
     text: Vec<(u8, Handle<Image>)>,
+    /// The restored throne room's 10-row box and its messages (`sma4_assets::ending_*`).
+    ending_box: Option<Handle<Image>>,
+    ending_text: Vec<(u8, Handle<Image>)>,
     /// OBJ banks by room, and the sprites rendered from them.
     banks: HashMap<u16, Option<ObjBank>>,
     cache: HashMap<(u16, ObjSprite), Handle<Image>>,
@@ -77,6 +80,19 @@ fn load_data(mut commands: Commands, dir: Res<crate::AssetDir>, mut game: ResMut
         Ok(a) => game.0.castle_data = Some(Arc::new(a)),
         Err(e) => warn!("{e}; re-run sma4-extract for the King's castle"),
     }
+    match sma4_assets::EndingAsset::read(&dir.0) {
+        Ok(a) => game.0.ending_data = Some(Arc::new(a)),
+        Err(e) => warn!("{e}; re-run sma4-extract for the castle's end"),
+    }
+    let ending_box = load_one(&sma4_assets::ending_box_path(&dir.0), &mut images);
+    // The messages by form (0x0813F6A8) the extractor drew; ids not drawn are skipped.
+    let ending_text = (0..=0xFFu8)
+        .filter_map(|id| {
+            let path = sma4_assets::ending_text_path(&dir.0, id);
+            let img = path.exists().then(|| Rgba::read_png(&path).ok()).flatten()?;
+            Some((id, images.add(sprite_image(img))))
+        })
+        .collect();
     let message_box = load_one(&sma4_assets::castle_box_path(&dir.0), &mut images);
     let text = CASTLE_MESSAGES
         .iter()
@@ -93,7 +109,7 @@ fn load_data(mut commands: Commands, dir: Res<crate::AssetDir>, mut game: ResMut
             front,
             intro: load_one(&sma4_assets::intro_clouds_path(&dir.0), &mut images),
         });
-    commands.insert_resource(Art { message_box, text, iris, sky, ..default() });
+    commands.insert_resource(Art { message_box, text, ending_box, ending_text, iris, sky, ..default() });
 }
 
 /// Camera-local transform of a `w` x `h` px piece whose top-left is at GBA screen pixel
@@ -217,16 +233,22 @@ fn sync_box(
     if g.screen != sma4_core::Screen::Level {
         return;
     }
-    let Some(t) = &g.throne else { return };
+    // The first visit's box (8 rows), or the restored room's (10).
+    let (rows, max, id, cells, image, text) = if let Some(t) = &g.throne {
+        (t.box_rows() as u32, CASTLE_BOX_H, t.message_id(), t.text_cells(), &art.message_box, &art.text)
+    } else if let Some(sma4_core::ending::Ending::Throne(r)) = &g.ending {
+        (r.box_rows() as u32, ENDING_BOX_H, r.message_id, r.text_cells(), &art.ending_box, &art.ending_text)
+    } else {
+        return;
+    };
     let mut pieces = Vec::new();
-    let rows = t.box_rows() as u32;
     if rows > 0
-        && let Some(image) = &art.message_box
+        && let Some(image) = image
     {
-        pieces.push(box_piece(image, (0, 0, CASTLE_BOX_W * 8, rows.min(CASTLE_BOX_H) * 8), Z_BOX));
+        pieces.push(box_piece(image, (0, 0, CASTLE_BOX_W * 8, rows.min(max) * 8), Z_BOX));
     }
-    if let Some((_, image)) = art.text.iter().find(|(id, _)| *id == t.message_id()) {
-        for (col, row) in t.text_cells() {
+    if let Some((_, image)) = text.iter().find(|(i, _)| *i == id) {
+        for (col, row) in cells {
             let (tx, ty) = (CASTLE_TEXT_AT.0 + col, CASTLE_TEXT_AT.1 + row);
             pieces.push(box_piece(image, (tx * 8, ty * 8, 8, 8), Z_BOX + 0.5));
         }
@@ -372,5 +394,31 @@ fn sync_sky(
         for (sprite, t) in pieces {
             cam.spawn((SkyPiece, sprite, t));
         }
+    });
+}
+
+#[derive(Component)]
+struct Shade;
+
+/// Over the level, its sprites and the status bar.
+const Z_SHADE: f32 = 56.0;
+
+/// The castle's end darkening the level (the palette fade 0x0800373C, BLDY over the
+/// restored throne room: `Ending::darkness`), as black over the view, 16 = all black.
+fn sync_shade(mut commands: Commands, game: Res<GameRes>, old: Query<Entity, With<Shade>>, camera: Single<Entity, With<Camera2d>>) {
+    for e in &old {
+        commands.entity(e).despawn();
+    }
+    let g = &game.0;
+    let dark = match &g.ending {
+        Some(e) if g.screen == sma4_core::Screen::Level => e.darkness(),
+        _ => 0,
+    };
+    if dark == 0 {
+        return;
+    }
+    let sprite = Sprite { color: Color::srgba(0.0, 0.0, 0.0, dark.min(16) as f32 / 16.0), custom_size: Some(Vec2::splat(4096.0)), ..default() };
+    commands.entity(*camera).with_children(|cam| {
+        cam.spawn((Shade, sprite, Transform::from_xyz(0.0, 0.0, Z_SHADE)));
     });
 }

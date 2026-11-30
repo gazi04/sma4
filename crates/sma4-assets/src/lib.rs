@@ -1414,7 +1414,11 @@ pub const PLAYER_FROG_UP: usize = 63;
 pub const PLAYER_FROG_ACROSS: usize = 66;
 pub const PLAYER_FROG_DOWN: usize = 69;
 pub const PLAYER_FROG_IDLE: usize = 72;
-pub const PLAYER_FRAMES: u32 = 74;
+/// After a world's castle, Mario drops into the restored throne room (0x0802A8C0): falling
+/// 0x0813F9DF[form], then standing 0x0813F9E7[form].
+pub const PLAYER_END_FALL: usize = 74;
+pub const PLAYER_END_STAND: usize = 75;
+pub const PLAYER_FRAMES: u32 = 76;
 /// Player sheets: forms 0-6 (`player_path`).
 pub const PLAYER_FORMS: u8 = 7;
 /// Star flashing: the player is drawn in palette 7 = 0x08133210[k], k = 0 being the

@@ -45,34 +45,33 @@ fn load_title(
     mut images: ResMut<Assets<Image>>,
     camera: Single<Entity, With<Camera2d>>,
 ) {
-    let asset = match TitleAsset::read(&dir.0) {
-        Ok(a) => a,
-        Err(e) => {
-            warn!("{e}; re-run sma4-extract for the title screen");
-            return;
-        }
-    };
-    game.0.title_data = Some(Arc::new(asset));
+    match TitleAsset::read(&dir.0) {
+        Ok(a) => game.0.title_data = Some(Arc::new(a)),
+        Err(e) => warn!("{e}; re-run sma4-extract for the title screen"),
+    }
     let image = images.add(sprite_image(Rgba { width: SCREEN_W, height: SCREEN_H, pixels: vec![0; (SCREEN_W * SCREEN_H * 4) as usize] }));
     commands.entity(*camera).with_children(|cam| {
         cam.spawn((TitleView(image.clone()), Sprite::from_image(image), Transform::from_xyz(0.0, 0.0, Z_TITLE), Visibility::Hidden));
     });
 }
 
+/// The title screen, and the castle's end's letter and "WORLD n CLEAR!" (`Ending::video`),
+/// drawn the same way.
 fn sync_title(game: Res<GameRes>, mut images: ResMut<Assets<Image>>, mut view: Query<(&TitleView, &mut Visibility)>) {
-    let title = match (&game.0.screen, &game.0.title) {
-        (Screen::Title, Some(t)) => Some(t),
+    let video = match (&game.0.screen, &game.0.title) {
+        (Screen::Title, Some(t)) => Some(&t.video),
+        (Screen::Ending, _) => game.0.ending.as_ref().and_then(|e| e.video()),
         _ => None,
     };
     for (v, mut vis) in &mut view {
-        let Some(t) = title else {
+        let Some(video) = video else {
             *vis = Visibility::Hidden;
             continue;
         };
         if let Some(mut image) = images.get_mut(&v.0)
             && let Some(data) = image.data.as_mut()
         {
-            render(&t.video, data);
+            render(video, data);
         }
         *vis = Visibility::Inherited;
     }

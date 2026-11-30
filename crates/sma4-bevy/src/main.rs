@@ -58,6 +58,8 @@ const USAGE: &str = "usage: sma4 [--assets <dir>] [--level <hex id>] [--viewer]
   --popup <type>  debug: show a score popup (1-15) over the player at the start
   --wand  debug: drop Larry's wand at the start (his cabin is level 213; catching it runs
           LEVEL CLEARED! and the clock x 200 tally)
+  --ending  debug: start at the end of World 1's castle (the throne room with the King
+          changed back, the letter, WORLD 1 CLEAR!, then World 2's map)
   --title  debug: start on the title screen (where the game-over menu's QUIT goes)
   --spade  debug: start in the spade panel's game (Toad's room)
   --streak <n>  debug: the spade streak count so far (0-7: the bonus rounds from 3; the map's
@@ -100,6 +102,7 @@ struct Args {
     streak: Option<u8>,
     title: bool,
     wand: bool,
+    ending: bool,
 }
 
 fn parse_args() -> Option<Args> {
@@ -128,6 +131,7 @@ fn parse_args() -> Option<Args> {
         streak: None,
         title: false,
         wand: false,
+        ending: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
@@ -165,6 +169,7 @@ fn parse_args() -> Option<Args> {
             "--spade" => args.spade = true,
             "--title" => args.title = true,
             "--wand" => args.wand = true,
+            "--ending" => args.ending = true,
             "--streak" => args.streak = Some(it.next()?.parse().ok()?),
             "--form" => args.form = it.next()?.parse().ok()?,
             "--behind" => args.behind = true,
@@ -257,7 +262,7 @@ fn main() -> AppExit {
             // A game starts on the world map; scripted and debug runs go straight in.
             .insert_resource(level::StartOptions {
                 on_map: args.map
-                    || (args.script.is_none() && args.spawn_col.is_none() && args.hit.is_none() && args.form == 0 && !args.wand),
+                    || (args.script.is_none() && args.spawn_col.is_none() && args.hit.is_none() && args.form == 0 && !args.wand && !args.ending),
                 hit: args.hit,
                 form: args.form,
                 lives: args.lives,
@@ -265,6 +270,7 @@ fn main() -> AppExit {
                 progress: args.progress,
                 items: args.items.clone(),
                 wand: args.wand,
+                ending: args.ending,
             })
             .insert_resource(level::LevelRes(level))
             .insert_resource(worldmap::ClearedSpots(args.cleared.clone()))

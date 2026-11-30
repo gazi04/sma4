@@ -276,6 +276,10 @@ pub enum Pose {
     FrogSwim(u8, u8),
     /// The frog paddling in place: 0x1F / 0x20.
     FrogIdle(u8),
+    /// Dropping into the restored throne room after a world's castle, and landed
+    /// (0x0802A8C0: 0x0813F9DF / 0x0813F9E7[form]).
+    EndFall,
+    EndStand,
 }
 
 impl Pose {
@@ -308,6 +312,8 @@ impl Pose {
             Pose::Statue => a::PLAYER_STATUE,
             Pose::FrogSwim(d, s) => a::PLAYER_FROG_UP + 3 * d as usize + s as usize,
             Pose::FrogIdle(s) => a::PLAYER_FROG_IDLE + s as usize,
+            Pose::EndFall => a::PLAYER_END_FALL,
+            Pose::EndStand => a::PLAYER_END_STAND,
             // Drawn from their own sheets; the standing cell as a fallback.
             Pose::Morph(_) | Pose::Puff(_) => a::PLAYER_WALK + STAND_STEP as usize,
         }
