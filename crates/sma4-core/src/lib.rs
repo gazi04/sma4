@@ -1052,7 +1052,7 @@ impl Game {
             if std::mem::take(&mut self.map_house)
                 && let Some(map) = &mut self.world_map
             {
-                map.clear_here();
+                map.clear_here_later();
             }
             self.to_map(world_map::Arrival::Walk);
             return true;
@@ -1520,9 +1520,10 @@ impl Game {
         self.goal_camera = None;
         self.end_coins.clear();
         self.status.popups.clear();
-        // The spot is cleared (0x02001420 bit, 0x08009428 redraws it); no panel this time.
+        // The spot is cleared (0x02001420 bit, 0x08009428 redraws it at the return's
+        // sub-state 9); no panel this time.
         if let Some(map) = &mut self.world_map {
-            map.clear_here();
+            map.clear_here_later();
         }
         self.to_map(world_map::Arrival::Walk);
     }
@@ -1739,7 +1740,7 @@ impl Game {
     pub fn enter_world(&mut self, mut map: world_map::WorldMap) {
         map.anchored = self.anchors >> map.world & 1 != 0;
         if self.warp.is_some() {
-            map.show(world_map::Arrival::Walk);
+            map.show(world_map::Arrival::Landed);
             (map.y, map.x) = warp::LANDING;
         } else {
             map.show(world_map::Arrival::World);
@@ -1839,7 +1840,7 @@ impl Game {
                     // State 3 (0x080343FC) leaves like a cleared level (sub-state 0x1C).
                     self.spade = None;
                     if let Some(map) = &mut self.world_map {
-                        map.clear_here();
+                        map.clear_here_later();
                     }
                     self.to_map(world_map::Arrival::Walk);
                 }
@@ -2882,7 +2883,7 @@ mod tests {
     fn map_spots_lead_into_levels_and_clearing_one_changes_its_tile() {
         let mut g = Game::new();
         let mut map = world_map::tests::world1();
-        map.show(world_map::Arrival::Walk);
+        map.show_idle();
         g.world_map = Some(map);
         g.screen = Screen::Map;
         let tap = |g: &mut Game, b: Buttons| {
@@ -2915,8 +2916,13 @@ mod tests {
             frames += 1;
             assert!(frames < 2000);
         }
+        // No panel after a clear: the return's sub-states (7-0x13), then input.
+        assert!(matches!(g.world_map.as_ref().unwrap().phase, MapPhase::Cleared(0)));
+        for _ in 0..world_map::CLEARED_FRAMES as u32 + 1 + (world_map::BAR_RISE_FRAMES + world_map::SETTLE_FRAMES) as u32 {
+            g.step(Buttons::empty());
+        }
         let map = g.world_map.as_ref().unwrap();
-        assert_eq!(map.phase, MapPhase::Idle, "no panel after a clear");
+        assert_eq!(map.phase, MapPhase::Idle);
         assert_eq!(map.tile(4, 1), 0x00, "panel 1 is done");
         assert_eq!((map.y, map.x), (0x20, 0x40));
         // A lost life brings the panel back.
@@ -2935,7 +2941,7 @@ mod tests {
         use toad_house::{MAP_ARRIVAL, MAP_HOUSE, TOAD};
         let mut g = Game::new();
         let mut map = world_map::tests::world1();
-        map.show(world_map::Arrival::Walk);
+        map.show_idle();
         (map.y, map.x) = (0x40, 0xC0);
         // World 1's houses: tileset 7, enemy word 0x8700 (0x08133AD0).
         for n in map.nodes.iter_mut().filter(|n| n.level == MAP_HOUSE) {
@@ -2980,6 +2986,10 @@ mod tests {
         }
         assert_eq!((got, frames), (Some(51), 326));
         assert!(matches!(g.inventory.as_slice(), [1..=3]), "{:?}", g.inventory);
+        // The house shows done at the return's sub-state 9.
+        for _ in 0..30 {
+            g.step(Buttons::empty());
+        }
         assert_eq!(g.world_map.as_ref().unwrap().tile(12, 3), 0x40, "the house is done");
     }
 
@@ -2989,7 +2999,7 @@ mod tests {
     fn the_spade_room_opens_75_frames_after_a() {
         let mut g = Game::new();
         let mut map = world_map::tests::world1();
-        map.show(world_map::Arrival::Walk);
+        map.show_idle();
         map.nodes.push(sma4_assets::MapNode { y: 0x60, x: 0x80, tileset: spade::TILESET, level: 0x8000, enemies: 0x8001 });
         (map.y, map.x) = (0x60, 0x80);
         g.world_map = Some(map);
@@ -3019,7 +3029,7 @@ mod tests {
     fn the_item_panel_uses_power_ups_and_the_warp_whistle() {
         let mut g = Game::new();
         let mut map = world_map::tests::world1();
-        map.show(world_map::Arrival::Walk);
+        map.show_idle();
         g.world_map = Some(map);
         g.screen = Screen::Map;
         g.inventory = vec![inventory::MUSHROOM, inventory::WARP_WHISTLE];

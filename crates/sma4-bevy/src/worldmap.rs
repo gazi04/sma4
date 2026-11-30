@@ -22,7 +22,7 @@ pub struct WorldMapPlugin;
 
 impl Plugin for WorldMapPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(PostStartup, spawn_map).add_systems(Update, (reload_world, sync_map, sync_warp).chain());
+        app.add_systems(PostStartup, spawn_map).add_systems(Update, (reload_world, sync_map, sync_warp, sync_card).chain());
     }
 }
 
@@ -69,6 +69,8 @@ struct MapArt {
     objects: Vec<Handle<Image>>,
     /// The puff of one beaten in battle, [`WorldMap::puff`].
     puff: Vec<Handle<Image>>,
+    /// Mario's card on a return and its flip (`sma4_assets::map_card_path`, [`WorldMap::card`]).
+    card: Vec<Handle<Image>>,
     /// The anchor shown on an anchored airship (`sma4_assets::map_anchor_path`).
     anchor: Option<Handle<Image>>,
     /// The spade panel by streak count, [count][frame] (`sma4_assets::map_spade_path`).
@@ -87,6 +89,10 @@ struct MapObjectSprite(usize);
 
 #[derive(Component)]
 struct MapPuff;
+
+/// Mario's card (and its flip) on a return to the map.
+#[derive(Component)]
+struct MapCard;
 
 /// The anchor on an anchored airship.
 #[derive(Component)]
@@ -241,6 +247,13 @@ fn build_world(
             a.sprites.cells(s, s).into_iter().map(|c| images.add(sprite_image(c))).collect()
         })
         .unwrap_or_default();
+    let card = match sma4_assets::Rgba::read_png(&sma4_assets::map_card_path(dir)) {
+        Ok(sheet) => sheet.cells(16, 16).into_iter().map(|c| images.add(sprite_image(c))).collect(),
+        Err(e) => {
+            warn!("{e}; re-run sma4-extract for the map's card");
+            Vec::new()
+        }
+    };
     let puff = match sma4_assets::Rgba::read_png(&sma4_assets::map_puff_path(dir)) {
         Ok(sheet) => {
             // Row by row (`MAP_PUFF_OBJECT`, `MAP_PUFF_ITEM`).
@@ -320,6 +333,7 @@ fn build_world(
         }
         cam.spawn((WorldEntity, MapMario, Sprite::default(), Transform::default(), Visibility::Hidden));
         cam.spawn((WorldEntity, MapPuff, Sprite::default(), Transform::default(), Visibility::Hidden));
+        cam.spawn((WorldEntity, MapCard, Sprite::default(), Transform::default(), Visibility::Hidden));
         cam.spawn((WorldEntity, MapAnchor, Sprite::default(), Transform::default(), Visibility::Hidden));
         cam.spawn((WorldEntity, Iris, Sprite::from_image(iris.clone()), at(0, 0, 240, 160, Z_IRIS), Visibility::Hidden));
         for i in 0..8 {
@@ -358,6 +372,7 @@ fn build_world(
         stars,
         objects,
         puff,
+        card,
         anchor: sma4_assets::Rgba::read_png(&sma4_assets::map_anchor_path(dir)).ok().map(|a| images.add(sprite_image(a))),
         spade,
         atlas,
@@ -695,6 +710,24 @@ fn sync_warp(
             PanelPart::Cursor => Z_PANEL + 0.2,
         };
         *t = at(x0, y0, x1 - x0, y1 - y0, z);
+        *v = Visibility::Inherited;
+    }
+}
+
+/// On a return to the map 0x0800C45C draws Mario's lower OBJ as a card (and a clear's
+/// sub-state 8 its flip): a 16x16 OBJ where his lower half goes.
+fn sync_card(game: Res<GameRes>, art: Option<Res<MapArt>>, mut card: Query<(&mut Sprite, &mut Transform, &mut Visibility), With<MapCard>>) {
+    let (Some(art), Some(map)) = (art, &game.0.world_map) else { return };
+    let shown = game.0.screen == Screen::Map;
+    let cell = map.card().flatten().filter(|_| shown).and_then(|c| art.card.get(c as usize));
+    for (mut sprite, mut t, mut v) in &mut card {
+        let Some(image) = cell else {
+            *v = Visibility::Hidden;
+            continue;
+        };
+        sprite.image = image.clone();
+        let (sx, sy) = (map.x as i32 + art.origin.0 - map.scroll_x, map.y as i32 - 0x10 + art.origin.1);
+        *t = at(sx, sy, 16, 16, Z_MARIO);
         *v = Visibility::Inherited;
     }
 }

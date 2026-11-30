@@ -180,14 +180,20 @@ fn sync_map(
         // The item panel moves BG0 (0x0300374C): the bar slides down while it opens and
         // closes, and BG0 shows the panel's map in between.
         let items = game.0.item_panel.as_ref().filter(|_| on_map);
+        // Rows of a bar cell on the GBA screen (8 unless it is moved down past its bottom).
+        let mut bar_rows = 8;
         if let Some(&MapCell(0, i)) = cell
             && let Some((x, y)) = cell_on_screen(i, m.bar_scroll)
         {
-            let down = items.map_or(0, |p| (sma4_core::inventory::BAR - p.vofs) as i32);
-            *transform = at(x, y + down, 8, 8, Z_BAR);
+            // A return to the map brings BG0 up from 24 px lower (sub-state 0x12).
+            let lowered = game.0.world_map.as_ref().filter(|_| on_map).map_or(0, |m| m.bar_lowered());
+            let down = items.map_or(0, |p| (sma4_core::inventory::BAR - p.vofs) as i32) + lowered;
+            bar_rows = (SCREEN_H as i32 - (y + down)).clamp(0, 8);
+            *transform = at(x, y + down, 8, bar_rows.max(1), Z_BAR);
+            sprite.rect = (bar_rows < 8).then(|| Rect::new(0.0, 0.0, 8.0, bar_rows as f32));
         }
         let shown = match cell {
-            Some(&MapCell(0, _)) => bar_shown && !items.is_some_and(|p| p.panel_map),
+            Some(&MapCell(0, _)) => bar_shown && !items.is_some_and(|p| p.panel_map) && bar_rows > 0,
             _ if is_view => on_map && walkable.is_none(),
             _ => panel_shown,
         };

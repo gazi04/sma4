@@ -88,8 +88,11 @@ pub const FLY_FRAMES: u8 = 0x20;
 /// How Mario comes back to the map.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Arrival {
-    /// Straight to walking (a cleared level).
+    /// Back from a level, a house or a battle: the return's sub-states 7-0x13
+    /// (`MapPhase::Cleared`, `Leaving`), then walking.
     Walk,
+    /// Straight to walking (the Warp Whistle's landing in World 9).
+    Landed,
     /// The "WORLD n" panel, Mario on his spot (after a lost life: map sub-state 2).
     Panel,
     /// A world (re)start: the panel, then the stars bring Mario in (map sub-state 0: a new
@@ -116,6 +119,16 @@ pub enum MapPhase {
     /// The map scrolling a screen half across (map sub-state 0x0E with 0x0300384F set,
     /// 0x0800D5B4): the frame (1-71) and whether to the left.
     Scroll(u8, bool),
+    /// Back from a cleared spot (any return without a lost life): sub-states 7 (0x0800F3B8,
+    /// 14 frames), 8 (0x0800F8C8, 10: the card flips over the panel), 9 (0x0801087C: the spot
+    /// shows cleared), 0x0A (0x080108A4), 0x0B (0x0800F3B8 again, 14); the frame since the
+    /// map came back (0 on its set-up frame, as `Leaving`), up to `CLEARED_FRAMES`.
+    Cleared(u8),
+    /// After the objects' move, BG0 (the status bar) scrolls back up into view (sub-state
+    /// 0x12, 0x08011F04: VOFS 0xFF70 + 2 a frame to 0xFF88); its frames so far.
+    BarRise(u8),
+    /// Sub-state 0x13 (0x08010B58): 0x20 frames before input; its frames so far.
+    Settle(u8),
     /// Back from a won battle, the map object leaving in a puff: sub-state 7 (0x0800F3B8,
     /// `LEAVE_WAIT` frames), then 8 (0x0800F8C8) until the puff is over. The frame since
     /// the map came back, which is the game's frame counter 0x03003AE8 (0 on the map's
@@ -155,6 +168,32 @@ struct Flight {
 
 /// Sub-state 7 after a level: 0x03003850 = 0x0E, -1 a frame.
 pub const LEAVE_WAIT: u8 = 0x0E;
+/// A return's sub-states 7-0x0B (`MapPhase::Cleared`), recorded in mGBA after World 1-1
+/// (the sub-state after each frame, 0 the map's set-up frame): 7 after 0-13, 8 after
+/// 14-23, 9 after 24, 0x0A after 25, 0x0B after 26-39, 0x0C (the objects' move) after
+/// 40-102, 0x12 after 103-114, 0x13 after 115-146, 0x0E (input) after 147.
+pub const CLEARED_FRAMES: u8 = 40;
+/// Sub-state 9: the spot is redrawn cleared (0x02001420 bit; the port defers `clear_here`
+/// to this frame).
+const CLEARED_TILE_AT: u8 = 24;
+/// Sub-state 9's frame, where a won battle's return goes on after the puff.
+const AFTER_PUFF: u8 = CLEARED_TILE_AT;
+/// Sub-state 0x12: BG0's VOFS from 0xFF70 up by 2 a frame to 0xFF88 (24 px).
+pub const BAR_RISE_FRAMES: u8 = 12;
+pub const BAR_LOWERED: i32 = 24;
+/// Sub-state 0x13 (0x08010B58: 0x03003850 = 0x20).
+pub const SETTLE_FRAMES: u8 = 0x20;
+/// Mario's map draw 0x0800C45C in sub-states 7-0x0D: the lower OBJ (OAM 69) is the card
+/// (tile 0x0813A557[player], palette 0x0813A559[player]) and the upper one is hidden; his
+/// own tiles are back on the third frame of sub-state 0x12 (mGBA). Sub-state 8 of a clear
+/// draws the card flipping instead (OAM 59, tiles 0x56 on frames 16 and 21-24, 0x58 on
+/// 17-20, palette 0); no card on frames 0-1 and 25.
+const CARD_FROM: u8 = 2;
+const MARIO_BACK: u8 = 2;
+const FLIP_START: u8 = 16;
+const FLIP_END: u8 = 25;
+/// Cells of `sma4_assets::map_card_path`: the card, then the flip's tiles 0x56 and 0x58.
+const CARD_FLIP: u32 = 1;
 /// Sub-state 8: the puff's step 0x03003AF8 + 1 when the frame counter is a multiple of 4; at
 /// 5 the slot is emptied (and sub-state 9 follows).
 pub const PUFF_STEPS: u8 = 5;
@@ -216,6 +255,10 @@ pub struct WorldMap {
     /// the puff's step (0x03003AF8).
     leaving: Option<usize>,
     puff_step: u8,
+    /// BG0 lowered on a return until sub-state 0x12 (`bar_lowered`).
+    bar_low: bool,
+    /// `clear_here_later`: the cell that shows cleared at sub-state 9.
+    deferred_clear: Option<(usize, usize)>,
     /// Mario rides the cloud (map form 0x03003CB6 = 7): he may leave a spot not cleared
     /// yet in any direction, once (0x0801112C).
     pub cloud: bool,
@@ -280,6 +323,8 @@ impl WorldMap {
             return_from: start,
             leaving: None,
             puff_step: 0,
+            bar_low: false,
+            deferred_clear: None,
             cloud: false,
             p_wing: false,
             world: 0,
@@ -389,12 +434,13 @@ impl WorldMap {
         self.flight = None;
         self.phase = match arrival {
             Arrival::Walk if self.leaving.is_some() => MapPhase::Leaving(0),
-            Arrival::Walk => MapPhase::Idle,
+            Arrival::Walk => MapPhase::Cleared(0),
+            Arrival::Landed => MapPhase::Idle,
             _ => MapPhase::Intro(INTRO_FRAMES),
         };
-        if self.phase == MapPhase::Idle {
-            self.leaving = None;
-        }
+        // A return (not a world start) brings the map with BG0 lowered (0x0300374C =
+        // 0xFF70): the bar comes up in sub-state 0x12.
+        self.bar_low = matches!(arrival, Arrival::Walk | Arrival::Panel);
         self.puff_step = 0;
         self.world_intro = arrival == Arrival::World;
         self.intro_frame = 0;
@@ -522,7 +568,47 @@ impl WorldMap {
     pub fn mario_hidden(&self) -> bool {
         matches!(self.phase, MapPhase::Intro(_)) && self.world_intro && !self.stars.as_ref().is_some_and(|s| s.done)
             || self.puff().is_some()
+            || self.card().is_some()
     }
+
+    /// What 0x0800C45C draws instead of Mario on a return (sub-states 7-0x0D and the first
+    /// frames of 0x12): the card at his lower OBJ, or a step of its flip over the cleared
+    /// panel; `Some(None)` draws nothing there. A cell of `sma4_assets::map_card_path`.
+    pub fn card(&self) -> Option<Option<u32>> {
+        match self.phase {
+            MapPhase::Cleared(t) if t < CARD_FROM => Some(None),
+            MapPhase::Cleared(t) if (FLIP_START..=FLIP_END).contains(&t) => Some(match t {
+                FLIP_END => None,
+                17..=20 => Some(CARD_FLIP + 1),
+                _ => Some(CARD_FLIP),
+            }),
+            MapPhase::Cleared(_) | MapPhase::ObjectsMove(_) => Some(Some(0)),
+            MapPhase::BarRise(k) if k < MARIO_BACK => Some(Some(0)),
+            MapPhase::Leaving(n) if self.puff().is_none() => Some((n >= CARD_FROM).then_some(0)),
+            _ => None,
+        }
+    }
+
+    /// How far BG0 (the status bar) is below its place (0xFF88 - 0x0300374C), px.
+    pub fn bar_lowered(&self) -> i32 {
+        match self.phase {
+            MapPhase::BarRise(k) => BAR_LOWERED - 2 * k as i32,
+            _ if self.bar_low => BAR_LOWERED,
+            _ => 0,
+        }
+    }
+
+    /// Tests: the map shown and idle at once (no return sequence).
+    #[cfg(test)]
+    pub(crate) fn show_idle(&mut self) {
+        self.show(Arrival::Walk);
+        if let Some((c, r)) = self.deferred_clear.take() {
+            self.mark_cleared(c, r);
+        }
+        self.phase = MapPhase::Idle;
+        self.bar_low = false;
+    }
+
 
     fn cell(&self, y: i32, x: i32) -> (i32, i32) {
         ((x >> 4), ((y - 0x10) >> 4))
@@ -594,14 +680,24 @@ impl WorldMap {
     /// Marks the spot under Mario cleared (its bit in 0x02001420) and redraws it; a
     /// level there becomes the checkpoint (0x080270B8).
     pub fn clear_here(&mut self) {
+        self.clear_here_later();
+        if let Some((c, r)) = self.deferred_clear.take() {
+            self.mark_cleared(c, r);
+        }
+    }
+
+    /// A cleared level: the checkpoint moves now (0x080270B8); the spot shows cleared once
+    /// the return reaches sub-state 9 (0x02001420 bit, redrawn by 0x08009428).
+    pub fn clear_here_later(&mut self) {
         if self.node_here().is_some_and(|n| n.tileset < CHECKPOINT_TILESETS && n.tileset != TOAD_HOUSE_TILESET) {
             self.move_checkpoint();
         }
         let (c, r) = self.cell(self.y as i32, self.x as i32);
-        if c < 0 || r < 1 || c as usize >= self.cols {
-            return;
-        }
-        self.cleared[c as usize] |= 0x80 >> (r - 1).min(7);
+        self.deferred_clear = (c >= 0 && r >= 1 && (c as usize) < self.cols).then_some((c as usize, r as usize));
+    }
+
+    fn mark_cleared(&mut self, c: usize, r: usize) {
+        self.cleared[c] |= 0x80 >> (r - 1).min(7);
         self.rebuild();
     }
 
@@ -702,7 +798,33 @@ impl WorldMap {
                 }
                 let done = objects.step_move(&self.rand, self);
                 self.objects = objects;
-                self.phase = if done { MapPhase::Idle } else { MapPhase::ObjectsMove(true) };
+                self.phase = if done { MapPhase::BarRise(0) } else { MapPhase::ObjectsMove(true) };
+                None
+            }
+            MapPhase::Cleared(t) => {
+                let t = t + 1;
+                if t == CLEARED_TILE_AT
+                    && let Some((c, r)) = self.deferred_clear.take()
+                {
+                    self.mark_cleared(c, r);
+                }
+                // Sub-state 0x0B ends on frame `CLEARED_FRAMES`: 0x0C from the next.
+                self.phase = if t >= CLEARED_FRAMES { MapPhase::ObjectsMove(false) } else { MapPhase::Cleared(t) };
+                None
+            }
+            MapPhase::BarRise(k) => {
+                let k = k + 1;
+                self.phase = if k >= BAR_RISE_FRAMES {
+                    self.bar_low = false;
+                    MapPhase::Settle(0)
+                } else {
+                    MapPhase::BarRise(k)
+                };
+                None
+            }
+            MapPhase::Settle(k) => {
+                let k = k + 1;
+                self.phase = if k >= SETTLE_FRAMES { MapPhase::Idle } else { MapPhase::Settle(k) };
                 None
             }
             MapPhase::Leaving(n) => {
@@ -711,13 +833,14 @@ impl WorldMap {
                 if n > LEAVE_WAIT && n & 3 == 0 {
                     self.puff_step += 1;
                     if self.puff_step == PUFF_STEPS {
-                        // 0x0800F8C8: the slot is emptied, then sub-states 9 -> 0x13 (not
-                        // ported for any return: the map is idle at once, as after a clear).
+                        // 0x0800F8C8: the slot is emptied, then sub-states 9 -> 0x13 as
+                        // after a clear (mGBA: 9 the frame after the puff's last step).
                         if let Some(slot) = self.leaving.take() {
                             self.objects.remove(slot);
                         }
                         self.puff_step = 0;
-                        self.phase = MapPhase::Idle;
+                        // This frame is sub-state 9's.
+                        self.phase = MapPhase::Cleared(AFTER_PUFF);
                         return None;
                     }
                 }
@@ -901,7 +1024,7 @@ pub(crate) mod tests {
         (keep[4], keep[6], keep[8], keep[10]) = (0x91, 0x08, 0x81, 0xA0);
         let mut m = WorldMap::new(grid, (16, 12), (0x40, 0x20), [0x03, 0x67, 0xBF, 0xE9], nodes, [17; 4])
             .with_game_over_keep(keep);
-        m.show(Arrival::Walk);
+        m.show_idle();
         m
     }
 
@@ -951,7 +1074,7 @@ pub(crate) mod tests {
         let mut m = WorldMap::new(grid, (32, 12), (0xA0, 0x20), [0x03, 0x67, 0xBF, 0xE9], vec![], [17; 4])
             .with_origin((0, -9))
             .with_world(1);
-        m.show(Arrival::Walk);
+        m.show_idle();
         m.x = 0xC0;
         run(&mut m, &[(Buttons::empty(), 1)]);
         assert_eq!(m.phase, MapPhase::Idle, "screen x 0xC0: no scroll");
@@ -1093,7 +1216,7 @@ pub(crate) mod tests {
         let mut m = world1();
         m.nodes.push(MapNode { y: 0x40, x: 0x40, tileset: 3, level: 0x4E, enemies: 0x61 });
         m = m.with_objects(&[sma4_assets::MapObjectSpawn { slot: 2, kind: map_objects::HAMMER_BRO, y: 0x40, x: 0x40, item: 9 }]);
-        m.show(Arrival::Walk);
+        m.show_idle();
         let node = run(&mut m, &[(Buttons::empty(), 1), (Buttons::RIGHT, 1), (Buttons::empty(), 20)]).expect("a battle");
         assert_eq!((node.level, node.enemies), (0x4E, 0x61));
         assert_eq!(m.meeting, Some((2, 9)));
@@ -1106,27 +1229,88 @@ pub(crate) mod tests {
         m.show(Arrival::Walk);
         assert_eq!(m.phase, MapPhase::Leaving(0));
         // Recorded in mGBA (a won battle, map frame counter 0x03003AE8 from 0 at the set-up):
-        // sub-state 7 on frames 1-14 with the Bro and Mario drawn; sub-state 8 shows the puff
-        // from 15 (tiles 0x16 / 0x16 / 0x18 / 0x1A / 0x1C as 0x03003AF8 steps on multiples
-        // of 4), Mario and the Bro gone; at 32 the slot is empty (sub-state 9).
-        let shown = |m: &WorldMap| (m.puff(), m.mario_hidden(), m.object_sprites().len());
+        // sub-state 7 on frames 1-14 with the Bro drawn and Mario's lower OBJ the card (from
+        // frame 2); sub-state 8 shows the puff from 15 (tiles 0x16 / 0x16 / 0x18 / 0x1A /
+        // 0x1C as 0x03003AF8 steps on multiples of 4), the Bro gone; at 32 the slot is empty
+        // (sub-state 9).
+        let shown = |m: &WorldMap| (m.puff(), m.card(), m.object_sprites().len());
         for n in 1..=31u8 {
             // Input waits.
             run(&mut m, &[(Buttons::RIGHT, 1)]);
             assert_eq!((m.y, m.x), (0x40, 0x40));
             let want = match n {
-                1..=14 => (None, false, 1),
-                15..=19 => (Some(0), true, 0),
-                20..=23 => (Some(1), true, 0),
-                24..=27 => (Some(2), true, 0),
-                _ => (Some(3), true, 0),
+                1 => (None, Some(None), 1),
+                2..=14 => (None, Some(Some(0)), 1),
+                15..=19 => (Some(0), None, 0),
+                20..=23 => (Some(1), None, 0),
+                24..=27 => (Some(2), None, 0),
+                _ => (Some(3), None, 0),
             };
             assert_eq!(shown(&m), want, "frame {n}");
+            assert!(m.mario_hidden());
             assert_eq!(m.objects.slots[2].kind, map_objects::HAMMER_BRO);
         }
         run(&mut m, &[(Buttons::empty(), 1)]);
         assert_eq!(m.objects.slots[2].kind, 0);
-        assert_eq!((m.phase, shown(&m)), (MapPhase::Idle, (None, false, 0)));
+        assert_eq!(m.phase, MapPhase::Cleared(AFTER_PUFF));
+        // Then as after a clear (mGBA, the sub-state after each frame): 0x0B 34-47 with the
+        // card, the objects' move (none left) 48, 0x12 49-60 (Mario back from 51), 0x13
+        // 61-92, input from 93.
+        for n in 33..=92u8 {
+            run(&mut m, &[(Buttons::RIGHT, 1)]);
+            assert_eq!((m.y, m.x), (0x40, 0x40), "frame {n}");
+            match n {
+                34..=47 => assert_eq!(m.card(), Some(Some(0)), "frame {n}"),
+                48 => assert_eq!(m.phase, MapPhase::ObjectsMove(false)),
+                49 => assert_eq!((m.phase, m.bar_lowered(), m.card()), (MapPhase::BarRise(0), BAR_LOWERED, Some(Some(0)))),
+                50 => assert_eq!(m.bar_lowered(), BAR_LOWERED - 2),
+                51 => assert!(!m.mario_hidden()),
+                61 => assert_eq!((m.phase, m.bar_lowered()), (MapPhase::Settle(0), 0)),
+                _ => {}
+            }
+        }
+        assert_eq!(m.phase, MapPhase::Settle(SETTLE_FRAMES - 1));
+        run(&mut m, &[(Buttons::empty(), 1)]);
+        assert_eq!(m.phase, MapPhase::Idle);
+    }
+
+    #[test]
+    fn a_clear_flips_the_card_then_the_bar_comes_up_and_input_waits_147_frames() {
+        // Recorded in mGBA after World 1-1 (frames from the map's set-up): the card from 2,
+        // its flip 16-24 (0x56, 0x58 x4, 0x56 x4), the panel done at 24, nothing at 25,
+        // the card again 26-104 (the objects' move 40-102 with the Hammer Bro), Mario from
+        // 105, BG0 rising 103-114, input at 147. Without map objects the move takes frame
+        // 40 only, so everything after it comes 62 frames sooner.
+        let late = |t: u32| t - 62;
+        let mut m = world1();
+        (m.y, m.x) = (0x20, 0x40);
+        m.clear_here_later();
+        m.show(Arrival::Walk);
+        assert_eq!((m.phase, m.bar_lowered()), (MapPhase::Cleared(0), BAR_LOWERED));
+        let mut idle = None;
+        for t in 1..=150u32 {
+            run(&mut m, &[(Buttons::empty(), 1)]);
+            if idle.is_none() && m.phase == MapPhase::Idle {
+                idle = Some(t);
+            }
+            let want = match t {
+                16 | 21..=24 => Some(Some(1)),
+                17..=20 => Some(Some(2)),
+                0..=1 | 25 => Some(None),
+                _ if t >= 2 && t < late(105) => Some(Some(0)),
+                _ => None,
+            };
+            if t < late(147) {
+                assert_eq!(m.card(), want, "frame {t}");
+            }
+            assert_eq!(m.tile(4, 1) == DONE_PANEL, t >= 24, "frame {t}");
+            if t <= late(103) {
+                assert_eq!(m.bar_lowered(), BAR_LOWERED, "frame {t}");
+            } else if t >= late(115) {
+                assert_eq!(m.bar_lowered(), 0, "frame {t}");
+            }
+        }
+        assert_eq!(idle, Some(late(147)), "0x0E after frame 147");
     }
 
     #[test]
@@ -1143,7 +1327,12 @@ pub(crate) mod tests {
         assert_eq!((m.y, m.x), (0x40, 0x20));
         assert_eq!(m.phase, MapPhase::ObjectsMove(false));
         run(&mut m, &[(Buttons::empty(), 1)]);
-        assert_eq!(m.phase, MapPhase::Idle, "no objects: the move is over at once");
+        assert_eq!(m.phase, MapPhase::BarRise(0), "no objects: the move is over at once");
+        // Then BG0 comes up (0x12, 12 frames) and 0x13 waits 32 (mGBA: 97-108, 109-140).
+        run(&mut m, &[(Buttons::empty(), (BAR_RISE_FRAMES + SETTLE_FRAMES) as u32 - 1)]);
+        assert_eq!(m.phase, MapPhase::Settle(SETTLE_FRAMES - 1));
+        run(&mut m, &[(Buttons::empty(), 1)]);
+        assert_eq!(m.phase, MapPhase::Idle);
     }
 
     #[test]

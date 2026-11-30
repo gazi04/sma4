@@ -189,9 +189,9 @@ impl MapObjects {
     /// The first frame of map sub-state 0x0C (0x08031A88): every object's counter starts.
     pub fn start_move(&mut self) {
         for o in &mut self.slots {
-            if o.kind != 0 {
-                o.count = MOVE_FRAMES[o.kind as usize & 0xF];
-            }
+            // An empty slot's counter (slot 0's doubles as the sway timer) does not hold the
+            // move (mGBA: after a won battle the move is over in one frame).
+            o.count = if o.kind != 0 { MOVE_FRAMES[o.kind as usize & 0xF] } else { 0 };
         }
     }
 

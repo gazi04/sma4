@@ -652,8 +652,42 @@ pub fn extract_map_objects(rom: &Rom, m: &mut Machine, world: u8, out_dir: &std:
     MapObjectsAsset { objects, sprites, airship_routes }.write(out_dir, world).map_err(|e| ExtractError(e.to_string()))?;
     if world == 0 {
         extract_map_puff(rom, m, out_dir)?;
+        extract_map_card(rom, m, out_dir)?;
     }
     Ok(())
+}
+
+/// On a return to the map (sub-states 7-0x0D) 0x0800C45C draws Mario's lower OBJ as a card:
+/// tile 0x0813A557[player] (low nibble | high nibble << 1), palette (0x0813A559[player] &
+/// 0xE) >> 1. A clear's sub-state 8 flips it over the panel with tiles 0x56 and 0x58 in
+/// palette 0 (OAM 59; mGBA). Three 16x16 cells: the card, then the flip's two.
+const CARD_TILE: u32 = 0x0813_A557;
+const CARD_ATTR: u32 = 0x0813_A559;
+const CARD_FLIP_TILES: [u16; 2] = [0x56, 0x58];
+
+fn extract_map_card(rom: &Rom, m: &mut Machine, out_dir: &std::path::Path) -> Result<(), ExtractError> {
+    let t = rom.u8(CARD_TILE)? as u16;
+    let pal = (rom.u8(CARD_ATTR)? as u16 & 0xE) >> 1;
+    let cells = [((t & 0xF) | (t & 0xF0) << 1, pal), (CARD_FLIP_TILES[0], 0), (CARD_FLIP_TILES[1], 0)];
+    let s = 16u32;
+    let mut sheet = Rgba { width: s * cells.len() as u32, height: s, pixels: vec![0; (s * cells.len() as u32 * s * 4) as usize] };
+    for (i, (tile, pal)) in cells.into_iter().enumerate() {
+        for slot in 0..128 {
+            m.w16(OAM_BUF + slot * 8, 0xA0)?;
+        }
+        let at = OAM_BUF + OBJ_SLOT * 8;
+        m.w16(at, 0)?;
+        m.w16(at + 2, 0x4000)?;
+        m.w16(at + 4, tile | pal << 12)?;
+        let mut canvas = Rgba { width: 240, height: 160, pixels: vec![0; 240 * 160 * 4] };
+        draw_oam(m, &mut canvas, OBJ_SLOT..OBJ_SLOT + 1)?;
+        for y in 0..s {
+            let src = (y * 240 * 4) as usize;
+            let dst = ((y * sheet.width + i as u32 * s) * 4) as usize;
+            sheet.pixels[dst..dst + (s * 4) as usize].copy_from_slice(&canvas.pixels[src..src + (s * 4) as usize]);
+        }
+    }
+    sheet.write_png(&sma4_assets::map_card_path(out_dir)).map_err(|e| ExtractError(e.to_string()))
 }
 
 const AIRSHIP_Y: u32 = 0x0813_AE90;

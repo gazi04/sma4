@@ -1246,6 +1246,11 @@ pub const MAP_PUFF_FRAMES: u32 = 5;
 pub const MAP_PUFF_OBJECT: u32 = 0;
 pub const MAP_PUFF_ITEM: u32 = 1;
 pub const MAP_PUFF_SIZE: u32 = 32;
+/// Mario's card on a return to the map (`sma4_core::world_map::WorldMap::card`): 16x16
+/// cells, the card, then the two steps of its flip over a cleared panel.
+pub fn map_card_path(dir: &Path) -> PathBuf {
+    dir.join("map").join("card.png")
+}
 
 const MAP_OBJECTS_MAGIC: &[u8; 8] = b"SMA4MO02";
 
