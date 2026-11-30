@@ -449,6 +449,18 @@ impl Game {
         }
     }
 
+    /// The deck's start (kind 7, 0x0809F43C): the frame x's low byte 0x90, y = BG camera y +
+    /// 0x80, speed -0x70, thrown up onto the deck.
+    fn start_landing(&mut self, camera_y: i32) {
+        let fx = (self.player.frame().0 & !0xFF) | airship::LANDING_X;
+        let fy = camera_y + airship::LANDING_DY;
+        self.player.set_frame_sub(fx * player::SUB, fy * player::SUB);
+        self.player.on_ground = false;
+        self.player.vx = 0;
+        self.landing = Some(airship::LANDING_SPEED);
+        self.player.forced_pose = Some(player::Pose::Jump);
+    }
+
     /// Arrives through a pipe in the other area of the level (0x08005690): its objects
     /// and enemies, the player coming out of the pipe the pointer names. The clock, the
     /// form and the level to restart after a lost life stay as they were.
@@ -474,14 +486,7 @@ impl Game {
         }
         if self.level.start_kind == airship::LANDING_KIND {
             self.pipe = None;
-            // 0x0809F43C: the frame x's low byte 0x90, y = BG camera y + 0x80, speed -0x70.
-            let fx = (self.player.frame().0 & !0xFF) | airship::LANDING_X;
-            let fy = to.exit.camera_y as i32 + airship::LANDING_DY;
-            self.player.set_frame_sub(fx * player::SUB, fy * player::SUB);
-            self.player.on_ground = false;
-            self.player.vx = 0;
-            self.landing = Some(airship::LANDING_SPEED);
-            self.player.forced_pose = Some(player::Pose::Jump);
+            self.start_landing(to.exit.camera_y as i32);
             self.level_generation = self.level_generation.wrapping_add(1);
             return;
         }
@@ -1592,6 +1597,11 @@ impl Game {
         self.enter_level(level, spawn, enemies);
         self.player.set_form(form);
         self.player.start(self.level.start_kind, &self.level);
+        // The airship boarded from the map (after a death in it) starts on the deck as from
+        // its intro (mGBA: the same throw, from the level's start camera).
+        if self.level.start_kind == airship::LANDING_KIND {
+            self.start_landing(self.level.start_camera_y.unwrap_or(0));
+        }
         // A Starman used on the map (0x08006454: player +0x5C).
         if std::mem::take(&mut self.pending_star) {
             self.player.starman();

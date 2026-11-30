@@ -53,6 +53,8 @@ const USAGE: &str = "usage: sma4 [--assets <dir>] [--level <hex id>] [--viewer]
   --items <hex,...>  debug: start with these items (1 mushroom, 2 flower, 3 leaf, 9 star,
                 c Warp Whistle; L on the map opens the panel)
   --cleared <col>,<row>  debug: mark the world-map spot at that cell cleared (repeatable)
+  --map-airship <col>,<row>  debug: the airship waiting on the map (as after the throne
+                room) on that cell; walk onto it to board the deck
   --map-bro <col>,<row>  debug: put the world map's Hammer Bro on that cell
   --map-at <col>,<row>  debug: put Mario on that world-map cell (e.g. 12,3: a Toad House)
   --popup <type>  debug: show a score popup (1-15) over the player at the start
@@ -97,6 +99,7 @@ struct Args {
     items: Vec<u8>,
     cleared: Vec<(usize, usize)>,
     map_bro: Option<(usize, usize)>,
+    map_airship: Option<(usize, usize)>,
     map_at: Option<(usize, usize)>,
     spade: bool,
     streak: Option<u8>,
@@ -126,6 +129,7 @@ fn parse_args() -> Option<Args> {
         items: Vec::new(),
         cleared: Vec::new(),
         map_bro: None,
+        map_airship: None,
         map_at: None,
         spade: false,
         streak: None,
@@ -154,6 +158,11 @@ fn parse_args() -> Option<Args> {
                 let v = it.next()?;
                 let (c, r) = v.split_once(',')?;
                 args.map_at = Some((c.parse().ok()?, r.parse().ok()?));
+            }
+            "--map-airship" => {
+                let v = it.next()?;
+                let (c, r) = v.split_once(',')?;
+                args.map_airship = Some((c.parse().ok()?, r.parse().ok()?));
             }
             "--map-bro" => {
                 let v = it.next()?;
@@ -275,6 +284,7 @@ fn main() -> AppExit {
             .insert_resource(level::LevelRes(level))
             .insert_resource(worldmap::ClearedSpots(args.cleared.clone()))
             .insert_resource(worldmap::MapBro(args.map_bro))
+            .insert_resource(worldmap::MapAirship(args.map_airship))
             .insert_resource(worldmap::MapAt(args.map_at))
             .insert_resource(spade::DebugSpade(args.spade.then_some(args.streak.unwrap_or(0))))
             .insert_resource(spade::DebugStreak(args.streak))

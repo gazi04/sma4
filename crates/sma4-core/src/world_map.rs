@@ -64,6 +64,11 @@ const ENTER: [u8; 11] = [0x50, 0xE8, 0xBC, 0xE0, 0xC9, 0x5F, 0xDF, 0x66, 0xBD, 0
 /// Iris-out (0x0800E1C4 / 0x0802F44C): radius 0x03003B64 from 0xFF, -6 per frame; the
 /// level loads once it is below 0 (a few frames later, sub-states 0x14 / 0x15).
 const IRIS_START: i16 = 0xFF;
+/// The airship boarded from the map (0x08009CC4): level 0x0813AF50[world] and enemy list
+/// 0x0813AF70[world] (as ids of the tables 0x08136200 / 0x08136B14), tileset 10.
+pub const AIRSHIP_LEVELS: [(u16, u16); 8] =
+    [(0x205, 0xEF), (0x206, 0xF0), (0x207, 0xF1), (0x208, 0xF2), (0x204, 0xEE), (0x209, 0xF3), (0x20E, 0xF4), (0x20F, 0xF5)];
+pub const AIRSHIP_TILESET: u8 = 10;
 const IRIS_STEP: i16 = 6;
 /// Completion (0x08009428): tiles that become a "done" tile 0x08135AFF[kind] (Mario):
 /// panels 0x00, Toad houses 0x40, the spade 0xC0. Spots in 0x08135AFA are always done
@@ -882,6 +887,18 @@ impl WorldMap {
                     self.phase = MapPhase::Scroll(0, left);
                     return None;
                 }
+                // 0x08031DDC: Mario idle on the airship's cell (kind 2, any tile:
+                // 0x08031D5C) boards it: 0x03003AF7 = 2, and 0x08009CC4 loads the world's
+                // airship (`AIRSHIP_LEVELS`, tileset 10) after the iris, as for a spot (mGBA).
+                if self.walk == 0
+                    && self.target.is_none()
+                    && self.objects.slots.iter().any(|o| o.kind == map_objects::AIRSHIP && (o.y, o.x) == (self.y, self.x))
+                    && let Some(&(level, enemies)) = AIRSHIP_LEVELS.get(self.world as usize)
+                {
+                    self.target = Some(MapNode { y: self.y, x: self.x, tileset: AIRSHIP_TILESET, level, enemies });
+                    self.phase = MapPhase::Entering(IRIS_START);
+                    return None;
+                }
                 // 0x08031DDC: Mario standing on a walker's junction starts its battle at
                 // once (map sub-state 0x16, no iris).
                 if self.walk == 0
@@ -1169,6 +1186,28 @@ pub(crate) mod tests {
         (m.y, m.x) = (0x60, 0x60);
         m.clear_here();
         assert_eq!(m.tile(6, 5), 0x60);
+    }
+
+    #[test]
+    fn walking_onto_the_flown_airship_boards_it_after_the_iris() {
+        // mGBA: the airship (kind 2) put on the cell right of START; Right, and once Mario
+        // stands there the iris closes and level 0x205 (list 0xEF, tileset 10) starts.
+        let ship = sma4_assets::MapObjectSpawn { slot: 1, kind: map_objects::AIRSHIP, y: 0x40, x: 0x40, item: 0 };
+        let mut m = world1().with_objects(&[ship]);
+        let entered = run(&mut m, &[(Buttons::empty(), 1), (Buttons::RIGHT, 20), (Buttons::empty(), 1)]);
+        assert!(entered.is_none());
+        assert_eq!((m.y, m.x), (0x40, 0x40));
+        assert!(matches!(m.phase, MapPhase::Entering(_)), "the iris closes");
+        let mut frames = 0;
+        let node = loop {
+            frames += 1;
+            assert!(frames < 200);
+            if let Some(n) = m.step(Buttons::empty(), Buttons::empty()) {
+                break n;
+            }
+        };
+        assert_eq!((node.level, node.enemies, node.tileset), (0x205, 0xEF, AIRSHIP_TILESET));
+        assert!(m.meeting.is_none(), "no battle");
     }
 
     #[test]
