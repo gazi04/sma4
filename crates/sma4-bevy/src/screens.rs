@@ -69,8 +69,8 @@ struct MenuCursor;
 #[derive(Component)]
 struct QuitShade;
 
-/// Over the map, its bar, the panel and the sprites.
-const Z_SHADE: f32 = 45.0;
+/// Over the map, its bar, the panel and the sprites, and the level's status bar.
+const Z_SHADE: f32 = 55.0;
 
 /// Camera-local position of something `w` x `h` whose top-left is at GBA screen (x, y).
 fn at(x: i32, y: i32, w: i32, h: i32, z: f32) -> Transform {
@@ -288,8 +288,10 @@ fn sync_menu(
         Screen::GameOverMenu(m) => Some(m),
         _ => None,
     };
+    // QUIT's fade, or a Toad House's exit fading out (the same steps).
+    let house_fade = (game.0.screen == Screen::Level).then(|| game.0.house.as_ref().and_then(|h| h.fade())).flatten();
     for (mut sprite, mut v) in &mut shade {
-        match menu.and_then(|m| m.fade()) {
+        match menu.and_then(|m| m.fade()).or(house_fade) {
             Some(n) => {
                 sprite.color = Color::srgba(0.0, 0.0, 0.0, (n as f32 / 31.0).min(1.0));
                 *v = Visibility::Inherited;

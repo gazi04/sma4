@@ -518,6 +518,16 @@ impl Game {
         self.enter_house_at(level, enemies, message, arrival, toad_house::HIDDEN_CHOICE);
     }
 
+    /// The item panel being shown: the map's (L) or, in a Toad House, the exit's
+    /// (`toad_house::ToadHouse::exit_panel`).
+    pub fn shown_panel(&self) -> Option<&inventory::Inventory> {
+        match self.screen {
+            Screen::Map => self.item_panel.as_ref(),
+            Screen::Level => self.house.as_ref().and_then(|h| h.exit_panel()),
+            _ => None,
+        }
+    }
+
     /// Toad's kind (his message) in the house about to be entered with `list`.
     pub fn house_toad_kind(&self, list: &[sma4_assets::EnemySpawn]) -> Option<u8> {
         let extra = if self.white_house { toad_house::MAP_OBJECT_TOAD } else { 0 };
@@ -1060,7 +1070,7 @@ impl Game {
     fn step_house(&mut self, pressed: Buttons, frozen: bool) -> bool {
         let camera_y = self.camera().1;
         let Some(h) = &mut self.house else { return false };
-        let ev = h.step(&mut self.player, &self.level, pressed, frozen, camera_y, self.frame, self.rng.byte(0));
+        let ev = h.step(&mut self.player, &mut self.level, &self.inventory, pressed, frozen, camera_y, self.frame, self.rng.byte(0));
         if let Some(item) = ev.got {
             self.inventory.push(item);
         }
@@ -3011,23 +3021,105 @@ mod tests {
             g.step(Buttons::empty());
         }
         g.step(Buttons::B);
-        // mGBA: the item in the inventory 49 frames after B, the map at 326.
-        let (mut frames, mut got) = (0, None);
+        // mGBA (frames after B's): the item in the inventory at 51; the chest's cells
+        // change at 4; the exit at 163 (the bar going down), the panel open at 183 with the
+        // cursor on the new item, the fade from 297 (black at 311), the map at 328.
+        let (mut frames, mut got, mut lid, mut exit, mut open, mut dark, mut black) = (0, None, None, None, None, None, None);
         while g.screen == Screen::Level {
             g.step(Buttons::empty());
             frames += 1;
             if got.is_none() && !g.inventory.is_empty() {
                 got = Some(frames);
             }
+            if lid.is_none() && g.level.metatile(4, 22) == Some(0x86) {
+                lid = Some(frames);
+                assert_eq!(g.level.metatile(5, 22), Some(0x87));
+                assert_eq!(g.level.metatile(6, 22), Some(0x81), "two cells only");
+            }
+            if let Some(p) = g.shown_panel() {
+                exit = exit.or(Some((frames, p.vofs)));
+                if open.is_none() && p.state == inventory::State::Menu {
+                    open = Some((frames, p.vofs, p.slot()));
+                }
+            }
+            let fade = g.house.as_ref().and_then(|h| h.fade());
+            if dark.is_none() && fade.is_some() {
+                dark = Some((frames, fade));
+            }
+            if black.is_none() && fade == Some(32) {
+                black = Some(frames);
+            }
             assert!(frames < 500);
         }
-        assert_eq!((got, frames), (Some(51), 326));
+        assert_eq!((got, lid), (Some(51), Some(4)));
+        assert_eq!(exit, Some((163, -0x7C)));
+        assert_eq!(open, Some((183, inventory::PANEL_OPEN, 0)));
+        assert_eq!((dark, black, frames), (Some((297, Some(4))), Some(311), 328));
         assert!(matches!(g.inventory.as_slice(), [1..=3]), "{:?}", g.inventory);
         // The house shows done at the return's sub-state 9.
         for _ in 0..30 {
             g.step(Buttons::empty());
         }
         assert_eq!(g.world_map.as_ref().unwrap().tile(12, 3), 0x40, "the house is done");
+    }
+
+    /// mGBA (World 1, quota met): clearing a level leaves the white Toad House on the old
+    /// checkpoint; stepping on it loads level 0x106 with Toad's kind-2 message and chest
+    /// choice 2 (item 8); after the visit the house is gone and the spot under it unchanged.
+    #[test]
+    fn a_met_quota_gives_the_white_house_and_its_item() {
+        use toad_house::{MAP_ARRIVAL, TOAD, WHITE_HOUSE};
+        let mut g = Game::new();
+        let mut map = world_map::tests::world1();
+        (map.y, map.x) = (0x20, 0x40);
+        map.clear_here();
+        (map.y, map.x) = (0x20, 0x80);
+        g.world_map = Some(map);
+        (g.coin_reward, g.level_coins, g.coin_quota) = (1, 44, 44);
+        g.finish_level();
+        let map = g.world_map.as_mut().unwrap();
+        assert!(map.objects.has(map_objects::WHITE_HOUSE));
+        // Mario steps onto it (1-1's cleared panel) once the return is over.
+        (map.y, map.x) = (0x20, 0x40);
+        for _ in 0..300 {
+            g.step(Buttons::empty());
+        }
+        assert_eq!((g.pending_house.take(), g.house_choice, g.battle), (Some(WHITE_HOUSE), Some(2), None));
+        assert!(g.white_house);
+        let (w, h) = (16, 27);
+        let mut m = vec![SKY; w * h];
+        m[24 * w..25 * w].fill(0x53);
+        for y in 22..24 {
+            m[y * w + 6..y * w + 9].fill(0x81);
+        }
+        // The map houses' list (0x0816BA4C), as the host gives it.
+        let list = [sma4_assets::EnemySpawn { kind: TOAD, col: 0x0D, row: 0x13, ..Default::default() }];
+        assert_eq!(g.house_toad_kind(&list), Some(2));
+        g.enter_map_house(Level::new(w, h, m, TEST_SOLIDITY, BlockRules::default()), &list, vec![0x10, 0xFF]);
+        assert_eq!((g.player.frame(), g.house.as_ref().unwrap().kind), (MAP_ARRIVAL, 2));
+        for _ in 0..toad_house::ARRIVAL_FREEZE {
+            g.step(Buttons::empty());
+        }
+        g.player = Player::spawn(0x70 + 2, 24 * TILE_PX - 16);
+        for _ in 0..10 {
+            g.step(Buttons::empty());
+        }
+        g.inventory = vec![1, 2];
+        g.step(Buttons::B);
+        let (mut frames, mut cursor) = (0, None);
+        while g.screen == Screen::Level {
+            g.step(Buttons::empty());
+            frames += 1;
+            if let Some(p) = g.shown_panel().filter(|p| p.state == inventory::State::Menu) {
+                cursor = Some(p.slot());
+            }
+            assert!(frames < 500);
+        }
+        assert_eq!(g.inventory.as_slice(), [1, 2, 8]);
+        assert_eq!(cursor, Some(2), "the exit's panel points at the new item (0x0800737C)");
+        let map = g.world_map.as_ref().unwrap();
+        assert!(!map.objects.has(map_objects::WHITE_HOUSE) && !g.white_house);
+        assert_eq!(((map.y, map.x), map.tile(4, 1)), ((0x20, 0x40), 0x00));
     }
 
     /// mGBA, World 1's spade: A at frame 0, the iris on Toad's room starts growing at frame

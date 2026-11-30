@@ -15,12 +15,15 @@
 //! * Chest (0x0809E39C -> 0x080A7B9C): B pressed on the ground over a chest tile (collision
 //!   ids 0x81-0x84) opens it, unless the frame's x low byte is in 0x58..0x60 or
 //!   0x80..0x88 (between chests); the item object 0x35 (0x0804A9A0, main 0x0804FFFC)
-//!   clears the message box, opens the chest (tile change 0x14), rises, blinks and ends the
-//!   visit.
+//!   clears the message box, opens the chest (tile change 0x14; its two cells stop being a
+//!   chest), rises, blinks and ends the visit.
+//! * The end (0x03003CAA): the map's item panel opens with the cursor on the new item,
+//!   holds 0x70 frames, and the screen fades out to the map (`EXIT_FRAMES`).
 
 use sma4_assets::EnemySpawn;
 
 use crate::input::Buttons;
+use crate::inventory::{self, Inventory};
 use crate::level::{Level, TILE_PX};
 use crate::player::Player;
 
@@ -71,10 +74,14 @@ pub fn chest_item(choice: u8, rand: u8) -> u8 {
 }
 /// Chest x by position (0x08173772): left, middle, right.
 const CHEST_X: [i32; 3] = [0x40, 0x68, 0x90];
-/// The chest's top row (0x03003CBD:CBC = 0x160). When the item comes out, tile change 0x14
-/// (0x08027E3C) draws the open lid there (2x2 BG tiles at the item's x, in 8 px steps) and
-/// makes the cell 0x0813AA00[0x13] = 0x007, which no longer collides as a chest.
+/// The chest's top row (0x03003CBD:CBC = 0x160). When the item comes out (its first move,
+/// 4 frames after B), tile change 0x14 draws the open lid there (2x2 BG tiles at the
+/// item's x, in 8 px steps) and the page buffer's two cells under it, (x >> 4, 0x16) and
+/// the next, get low bytes 0x86 / 0x87, their plane byte kept (mGBA: 0x10C 0x10D -> 0x186
+/// 0x187 for the middle chest, 0x81 0x82 -> 0x86 0x87 for the right one), so the probe no
+/// longer finds a chest id there.
 const CHEST_Y: i32 = 0x160;
+const OPEN_LID: [u16; 2] = [0x86, 0x87];
 /// Collision ids of the chest's cells (0x080A7B9C: 0x84 - id < 4).
 const CHEST_IDS: std::ops::RangeInclusive<u8> = 0x81..=0x84;
 /// Item spawn (0x0804A9A0): screen y 0x60, speed 0xD0 up, 5 frames before it moves.
@@ -83,12 +90,21 @@ const ITEM_VY: i32 = -0x30;
 const ITEM_WAIT: u8 = 5;
 /// It blinks this long once it stops (+0x24 = 0x70).
 const ITEM_SHOW: u8 = 0x70;
-/// Frames from the end of the item (its blinking) to the map: mGBA (map house, B at frame
-/// 0): the item is in the inventory at 49, mode 0x1B at 293, the map (0x11) at 326; with
-/// the port's item timing (in at 51, done blinking 0x70 frames later) that leaves this.
-// TODO(re): what the house does between the item and mode 0x1B, and the exit's own steps,
-// are not drawn, only their length.
-const EXIT_FRAMES: u16 = 163;
+/// The exit (0x03003CAA = 1 once the item is done, 0x08132534[0x03003CAA]), by frame from
+/// its start (mGBA, map and white houses alike; B at frame 0: the item in the inventory at
+/// 51, the exit at 163, mode 0x1B at 295, 0x1C at 310, the map at 328):
+/// * 0-19: the map's item panel opening (`inventory`: the bar down from its first frame,
+///   the panel's map, its icons, the panel up to VOFS -0xF);
+/// * 20 (0x0800737C, 0x08028548: a Toad House): no menu, 0x03003CAA = 9, the cursor on the
+///   last item (0x03003CAB / CAD from the highest used slot), the timer 0x03003CB1 = 0x70;
+///   0x0800755C shows the cursor until it runs out (frame 132: mode 0x1B);
+/// * then the screen fades out as QUIT's does, 4 off each colour channel every other
+///   frame from frame 134, black at 148 (mode 0x1C from 147); the map at 165.
+const EXIT_PANEL_OPEN: u16 = 20;
+const EXIT_HOLD: u16 = 0x70;
+const EXIT_FADE: u16 = EXIT_PANEL_OPEN + EXIT_HOLD + 2;
+const FADE_STEPS: u16 = 8;
+const EXIT_FRAMES: u16 = 165;
 
 /// Message box rows (0x0806E384).
 pub const BOX_ROWS: u8 = 8;
@@ -161,6 +177,13 @@ pub struct Event {
     pub leave: bool,
 }
 
+/// The visit's end (0x03003772 = 1): the item panel, then the fade.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Exit {
+    frame: u16,
+    panel: Inventory,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToadHouse {
     /// Toad's frame (16x32) top-left, px: the list's cell with y = 0x100 + its low byte.
@@ -179,7 +202,7 @@ pub struct ToadHouse {
     opened: bool,
     /// The open lid's top-left, px, once drawn.
     pub chest_lid: Option<(i32, i32)>,
-    exit: Option<u16>,
+    exit: Option<Exit>,
     /// 0x03003CAF.
     choice: u8,
     /// Toad's kind (his message).
@@ -220,6 +243,18 @@ impl ToadHouse {
         self.item.is_some() || self.exit.is_some()
     }
 
+    /// The item panel of the exit (drawn as the map's; BG0 VOFS, cursor), once it has begun.
+    pub fn exit_panel(&self) -> Option<&Inventory> {
+        self.exit.as_ref().map(|e| &e.panel)
+    }
+
+    /// The exit's fade: how much is taken off each colour channel (0-32, as
+    /// `GameOverMenu::fade`).
+    pub fn fade(&self) -> Option<u8> {
+        let t = self.exit.as_ref()?.frame;
+        (t >= EXIT_FADE).then(|| ((t - EXIT_FADE) / 2 + 1).min(FADE_STEPS) as u8 * 4)
+    }
+
     /// Box rows drawn and not cleared.
     pub fn box_rows(&self) -> u8 {
         let drawn = match self.phase {
@@ -255,7 +290,8 @@ impl ToadHouse {
     pub fn step(
         &mut self,
         player: &mut Player,
-        level: &Level,
+        level: &mut Level,
+        items: &[u8],
         pressed: Buttons,
         frozen: bool,
         camera_y: i32,
@@ -263,9 +299,12 @@ impl ToadHouse {
         rand: u8,
     ) -> Event {
         let mut ev = Event::default();
-        if let Some(t) = &mut self.exit {
-            *t += 1;
-            ev.leave = *t >= EXIT_FRAMES;
+        if let Some(e) = &mut self.exit {
+            e.frame += 1;
+            if e.panel.state != inventory::State::Menu {
+                e.panel.step(Buttons::empty(), &mut Vec::new());
+            }
+            ev.leave = e.frame >= EXIT_FRAMES;
             return ev;
         }
         self.toad_right = self.toad.0 - player.frame().0 < 1;
@@ -290,12 +329,24 @@ impl ToadHouse {
                     return ev;
                 }
                 self.chest_lid = Some((item.x & !7, CHEST_Y));
+                // The page buffer under the lid: no chest any more.
+                let (tx, ty) = (item.x >> 4, CHEST_Y / TILE_PX);
+                for (i, low) in OPEN_LID.into_iter().enumerate() {
+                    if let Some(m) = level.metatile(tx + i as i32, ty) {
+                        level.set_quiet(tx + i as i32, ty, m & 0xFF00 | low);
+                    }
+                }
             }
             if item.timer == 0 {
                 if item.vy >= 0 {
-                    // Sound 0x11; the exit starts (0x03003772, 0x03003CAA = 1).
+                    // Sound 0x11; the exit starts (0x03003772, 0x03003CAA = 1): the panel's
+                    // first step this frame, its cursor on the last item (0x0800737C).
                     self.item = None;
-                    self.exit = Some(0);
+                    let mut panel = Inventory::open();
+                    let last = items.iter().rposition(|&i| i != 0).unwrap_or(0).min(inventory::SLOTS - 1);
+                    (panel.row, panel.col) = (last / inventory::PER_ROW, last % inventory::PER_ROW);
+                    panel.step(Buttons::empty(), &mut Vec::new());
+                    self.exit = Some(Exit { frame: 0, panel });
                     return ev;
                 }
                 // 0x08049E80: up only.

@@ -689,7 +689,8 @@ fn sync_warp(
         *v = Visibility::Inherited;
     }
     // The item panel: BG0's line L at screen y L - VOFS; the icons in it, the cursor over.
-    let panel = game.0.item_panel.as_ref().filter(|p| on_map && p.panel_map);
+    // A Toad House's exit shows it too (`Game::shown_panel`).
+    let panel = game.0.shown_panel().filter(|p| p.panel_map);
     for (part, mut sprite, mut t, mut v) in &mut parts {
         let Some(p) = panel else {
             *v = Visibility::Hidden;

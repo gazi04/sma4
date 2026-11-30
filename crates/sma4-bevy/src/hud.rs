@@ -88,6 +88,16 @@ fn sync_status_bar(
         return;
     }
     let map = game.0.status.map(asset, game.0.p_meter_display());
+    // A Toad House's exit opens the item panel (`Game::shown_panel`): BG0 scrolls the bar
+    // down, then holds the panel's map instead.
+    let panel = game.0.shown_panel();
+    let down = panel.map_or(0.0, |p| (sma4_core::inventory::BAR - p.vofs) as f32);
+    if panel.is_some_and(|p| p.panel_map) {
+        for (_, _, mut vis, _) in &mut cells {
+            *vis = Visibility::Hidden;
+        }
+        return;
+    }
     // The view can be taller than the GBA screen: keep the top line at the top edge and
     // the P-meter rows at the bottom edge.
     let half_h = match *projection {
@@ -99,7 +109,7 @@ fn sync_status_bar(
         transform.translation.y = if row < HUD_ROWS / 2 {
             half_h - row as f32 * 8.0 - 4.0
         } else {
-            -half_h + (HUD_ROWS - row) as f32 * 8.0 - 4.0
+            -half_h + (HUD_ROWS - row) as f32 * 8.0 - 4.0 - down
         };
         match hud_cell(map[cell.0]).and_then(|i| art.tiles.get(i)) {
             Some(image) => {
