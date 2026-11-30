@@ -8,6 +8,7 @@ mod emu;
 mod ending;
 mod level;
 mod oam;
+mod psg;
 mod objects;
 mod screens;
 mod sound;

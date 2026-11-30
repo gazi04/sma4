@@ -128,6 +128,8 @@ impl Default for GameOver {
 /// moving; then sub-state 9, the title screen (`crate::title`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GameOverMenu {
+    /// Sound effects started this frame (`crate::sound`); the game collects them.
+    pub sounds: crate::sound::Sounds,
     delay: u8,
     pub quit: bool,
     /// Blink counter 0x03003B74: the cursor shows while bit 4 is clear; Up/Down reset it.
@@ -193,7 +195,7 @@ const MENU_WAIT: u8 = 0x10;
 
 impl GameOverMenu {
     pub fn new() -> Self {
-        Self { delay: 0x10, quit: false, blink: 0, stage: MenuStage::Choose, window: WINDOW, drawn: WINDOW, spin_timer: 0 }
+        Self { sounds: Default::default(), delay: 0x10, quit: false, blink: 0, stage: MenuStage::Choose, window: WINDOW, drawn: WINDOW, spin_timer: 0 }
     }
 
     /// One frame with this frame's newly pressed buttons.
@@ -250,9 +252,15 @@ impl GameOverMenu {
             return None;
         }
         if pressed.contains(Buttons::UP) || pressed.contains(Buttons::DOWN) {
-            self.quit = pressed.contains(Buttons::DOWN);
+            let quit = pressed.contains(Buttons::DOWN);
+            // 0x08012FE4: the cursor's sound when it moves.
+            if quit != self.quit {
+                self.sounds.play(crate::sound::CURSOR);
+            }
+            self.quit = quit;
             self.blink = 0;
         } else if pressed.contains(Buttons::A) || pressed.contains(Buttons::START) {
+            self.sounds.play(crate::sound::MENU_SELECT);
             if self.quit {
                 self.stage = MenuStage::Quit { steps: 0, timer: 0 };
                 return Some(MenuChoice::Quit);

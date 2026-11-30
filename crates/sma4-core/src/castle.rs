@@ -67,6 +67,8 @@ pub enum Leave {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Throne {
+    /// Sound effects started this frame (`crate::sound`); the game collects them.
+    pub sounds: crate::sound::Sounds,
     world: u8,
     /// The map's airship is at the castle (0x03002BBE[world * 14] != 0).
     airship: bool,
@@ -106,6 +108,7 @@ impl Throne {
             .message(if airship { sma4_assets::THRONE_MESSAGE } else { sma4_assets::HURRY_MESSAGE })
             .to_vec();
         let mut t = Self {
+            sounds: Default::default(),
             world,
             airship,
             delay: BOX_DELAY,
@@ -223,6 +226,9 @@ impl Throne {
                 self.printed += 1;
                 if b == END {
                     self.phase = 2;
+                }
+                if crate::sound::is_letter(b) {
+                    self.sounds.play(crate::sound::LETTER);
                 }
                 if !self.airship && ab {
                     return Some(Leave::Map);

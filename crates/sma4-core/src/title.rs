@@ -171,6 +171,8 @@ struct Prop {
 
 #[derive(Debug, Clone)]
 pub struct Title {
+    /// Sound effects started this frame (`crate::sound`); the game collects them.
+    pub sounds: crate::sound::Sounds,
     rom: Arc<TitleAsset>,
     pub video: Video,
     // RAM the VBlank reads.
@@ -262,6 +264,7 @@ impl Title {
         let mut vram = rom.vram.clone();
         vram.resize(VRAM_LEN, 0);
         Self {
+            sounds: Default::default(),
             video: Video {
                 vram,
                 palette: [0; 512],
@@ -379,6 +382,7 @@ impl Title {
                     }
                 } else if self.phase != 6 {
                     self.phase = 6;
+                    self.sounds.play(crate::sound::CONFIRM);
                 }
                 self.step += 1;
             }
@@ -685,6 +689,7 @@ impl Title {
     fn skip_on(&mut self, keys: u16) {
         if keys & (KEY_START | KEY_A) != 0 && self.phase != 6 {
             self.phase = 6;
+            self.sounds.play(crate::sound::CONFIRM);
         }
     }
 
@@ -958,6 +963,7 @@ impl Title {
             self.phase = 7;
             self.menu = 0;
             self.cursor = self.last_file;
+            self.sounds.play(crate::sound::CONFIRM);
         }
     }
 
@@ -1848,13 +1854,16 @@ impl Title {
         let mut u = self.cursor;
         if keys & KEY_B != 0 {
             self.phase = 15;
+            self.sounds.play(crate::sound::NO);
         } else if keys & (KEY_START | KEY_A) != 0 {
             if u < 3 {
                 if self.files[u as usize] & 0x80 == 0 {
                     self.phase = 8;
                     self.menu = 0;
+                    self.sounds.play(crate::sound::CONFIRM);
                 }
             } else if u == 4 {
+                self.sounds.play(crate::sound::CONFIRM);
                 // The erase prompt: its text (0x0802CA80), BG3 and the backdrop darkened.
                 self.menu = 2;
                 self.erase = 0;
@@ -1876,6 +1885,7 @@ impl Title {
             self.row_colour(self.cursor, 9);
             self.row_colour(u, 8);
             self.cursor = u;
+            self.sounds.play(crate::sound::CURSOR);
         }
         self.hand(u);
     }
@@ -1968,13 +1978,17 @@ impl Title {
         };
         if keys & KEY_B != 0 {
             close(self, u);
+            self.sounds.play(crate::sound::NO);
             return;
         }
         if keys & (KEY_START | KEY_A) != 0 {
             if u == 4 {
                 close(self, u);
+                self.sounds.play(crate::sound::NO);
+            } else {
+                // A new file: the buzzer (sound 0x1A), nothing to erase.
+                self.sounds.play(crate::sound::REFUSED);
             }
-            // A new file: the buzzer (sound 0x1A), nothing to erase.
             return;
         }
         if keys & KEY_UP != 0 {
@@ -1991,6 +2005,7 @@ impl Title {
             self.row_colour(u, 8);
             self.cursor = u;
             self.msg_t = 0;
+            self.sounds.play(crate::sound::CURSOR);
         }
         // 0x0802CD34: the eraser hand (0x0813F9F0) blinks (+0xFA bit 3).
         if self.msg_t & 8 == 0 {
@@ -2026,12 +2041,15 @@ impl Title {
     fn modes_input(&mut self, keys: u16) {
         if keys & KEY_B != 0 {
             self.phase = 15;
+            self.sounds.play(crate::sound::NO);
         } else if keys & (KEY_START | KEY_A) != 0 {
             self.phase = 4;
+            self.sounds.play(crate::sound::CONFIRM);
         } else {
             let m = self.mode;
             let next = if (keys & KEY_UP != 0 && m != 0) || (keys & KEY_DOWN != 0 && m == 0) { m ^ 1 } else { m };
             if next != m {
+                self.sounds.play(crate::sound::CURSOR);
                 self.mode = next;
                 self.mode_colour(next, 8);
                 self.mode_colour(next ^ 1, 9);

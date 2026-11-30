@@ -22,6 +22,7 @@
 
 use sma4_assets::MapNode;
 
+use crate::sound;
 use crate::input::Buttons;
 use crate::map_objects::{self, MapObjects};
 
@@ -269,6 +270,8 @@ pub struct WorldMap {
     bar_low: bool,
     /// `clear_here_later`: the cell that shows cleared at sub-state 9.
     deferred_clear: Option<(usize, usize)>,
+    /// Sound effects started this frame (`crate::sound`).
+    pub sounds: crate::sound::Sounds,
     /// Mario rides the cloud (map form 0x03003CB6 = 7): he may leave a spot not cleared
     /// yet in any direction, once (0x0801112C).
     pub cloud: bool,
@@ -337,6 +340,7 @@ impl WorldMap {
             puff_step: 0,
             bar_low: false,
             deferred_clear: None,
+            sounds: Default::default(),
             cloud: false,
             p_wing: false,
             world: 0,
@@ -415,6 +419,10 @@ impl WorldMap {
         let along = |from: i32, to: i32| ((from << 8) + (to - from) * 8 * k as i32) >> 8;
         self.y = along(self.fly_from.0 as i32, self.checkpoint.0 as i32) as u8;
         self.x = along(self.fly_from.1 as i32, self.checkpoint.1 as i32) as u16;
+        // 0x080131EC: every 4 frames of the flight.
+        if self.frame & 3 == 0 && self.fly_from != self.checkpoint {
+            self.sounds.play(sound::MAP_FLY);
+        }
     }
 
     /// After the flight (0x08012BA8): the map is set up again with the game-over bits.
@@ -511,6 +519,10 @@ impl WorldMap {
             return true;
         }
         let Some(f) = &mut self.flight else { return true };
+        // 0x08030978: once, as it sets off.
+        if k == FLIGHT_WAIT + 1 {
+            self.sounds.play(sound::AIRSHIP);
+        }
         if k & 3 != 0 {
             return false;
         }
@@ -556,6 +568,8 @@ impl WorldMap {
         }
         if f == STARS_INIT {
             self.stars = Some(crate::map_stars::MapStars::new(self.sprite_pos()));
+            // 0x0802FF40.
+            self.sounds.play(sound::MAP_STARS);
         } else if let Some(stars) = &mut self.stars {
             stars.step();
         }
@@ -741,7 +755,7 @@ impl WorldMap {
 
     /// 0x08010E20: starts a move if the key is one direction and the neighbouring cell is a
     /// path for it.
-    fn try_move(&mut self, held: Buttons) -> bool {
+    fn try_move(&mut self, held: Buttons, pressed: Buttons) -> bool {
         if self.cooldown != 0 && self.cooldown != 0x18 {
             return false;
         }
@@ -754,6 +768,10 @@ impl WorldMap {
         let (c, r) = self.cell(self.y as i32, self.x as i32);
         let next = self.tile(c + dx, r + dy);
         if !PATHS[dir].contains(&next) || (next == BRIDGES[dir] && BRIDGE_STATE[dir] != 0) {
+            // A new direction press into no path: the bump.
+            if pressed.bits() & 0xF0 != 0 {
+                self.sounds.play(sound::BUMP);
+            }
             return false;
         }
         self.walk = WALK;
@@ -805,6 +823,9 @@ impl WorldMap {
                 let along = |from: i32, to: i32| ((from << 8) + (to - from) * 8 * k as i32) >> 8;
                 self.y = along(self.return_from.0 as i32, self.checkpoint.0 as i32) as u8;
                 self.x = along(self.return_from.1 as i32, self.checkpoint.1 as i32) as u16;
+                if self.frame & 3 == 0 && self.return_from != self.checkpoint {
+                    self.sounds.play(sound::MAP_FLY);
+                }
                 self.phase = if k < RETURN_FRAMES { MapPhase::Return(k) } else { MapPhase::ObjectsMove(false) };
                 None
             }
@@ -814,12 +835,24 @@ impl WorldMap {
                     objects.start_move();
                 }
                 let done = objects.step_move(&self.rand, self);
+                // 0x08031558: a walker walking, every 4 frames.
+                if !done && self.frame & 3 == 0 && objects.slots.iter().any(|o| o.count != 0 && map_objects::walker(o.kind)) {
+                    self.sounds.play(sound::MAP_WALKERS);
+                }
                 self.objects = objects;
                 self.phase = if done { MapPhase::BarRise(0) } else { MapPhase::ObjectsMove(true) };
                 None
             }
             MapPhase::Cleared(t) => {
                 let t = t + 1;
+                // 0x0800F8C8's first frame: the card flipping over a cleared panel (not the
+                // fortress's tiles 0x67 / 0x6A / 0xEB).
+                if t == FLIP_START - 1
+                    && self.deferred_clear.is_some()
+                    && !matches!(self.tile_at(self.y as i32, self.x as i32), 0x67 | 0x6A | 0xEB)
+                {
+                    self.sounds.play(sound::PUFF);
+                }
                 if t == CLEARED_TILE_AT
                     && let Some((c, r)) = self.deferred_clear.take()
                 {
@@ -847,6 +880,10 @@ impl WorldMap {
             MapPhase::Leaving(n) => {
                 let n = n.wrapping_add(1);
                 self.objects.sway();
+                // 0x0800F8C8's first frame: the puff.
+                if n == LEAVE_WAIT + 1 && self.leaving.is_some() {
+                    self.sounds.play(sound::PUFF);
+                }
                 if n > LEAVE_WAIT && n & 3 == 0 {
                     self.puff_step += 1;
                     if self.puff_step == PUFF_STEPS {
@@ -909,6 +946,7 @@ impl WorldMap {
                 {
                     self.target = Some(MapNode { y: self.y, x: self.x, tileset: AIRSHIP_TILESET, level, enemies });
                     self.phase = MapPhase::Entering(IRIS_START);
+                    self.sounds.play_all(&sound::MAP_ENTER);
                     return None;
                 }
                 // 0x08031DDC: Mario standing on a walker's junction starts its battle at
@@ -929,10 +967,12 @@ impl WorldMap {
                             enemies: 0x8000 | (crate::toad_house::WHITE_HOUSE_CHOICE as u16) << 8,
                         });
                         self.phase = MapPhase::Entering(IRIS_START);
+                        self.sounds.play_all(&sound::MAP_ENTER);
                         return None;
                     }
                     if let Some(node) = self.node_here() {
                         self.meeting = Some((slot, self.objects.slots[slot].item));
+                        self.sounds.play_all(&sound::MAP_ENTER);
                         return Some(node);
                     }
                 }
@@ -1018,22 +1058,29 @@ impl WorldMap {
             }
             let tile = self.tile_at(self.y as i32, self.x as i32);
             let keys = (held.bits() & 0xF0) as u8;
+            // 0x0801112C: a move starting plays 0x45; one a spot not cleared undoes, 0x60.
             if !self.enterable(tile) || keys == 0 {
-                self.try_move(held);
+                if self.try_move(held, pressed) {
+                    self.sounds.play(sound::MAP_MOVE);
+                }
             } else {
                 // On a spot not cleared yet: only back the way Mario came.
                 let i = (1..4).rev().find(|&i| DIRS[i] == keys).unwrap_or(0);
                 if self.last_dir == OPPOSITE[i] {
-                    self.try_move(held);
+                    if self.try_move(held, pressed) {
+                        self.sounds.play(sound::MAP_MOVE);
+                    }
                 } else {
                     let last = self.last_dir;
-                    if self.try_move(held) {
+                    if self.try_move(held, pressed) {
                         if self.cloud {
                             // 0x0801112C: the cloud carries him on, and is used up.
                             self.cloud = false;
+                            self.sounds.play(sound::MAP_MOVE);
                         } else {
                             self.walk = 0;
                             self.last_dir = last;
+                            self.sounds.play(sound::BUMP);
                         }
                     } else {
                         self.last_dir = last;
@@ -1044,7 +1091,9 @@ impl WorldMap {
                 if pressed.contains(Buttons::A) && (ENTER.contains(&tile) || self.enterable(tile)) {
                     self.target = self.node_here();
                     if self.target.is_some() {
+                        // 0x0800E1C4 (mode 1 sub-state 0x12).
                         self.phase = MapPhase::Entering(IRIS_START);
+                        self.sounds.play_all(&sound::MAP_ENTER);
                     }
                 }
                 return;

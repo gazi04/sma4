@@ -450,6 +450,9 @@ pub struct Chest {
 /// What the chest did this frame.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct ChestEvents {
+    /// Sounds: 0x6D appearing (0x08069DBC), 0x6E / 0x6F opened (0x08069C54), 0x1D the
+    /// item done rising (0x08069AC8).
+    pub sounds: crate::sound::Sounds,
     pub puff: Option<(i32, i32)>,
     pub opened: bool,
     /// The item went into the inventory; the level ends 0x60 frames later.
@@ -500,6 +503,7 @@ impl Chest {
             self.appear -= 1;
             if self.appear == CHEST_PUFF_AT {
                 ev.puff = Some(self.px());
+                ev.sounds.play(crate::sound::CHEST_APPEAR);
             }
             return ev;
         }
@@ -518,6 +522,7 @@ impl Chest {
                 self.item = Some(item);
                 self.vy = ITEM_RISE;
                 ev.opened = true;
+                ev.sounds.play_all(&crate::sound::CHEST_OPEN);
                 ev.puff = Some(self.px());
             }
             return ev;
@@ -528,6 +533,7 @@ impl Chest {
             self.vy += 1;
             if self.vy >= 0 {
                 self.show = ITEM_SHOW;
+                ev.sounds.play(crate::sound::CHEST_ITEM);
             }
         } else {
             self.show -= 1;

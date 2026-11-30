@@ -186,6 +186,8 @@ struct Exit {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToadHouse {
+    /// Sound effects started this frame (`crate::sound`); the game collects them.
+    pub sounds: crate::sound::Sounds,
     /// Toad's frame (16x32) top-left, px: the list's cell with y = 0x100 + its low byte.
     pub toad: (i32, i32),
     /// Toad faces right (+0x1A = 0x40) while the player is at or right of him.
@@ -222,6 +224,7 @@ impl ToadHouse {
         // Init: y high half = 1; the kind (+0x3A = row >> 4) picks the message (0x0816F3C4).
         let y = 0x100 | (toad.row as i32 * TILE_PX) & 0xFF;
         Some(Self {
+            sounds: Default::default(),
             toad: (toad.col as i32 * TILE_PX, y),
             toad_right: false,
             phase: Phase::Box(0),
@@ -314,6 +317,10 @@ impl ToadHouse {
         }
         if self.item.is_none() && !self.opened && !frozen && pressed.contains(Buttons::B) {
             self.open_chest(player, level, camera_y, rand);
+            // 0x0804A9A0: the item comes out.
+            if self.item.is_some() {
+                self.sounds.play(crate::sound::HOUSE_ITEM);
+            }
         }
         if let Some(item) = &mut self.item {
             item.timer = item.timer.saturating_sub(1);
@@ -341,6 +348,7 @@ impl ToadHouse {
                 if item.vy >= 0 {
                     // Sound 0x11; the exit starts (0x03003772, 0x03003CAA = 1): the panel's
                     // first step this frame, its cursor on the last item (0x0800737C).
+                    self.sounds.play(crate::sound::HOUSE_GOT);
                     self.item = None;
                     let mut panel = Inventory::open();
                     let last = items.iter().rposition(|&i| i != 0).unwrap_or(0).min(inventory::SLOTS - 1);
@@ -383,6 +391,9 @@ impl ToadHouse {
                 self.printed += 1;
                 if b == END {
                     self.phase = Phase::Idle;
+                }
+                if crate::sound::is_letter(b) {
+                    self.sounds.play(crate::sound::LETTER);
                 }
                 self.timer = TEXT_STEP;
             }

@@ -83,6 +83,8 @@ pub enum Phase {
 /// The goal card object.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Goal {
+    /// Sound effects started this frame (`crate::sound`); the game collects them.
+    pub sounds: crate::sound::Sounds,
     /// Top-left of the object, 1/256 px; the original position (+0x46 / +0x4A) for the box.
     pub x: i32,
     pub y: i32,
@@ -118,6 +120,7 @@ impl Goal {
     pub fn spawn(x: i32, y: i32, player: &Player, frame: u32) -> Self {
         let card = if x - player.px().0 < NEAR { 2 } else { 1 };
         Self {
+            sounds: Default::default(),
             x: x * SUB,
             y: y * SUB,
             home: (x, y),
@@ -222,6 +225,8 @@ impl Goal {
             return false;
         }
         if clock.iter().all(|&d| d == 0) {
+            // 0x08066F08: sound 0x1F once the clock is empty.
+            self.sounds.play(crate::sound::TALLY_END);
             self.tallied = true;
             return true;
         }
@@ -263,6 +268,8 @@ pub(crate) fn drain(clock: &mut [u8; 3], points: [u32; 2]) -> u32 {
 /// the delay is 0x50 and its tally line (param 2) below 0x30.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClockTally {
+    /// Sound effects started this frame (`crate::sound`); the game collects them.
+    pub sounds: crate::sound::Sounds,
     delay: u16,
     points: [u32; 2],
     leave: Option<u8>,
@@ -279,7 +286,7 @@ const TALLY_LEAVE: u8 = 0x40;
 impl ClockTally {
     /// `kept` is the clock as it stopped, `param` the line's (`LINE_BALL`).
     pub fn new(delay: u16, points: [u32; 2], kept: [u8; 3], param: u8) -> Self {
-        Self { delay, points, leave: None, kept, param, text: false, line: false }
+        Self { sounds: Default::default(), delay, points, leave: None, kept, param, text: false, line: false }
     }
 
     /// One frame: points (tens) earned, and whether the level ends.
@@ -297,6 +304,7 @@ impl ClockTally {
             return (0, false);
         }
         if clock.iter().all(|&d| d == 0) {
+            self.sounds.play(crate::sound::TALLY_END);
             self.leave = Some(TALLY_LEAVE);
             return (0, false);
         }

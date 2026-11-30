@@ -228,6 +228,8 @@ impl Sparkle {
 /// The falling wand (projectile 0x10).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Wand {
+    /// Sound effects started this frame (`crate::sound`); the game collects them.
+    pub sounds: crate::sound::Sounds,
     /// Position, 1/256 px (+0 / +4).
     pub x: i32,
     pub y: i32,
@@ -256,6 +258,7 @@ impl Wand {
     /// `step` once that frame.
     pub fn spawn() -> Self {
         Self {
+            sounds: Default::default(),
             x: START.0 * SUB,
             y: START.1 * SUB,
             vy: 0,
@@ -339,6 +342,7 @@ impl Wand {
     /// 0x0808E930: sent up at 0x08170B2E[hits] (faster with each hit before it lands),
     /// spinning at 0xD0 from frame 0 with an odd bounce count, sparkling; sound 0x58.
     fn bump(&mut self) {
+        self.sounds.play(crate::sound::WAND_BOUNCE);
         self.vy = BUMP_SPEEDS[self.hits.min(9) as usize] as i32;
         if self.hits < 9 {
             self.hits += 1;
@@ -381,6 +385,10 @@ impl Wand {
                 self.bounces = 0;
                 self.y = (self.y & !(0xF * SUB)) + REST_Y * SUB;
             } else {
+                // 0x0808D108: the sound on the first bounce only.
+                if self.bounces == 0 {
+                    self.sounds.play(crate::sound::WAND_BOUNCE);
+                }
                 self.vy = -(self.vy >> 1);
                 self.y -= BOUNCE_UP;
                 self.bounces = self.bounces.wrapping_add(1);
@@ -524,6 +532,8 @@ impl Cloud {
 /// Mario falls through the sky.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Cleared {
+    /// Sound effects started this frame (`crate::sound`); the game collects them.
+    pub sounds: crate::sound::Sounds,
     /// 0x030038C6: 3 the frame after the catch, then 4..7.
     pub state: u8,
     /// 0x03003BB4.
@@ -558,6 +568,7 @@ impl Cleared {
     /// The catch (0x0808CAEC), with the clock as it stopped.
     pub fn new(clock: [u8; 3]) -> Self {
         Self {
+            sounds: Default::default(),
             state: 3,
             delay: TALLY_DELAY,
             timer: 0,
@@ -694,6 +705,7 @@ impl Cleared {
         }
         if clock.iter().all(|&d| d == 0) {
             // 0x0806894C, sound 0x1F, the delay to 0.
+            self.sounds.play(crate::sound::TALLY_END);
             self.tallied = true;
             return false;
         }

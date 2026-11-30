@@ -2130,6 +2130,8 @@ pub(crate) fn projectile_touches((x, y): (i32, i32), player: &Player) -> bool {
 /// is caught by the Bro (0x0808D2D4). It hurts like a fireball (0x0808CC9C).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Boomerang {
+    /// Sound effects started this frame (`crate::sound`).
+    pub sounds: crate::sound::Sounds,
     /// Top-left, 1/256 px.
     pub x: i32,
     pub y: i32,
@@ -2170,6 +2172,7 @@ impl Boomerang {
     fn thrown(bro: &Enemy, player: &Player) -> Self {
         let right = toward(player, bro.x) > 0;
         Self {
+            sounds: Default::default(),
             x: bro.x,
             y: bro.y,
             vx: if right { 0x20 } else { -0x20 },
@@ -2206,6 +2209,10 @@ impl Boomerang {
             // 0x0808C9AC: in the hand, the speed's sign following the Bro's facing.
             let Some(bro) = owner.filter(|b| b.state == EnemyState::Walking) else { return false };
             self.held -= 1;
+            // 0x0808C9AC: let go.
+            if self.held == 0 {
+                self.sounds.play(crate::sound::BRO_THROW);
+            }
             self.x = bro.x + if bro.facing_right { -HAND_DX } else { HAND_DX } * SUB;
             self.y = bro.y + HAND_DY * SUB;
             if (self.vx > 0) != bro.facing_right {
@@ -2215,6 +2222,10 @@ impl Boomerang {
             return true;
         }
         self.spin = self.spin.wrapping_add(1);
+        // 0x0808D378: its whirr on frames with bits 1 and 3 clear.
+        if frame & 10 == 0 {
+            self.sounds.play(crate::sound::LARRY_SPIN);
+        }
         let d = (self.dir & 1) as usize;
         if self.dir & 0x80 == 0 && self.hold == 0 {
             self.vx += BOOMERANG_ACCEL[d];
@@ -2262,6 +2273,8 @@ impl Boomerang {
 /// fireball (0x0808CC9C) and goes through everything.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Hammer {
+    /// Sound effects started this frame (`crate::sound`).
+    pub sounds: crate::sound::Sounds,
     /// Top-left, 1/256 px.
     pub x: i32,
     pub y: i32,
@@ -2286,6 +2299,7 @@ impl Hammer {
     fn thrown(bro: &Enemy, player: &Player) -> Self {
         let right = toward(player, bro.x) > 0;
         Self {
+            sounds: Default::default(),
             x: bro.x,
             y: bro.y,
             vx: if right { HAMMER_VX } else { -HAMMER_VX },
@@ -2316,6 +2330,9 @@ impl Hammer {
         if self.held > 0 {
             let Some(bro) = owner.filter(|b| b.state == EnemyState::Walking) else { return false };
             self.held -= 1;
+            if self.held == 0 {
+                self.sounds.play(crate::sound::BRO_THROW);
+            }
             self.x = bro.x + if bro.facing_right { -HAND_DX } else { HAND_DX } * SUB;
             self.y = bro.y + HAND_DY * SUB;
             if (self.vx > 0) != bro.facing_right {

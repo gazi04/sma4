@@ -6,6 +6,7 @@
 //!   character icon 0x08004ACC.
 //! * Score popups 0x08093560 / 0x08093A48 / 0x08093750.
 
+use crate::sound::{self, Sounds};
 use sma4_assets::{HUD_COLS, HUD_ROWS, HudAsset};
 
 /// Lives at the start of a game (0x08012BA8 stores 4; the bar shows it + 1).
@@ -82,6 +83,8 @@ pub struct Status {
     pub popups: Vec<ScorePopup>,
     /// Goal cards collected (0x03002C52..54): 0 none, 1 mushroom, 2 flower, 3 star.
     pub cards: [u8; 3],
+    /// Sound effects started this frame (`crate::sound`).
+    pub sounds: Sounds,
 }
 
 impl Default for Status {
@@ -98,6 +101,7 @@ impl Default for Status {
             clock_hidden: false,
             popups: Vec::new(),
             cards: [0; 3],
+            sounds: Sounds::default(),
         }
     }
 }
@@ -134,6 +138,10 @@ impl Status {
             *d = 9;
         }
         self.bar_clock = self.clock;
+        // The clock at 100: hurry (the music speeds up, 0x080E7B18(1)).
+        if self.clock == [1, 0, 0] {
+            self.sounds.play(sound::HURRY);
+        }
         self.seconds() == 0
     }
 
@@ -147,6 +155,7 @@ impl Status {
         if self.coins > 99 {
             self.coins -= 100;
             self.lives += 1;
+            self.sounds.play_all(&sound::COINS_100);
         }
     }
 
@@ -211,6 +220,9 @@ impl Status {
         });
         self.add_score(earned);
         self.lives += lives;
+        if lives > 0 {
+            self.sounds.play(sound::ONE_UP);
+        }
     }
 
     /// The status-bar map (`HUD_COLS` x `HUD_ROWS` entries) for this frame: the ROM's

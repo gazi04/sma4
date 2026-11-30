@@ -79,6 +79,8 @@ const END: u8 = 0xFF;
 /// The restored throne room (sub-states 0x20 and 0x21, 0x0300385C 1-3).
 #[derive(Debug, Clone)]
 pub struct Restored {
+    /// Sound effects started this frame (`crate::sound`); the game collects them.
+    pub sounds: crate::sound::Sounds,
     data: Arc<EndingAsset>,
     world: u8,
     form: u8,
@@ -135,6 +137,7 @@ impl Restored {
         let message_id = data.rom_u16(MESSAGE_BY_FORM + form as u32 * 2) as u8;
         let message = castle_message(message_id);
         Self {
+            sounds: Default::default(),
             world,
             form,
             sub: 0x20,
@@ -223,6 +226,9 @@ impl Restored {
         }
         let b = self.message.get(self.printed).copied().unwrap_or(END);
         self.printed += 1;
+        if crate::sound::is_letter(b) {
+            self.sounds.play(crate::sound::LETTER);
+        }
         if b == END {
             self.step = 3;
             self.delay = 0xFF;
@@ -297,7 +303,7 @@ impl Restored {
         let y = self.wand_y >> 8;
         if st == 0 {
             if y > 0x71 {
-                // Sound 0x58.
+                self.sounds.play(crate::sound::WAND_BOUNCE);
                 self.wand_vx = 0x10;
                 self.wand_vy = -0x50;
                 self.wand_state = 1;
@@ -487,6 +493,8 @@ fn clear_oam(oam: &mut [u8; 0x400]) {
 /// it does, the item she sends blinks once it is in; A or B ends it.
 #[derive(Debug, Clone)]
 pub struct Letter {
+    /// Sound effects started this frame (`crate::sound`); the game collects them.
+    pub sounds: crate::sound::Sounds,
     data: Arc<EndingAsset>,
     pub item: u8,
     pub video: Video,
@@ -499,7 +507,7 @@ impl Letter {
         // 0x08029DB0 leaves BLDY at 0x11.
         let mut video = video(&data.letter, LETTER_DISPCNT, LETTER_BGCNT);
         video.bldy = 0x11;
-        Self { data, item, video, stamp: 0 }
+        Self { sounds: Default::default(), data, item, video, stamp: 0 }
     }
 
     /// One frame (after 0x0802A98C's OAM clear); true when A or B ends it.
@@ -588,6 +596,8 @@ const CLEAR_LOAD: u8 = 6;
 /// keeps no saves.
 #[derive(Debug, Clone)]
 pub struct WorldClear {
+    /// Sound effects started this frame (`crate::sound`); the game collects them.
+    pub sounds: crate::sound::Sounds,
     data: Arc<EndingAsset>,
     /// The world just cleared (0x030075F1 >> 5).
     pub world: u8,
@@ -617,6 +627,7 @@ impl WorldClear {
             v.vram.resize(sma4_assets::ENDING_VRAM, 0);
         }
         let mut c = Self {
+            sounds: Default::default(),
             world,
             video: v,
             load: CLEAR_LOAD,
@@ -702,6 +713,9 @@ impl WorldClear {
             }
             2 => {
                 // Sound 0x10 as it opens.
+                if self.timer == 0 && self.size() == 0 {
+                    self.sounds.play(crate::sound::WINDOW);
+                }
                 self.timer += 1;
                 if self.timer > 1 {
                     if self.size() < 3 {
@@ -716,6 +730,7 @@ impl WorldClear {
             3 => {
                 if pressed.contains(Buttons::A) || pressed.contains(Buttons::START) {
                     // Yes: sound 0xF, else 0xE.
+                    self.sounds.play(if self.window & 3 == 0 { crate::sound::YES } else { crate::sound::NO });
                     self.timer = 0;
                     self.step = 4;
                 } else if pressed.contains(Buttons::LEFT) || pressed.contains(Buttons::RIGHT) {
@@ -728,7 +743,7 @@ impl WorldClear {
                         self.window = (self.window & 0xFC) | 1;
                     }
                     if before != self.window & 3 {
-                        // Sound 0x45.
+                        self.sounds.play(crate::sound::CURSOR);
                         self.timer = 0;
                     }
                 }

@@ -1,20 +1,28 @@
 //! Sound effects rendered by the ROM's own sound driver (`sma4-extract/src/sound.rs`).
 //!
 //! The driver mixes 8-bit PCM for Direct Sound A (left) and B (right) at timer 0 reload
-//! 0xF9C4 (1596 cycles a sample, 10512 Hz, 176 samples a frame). A file holds the magic, the
-//! driver slot the sound plays in (0x08308564[id] bits 16-23: a new sound in a slot stops
-//! the one playing there) and the interleaved left / right samples (i8).
+//! 0xF9C4 (1596 cycles a sample, 10512 Hz, 176 samples a frame) and drives the four PSG
+//! channels; the extractor adds the PSG (synthesized from its registers) to the PCM. A file
+//! holds the magic, the driver slot the sound plays in (0x08308564[id] bits 16-23: a new
+//! sound in a slot stops the one playing there) and the interleaved left / right samples
+//! (i16, the DAC's 10-bit units: a PCM sample of 127 at full volume is 508).
 
 use std::io;
 use std::path::{Path, PathBuf};
 
-const MAGIC: &[u8; 8] = b"SMA4SE01";
+const MAGIC: &[u8; 8] = b"SMA4SE02";
+/// One full-scale unit of `SoundAsset::samples` (the 10-bit DAC's half range).
+pub const SOUND_FULL: f32 = 512.0;
 /// 16777216 / 1596.
 pub const SOUND_RATE: u32 = 10512;
 
-/// The effects the port plays (`sma4_core::Game::sounds`): thunder, a cannonball stomped,
-/// a ball meeting a shell (0x7F + chain 0-7), a cannon's shot.
-pub const SOUND_IDS: &[u8] = &[0x18, 0x7E, 0x7F, 0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x8A];
+/// The effects (ids the game starts with 0x080E7D54, 0x0B-0x90; 0x80-0x86 are 0x7F plus a
+/// chain). Ids below are music.
+pub const SOUND_FIRST: u8 = 0x0B;
+pub const SOUND_LAST: u8 = 0x90;
+pub fn sound_ids() -> impl Iterator<Item = u8> {
+    SOUND_FIRST..=SOUND_LAST
+}
 
 pub fn sound_path(dir: &Path, id: u8) -> PathBuf {
     dir.join("sounds").join(format!("se_{id:02x}.bin"))
@@ -24,7 +32,7 @@ pub fn sound_path(dir: &Path, id: u8) -> PathBuf {
 pub struct SoundAsset {
     pub slot: u8,
     /// Left, right, left, right ...
-    pub samples: Vec<i8>,
+    pub samples: Vec<i16>,
 }
 
 impl SoundAsset {
@@ -33,7 +41,7 @@ impl SoundAsset {
         std::fs::create_dir_all(path.parent().unwrap())?;
         let mut out = MAGIC.to_vec();
         out.push(self.slot);
-        out.extend(self.samples.iter().map(|&s| s as u8));
+        out.extend(self.samples.iter().flat_map(|s| s.to_le_bytes()));
         std::fs::write(path, out)
     }
 
@@ -42,7 +50,7 @@ impl SoundAsset {
         if d.len() < 9 || &d[..8] != MAGIC {
             return Err(io::Error::new(io::ErrorKind::InvalidData, format!("sound {id:#x}: bad file (re-run sma4-extract)")));
         }
-        Ok(Self { slot: d[8], samples: d[9..].iter().map(|&b| b as i8).collect() })
+        Ok(Self { slot: d[8], samples: d[9..].as_chunks::<2>().0.iter().map(|&b| i16::from_le_bytes(b)).collect() })
     }
 }
 
@@ -53,7 +61,7 @@ mod tests {
     #[test]
     fn sound_round_trip() {
         let dir = std::env::temp_dir().join("sma4_sound_test");
-        let s = SoundAsset { slot: 8, samples: vec![0, -1, 127, -128] };
+        let s = SoundAsset { slot: 8, samples: vec![0, -1, 508, -900] };
         s.write(&dir, 0x8A).unwrap();
         assert_eq!(SoundAsset::read(&dir, 0x8A).unwrap(), s);
     }

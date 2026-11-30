@@ -212,6 +212,11 @@ impl PlayerView {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Larry {
+    /// Sound effects started this frame (`crate::sound`); the game collects them.
+    pub sounds: crate::sound::Sounds,
+    /// 0x03003BB2: the spin's sound counter (0x8C every 10 frames of the spin; -1 once
+    /// he is beaten and flies off).
+    spin_sound: i8,
     pub x: i32,
     pub y: i32,
     /// +0x10 / +0x12, speed bytes.
@@ -255,6 +260,8 @@ impl Larry {
     /// The list cell's top-left (px).
     pub fn spawn(x: i32, y: i32) -> Self {
         Self {
+            sounds: Default::default(),
+            spin_sound: 0,
             x: x * SUB,
             y: y * SUB,
             vx: 0,
@@ -350,6 +357,10 @@ impl Larry {
         self.x += self.vx * 16;
         self.y += self.vy * 16;
         self.probe(level, counter, 0x10);
+        // 0x0807244C: a landing at a speed above 0x1F thuds.
+        if self.on_ground() && self.vy > 0x1F {
+            self.sounds.play(crate::sound::THUD);
+        }
         self.vy = (self.vy + GRAVITY) as i8 as i32;
         if self.on_ground() {
             self.land();
@@ -408,6 +419,7 @@ impl Larry {
             return;
         }
         let Some(slot) = (0..RING_SLOTS).rev().find(|&i| self.rings[i].is_none()) else { return };
+        self.sounds.play(crate::sound::PUFF);
         self.rings[slot] = Some(Ring {
             x: self.x + RING_DX[self.facing_right() as usize] * SUB,
             y: self.y + RING_DY * SUB,
@@ -591,7 +603,9 @@ impl Larry {
             return;
         }
         if self.shell == 8 {
-            // Sound 0x17.
+            // 0x08073124: off he flies; the spin's sound stops (0x03003BB2 = 0xFF).
+            self.sounds.play(crate::sound::AIRSHIP);
+            self.spin_sound = -1;
             return;
         }
         if self.frame > 9 {
@@ -697,6 +711,13 @@ impl Larry {
     fn draw(&mut self, camera: (i32, i32), held: bool) {
         if self.state == 0 && self.flash != 0 && self.flash & 3 < 2 {
             self.flash_palette = self.flash & 3 == 0;
+        }
+        if !held && self.shell != 0 && self.spin_sound >= 0 {
+            self.spin_sound += 1;
+            if self.spin_sound > 9 {
+                self.spin_sound = 0;
+                self.sounds.play(crate::sound::LARRY_SPIN);
+            }
         }
         if !held && self.shell != 0 && self.shell & 3 == 0 {
             let s = self.state as usize;

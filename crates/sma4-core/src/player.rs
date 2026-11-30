@@ -17,6 +17,7 @@
 use sma4_assets::TileKind;
 
 use crate::Buttons;
+use crate::sound::{self, Sounds};
 use crate::level::{Level, TILE_PX};
 
 /// Fixed-point scale: 1 pixel = 256 units.
@@ -127,6 +128,8 @@ const WAG_FRAMES: u8 = 10;
 /// around at 11 and 3; the tail hits on 0x08169D88 frames 8, 9, 12, 13; blocks are probed
 /// on frame 9 (0x0809A748).
 const WHIP_FRAMES: u8 = 0x12;
+/// The jump's sound (0x49) lasts about 0.3 s (its rendering: 18 frames).
+const JUMP_SOUND_FRAMES: u8 = 18;
 
 /// Walk-cycle step length in frames by speed (0x0813DD54, indexed by |speed| >> 3 with
 /// speed in 1/16 px per frame), from the ground animation routine 0x08097800.
@@ -468,6 +471,10 @@ pub struct Player {
     took_off: bool,
     /// Went into or out of the water this frame (0x0809F4C8): the splash follows.
     pub splash: Option<WaterChange>,
+    /// Sound effects started this frame (`crate::sound`); the game collects them.
+    pub sounds: Sounds,
+    /// Frames the jump's sound still plays (0x080E7EB0(0x49) in the tail wag).
+    jump_sound: u8,
 }
 
 /// Into or out of the water.
@@ -554,6 +561,9 @@ impl Player {
         if self.form == Form::Small {
             self.set_form(Form::Big);
             self.morph = MORPH_FRAMES;
+            self.sounds.play_all(&sound::POWER_UP);
+        } else {
+            self.sounds.play(sound::POWER_KEPT);
         }
     }
 
@@ -563,6 +573,9 @@ impl Player {
         if self.form != Form::Raccoon {
             self.set_form(Form::Raccoon);
             self.puff = PUFF_FRAMES;
+            self.sounds.play(sound::PUFF);
+        } else {
+            self.sounds.play(sound::POWER_KEPT);
         }
     }
 
@@ -572,12 +585,16 @@ impl Player {
         if self.form != Form::Fire {
             self.set_form(Form::Fire);
             self.flash = FIRE_FLASH;
+            self.sounds.play_all(&sound::POWER_UP);
+        } else {
+            self.sounds.play(sound::POWER_KEPT);
         }
     }
 
     /// Starman (0x0806B058): +0x3D = 0xE0, the chain restarts unless a star is running,
     /// palette timer +0x24 = 3, step +0x25 = 0.
     pub fn starman(&mut self) {
+        self.sounds.play(sound::STAR);
         if self.star == 0 {
             self.star_chain = 0;
         }
@@ -625,14 +642,21 @@ impl Player {
     /// Takes a hit. Returns false if the player had no hit points left.
     pub fn hurt(&mut self) -> bool {
         match self.form {
-            Form::Raccoon | Form::Fire => self.set_form(Form::Big),
+            Form::Raccoon | Form::Fire => {
+                self.set_form(Form::Big);
+                self.sounds.play_all(&sound::HURT);
+            }
             // 0x0804A5F4: a suit is lost with sound 0x4F (and an effect, 0x0804A420, not
             // ported); big again, no animation.
-            Form::Frog | Form::Tanooki | Form::Hammer => self.set_form(Form::Big),
+            Form::Frog | Form::Tanooki | Form::Hammer => {
+                self.set_form(Form::Big);
+                self.sounds.play(sound::SUIT_LOST);
+            }
             Form::Big => {
                 // 0x0804A5F4: big shrinks with the same animation, played backwards.
                 self.set_form(Form::Small);
                 self.morph = MORPH_FRAMES;
+                self.sounds.play_all(&sound::HURT);
             }
             Form::Small => return false,
         }
@@ -926,6 +950,7 @@ impl Player {
     fn swim_vertical(&mut self, pressed: Buttons, frame: u32) {
         let mut vy = self.vy / UNIT;
         if pressed.contains(Buttons::A) {
+            self.sounds.play(sound::SWIM);
             if self.seen.2 {
                 vy = STROKE;
                 self.on_ground = false;
@@ -987,12 +1012,15 @@ impl Player {
                 self.set_crouch(false);
                 self.statue = STATUE_FRAMES;
                 self.puff = PUFF_FRAMES;
+                self.sounds.play(sound::PUFF);
             }
             return false;
         }
         if self.statue == 1 || !held.contains(Buttons::DOWN) {
             self.statue = 0;
             self.puff = PUFF_FRAMES;
+            // 0x0809811C.
+            self.sounds.play(sound::PUFF);
         } else {
             self.statue -= 1;
         }
@@ -1014,6 +1042,7 @@ impl Player {
                 self.vx = 0;
                 if !(held & (Buttons::LEFT | Buttons::RIGHT)).is_empty() {
                     self.throw = FROG_HOP;
+                    self.sounds.play(sound::FROG_HOP);
                 }
             }
             self.throw >> 3
@@ -1065,6 +1094,9 @@ impl Player {
         self.frog_pose = Some(match dir {
             Some(d) => {
                 let step = (frame >> if fast { 2 } else { 3 }) & 7;
+                if step == 0 && frame & 3 == 0 {
+                    self.sounds.play(sound::SWIM);
+                }
                 Pose::FrogSwim(d, FROG_SWIM_STEPS[step as usize])
             }
             None => Pose::FrogIdle((frame & 8 != 0) as u8),
@@ -1154,7 +1186,10 @@ impl Player {
         // after this update, so a landing (the port's last collision) still stops the fall.
         let mut ground = self.seen.2;
         let landed = self.on_ground;
+        self.jump_sound = self.jump_sound.saturating_sub(1);
         if ground && pressed.contains(Buttons::A) {
+            self.sounds.play(sound::JUMP);
+            self.jump_sound = JUMP_SOUND_FRAMES;
             let speed = (self.vx / UNIT).unsigned_abs() as usize;
             vy = JUMP_BASE - JUMP_BONUS[(speed >> 4).min(7)];
             self.on_ground = false;
@@ -1203,6 +1238,10 @@ impl Player {
         if !self.on_ground {
             if pressed.contains(Buttons::A) {
                 self.wag = WAG_FRAMES;
+                // 0x080981C4: not over the jump's own sound.
+                if self.jump_sound == 0 {
+                    self.sounds.play(sound::TAIL);
+                }
             }
             // While flying or fluttering, speed above walking speed bleeds off by 1.
             let speed = self.vx / UNIT;
@@ -1212,6 +1251,7 @@ impl Player {
         }
         if pressed.contains(Buttons::B) && self.whip == 0 {
             self.whip = WHIP_FRAMES;
+            self.sounds.play(sound::TAIL);
         }
         if self.whip == 11 || self.whip == 3 {
             self.facing_left = !self.facing_left;

@@ -72,6 +72,8 @@ pub const IRIS_CENTRE: (i32, i32) = (120, 80);
 const SPEEDS: [u8; 3] = [0x70, 0x90, 0x7F];
 /// Random delay before a row slows down: mask, then or (0x0803426C).
 const DELAYS: [(u8, u8); 3] = [(0x0F, 0x20), (0x1F, 0x20), (0x3F, 0x40)];
+/// 0x08033B5C: the ticking's period (0x03003BB1 = 6, down to -1).
+const SPIN_TICK: u8 = 6;
 /// Wobble once snapped (0x08033D30), and the wait after the last row (0x08033F30).
 const WOBBLE: u8 = 0x12;
 const RESULT_WAIT: u8 = 0x50;
@@ -177,6 +179,10 @@ impl Reel {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Slots {
+    /// Sound effects started this frame (`crate::sound`); the game collects them.
+    pub sounds: crate::sound::Sounds,
+    /// 0x03003BB1: the rows' ticking sound every 7 frames while one spins (0x08033B5C).
+    tick: u8,
     /// 0x030038EE.
     pub state: u8,
     /// Top, middle, bottom.
@@ -208,6 +214,8 @@ impl Slots {
     pub fn new(count: u8, data: &SpadeAsset) -> Self {
         let bg2 = data.bg2.get(count as usize).cloned().unwrap_or_else(|| vec![0; 0x400]);
         Self {
+            sounds: Default::default(),
+            tick: SPIN_TICK,
             state: 0,
             reels: [Reel::default(); 3],
             count,
@@ -315,6 +323,14 @@ impl Slots {
                 self.reels[i].timer = rng.byte(i) & mask | or;
             }
         }
+        // 0x08033B5C: a tick every 7 frames while a row still turns.
+        if self.reels.iter().any(|r| r.state < 4) {
+            self.tick = self.tick.wrapping_sub(1);
+            if self.tick == 0xFF {
+                self.tick = SPIN_TICK;
+                self.sounds.play(crate::sound::SPADE_TICK);
+            }
+        }
         for i in (0..3).rev() {
             let r = &mut self.reels[i];
             r.timer = r.timer.saturating_sub(1);
@@ -351,6 +367,8 @@ impl Slots {
                     r.timer = WOBBLE;
                     r.snap();
                     r.state = 4;
+                    // 0x08033D30.
+                    self.sounds.play(crate::sound::SPADE_STOP);
                 }
                 r.spin();
             }
@@ -373,6 +391,8 @@ impl Slots {
                     self.win(streak, data);
                     return true;
                 }
+                // 0x08033F30: no match, the buzzer.
+                self.sounds.play(crate::sound::REFUSED);
                 self.reels[2].state = 5;
             }
             _ => {
@@ -438,6 +458,10 @@ impl Slots {
             if self.prize_y < PRIZE_STOP_Y {
                 self.lives_left = self.prize;
                 self.hold = PRIZE_HOLD;
+                // 0x0803446C: a prize of more than one life.
+                if self.prize > 1 {
+                    self.sounds.play(crate::sound::SPADE_PRIZE);
+                }
             }
         } else {
             self.hold -= 1;
@@ -448,6 +472,7 @@ impl Slots {
             if frame & 0x1F == 0 && self.lives_left != 0 {
                 self.hold = LIFE_HOLD;
                 self.lives_left -= 1;
+                self.sounds.play(crate::sound::ONE_UP);
                 if *lives < MAX_LIVES {
                     *lives += 1;
                 }
@@ -459,6 +484,8 @@ impl Slots {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Spade {
+    /// Sound effects started this frame (`crate::sound`); the game collects them.
+    pub sounds: crate::sound::Sounds,
     pub phase: Phase,
     room: Room,
     /// 0x0300384D.
@@ -474,7 +501,7 @@ impl Spade {
     pub fn new(data: SpadeAsset, streak: Streak) -> Self {
         let k = (streak.count as usize).min(sma4_assets::SPADE_MESSAGES - 1);
         let message = data.messages[k].clone();
-        Self { phase: Phase::Opening(0), room: Room::Box(0), text_timer: TEXT_STEP, message, printed: 0, slots: None, data }
+        Self { sounds: Default::default(), phase: Phase::Opening(0), room: Room::Box(0), text_timer: TEXT_STEP, message, printed: 0, slots: None, data }
     }
 
     /// While coming in: the radius of the window on the room (negative: all black).
@@ -581,6 +608,9 @@ impl Spade {
                 self.printed += 1;
                 if b == END {
                     self.room = Room::Idle;
+                }
+                if crate::sound::is_letter(b) {
+                    self.sounds.play(crate::sound::LETTER);
                 }
             }
             Room::Idle | Room::Leaving => {}

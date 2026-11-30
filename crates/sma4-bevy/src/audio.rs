@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use bevy::audio::{AddAudioSource, ChannelCount, Decodable, Sample, SampleRate, Source};
 use bevy::prelude::*;
-use sma4_assets::sound::{SOUND_IDS, SOUND_RATE, SoundAsset};
+use sma4_assets::sound::{SOUND_FULL, SOUND_RATE, SoundAsset, sound_ids};
 
 pub struct AudioPlugin;
 
@@ -77,15 +77,19 @@ struct Playing(u8);
 
 fn load_sounds(mut commands: Commands, dir: Res<crate::AssetDir>, mut pcm: ResMut<Assets<Pcm>>) {
     let mut sounds = HashMap::new();
-    for &id in SOUND_IDS {
+    let mut missing = 0;
+    for id in sound_ids() {
         match SoundAsset::read(&dir.0, id) {
             Ok(s) => {
-                // The GBA's 8-bit DAC: a sample of 0x7F is the top.
-                let samples: Arc<[Sample]> = s.samples.iter().map(|&v| v as Sample / 128.0).collect();
+                // The GBA's 10-bit DAC: `SOUND_FULL` is the top.
+                let samples: Arc<[Sample]> = s.samples.iter().map(|&v| (v as Sample / SOUND_FULL).clamp(-1.0, 1.0)).collect();
                 sounds.insert(id, (s.slot, pcm.add(Pcm { samples })));
             }
-            Err(e) => warn!("{e}; re-run sma4-extract for the sound effects"),
+            Err(_) => missing += 1,
         }
+    }
+    if missing > 0 {
+        warn!("{missing} sound effects missing; re-run sma4-extract");
     }
     commands.insert_resource(Sounds(sounds));
 }

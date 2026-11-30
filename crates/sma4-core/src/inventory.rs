@@ -34,6 +34,7 @@
 //! (0x080061E8).
 
 use crate::input::Buttons;
+use crate::sound::{self, Sounds};
 
 /// Inventory slots (0x03002C2E, player 1: 36) and their rows.
 pub const SLOTS: usize = 36;
@@ -143,7 +144,18 @@ pub struct Step {
     pub refused: bool,
     /// The effect's puff drawn this frame: a cell of `sma4_assets::map_puff_path`.
     pub puff: Option<u32>,
+    /// Sound effects started this frame (`crate::sound`).
+    pub sounds: Sounds,
 }
+
+/// The panel's sounds: L / B (0x08006E48, 0x0800D5B4), the cursor (0x08006E48), a refused
+/// item (0x081324F4's checks).
+pub const SOUND_PANEL: u8 = 0x1E;
+pub const SOUND_CURSOR: u8 = 0x45;
+/// The items' own as they act: the forms 0x0813ACD0[item] (0x080062BC), the Starman 0x4E
+/// (0x08006454), the anchor 0x4B (0x080064C4), the hammer's rock 0x5D (0x08006610); the
+/// Warp Whistle has its own sequence.
+const ITEM_SOUNDS: [u8; 0x0D] = [0, 0x4E, 0x4E, 0x4B, 0x4E, 0x4B, 0x4E, 0x4E, 0x4E, 0x4E, 0x4B, 0x5D, 0];
 
 /// What an item does from the panel (0x081324F4 checks, 0x0813249C effects); `None` is
 /// refused.
@@ -192,8 +204,10 @@ impl Inventory {
             State::Menu => {
                 if pressed.contains(Buttons::B) || pressed.contains(Buttons::L) {
                     self.state = State::Lowering;
+                    out.sounds.play(SOUND_PANEL);
                     return out;
                 }
+                let was = self.slot();
                 // Up / Down: only with a second row (slot 9 used); a row must have items.
                 if item(PER_ROW) != 0 {
                     if pressed.contains(Buttons::DOWN) && self.row < 3 && item((self.row + 1) * PER_ROW) != 0 {
@@ -215,6 +229,9 @@ impl Inventory {
                         }
                     }
                 }
+                if self.slot() != was {
+                    out.sounds.play(SOUND_CURSOR);
+                }
                 if pressed.contains(Buttons::A) {
                     let it = item(self.slot());
                     if effect(it, &self.checks).is_some() {
@@ -222,6 +239,7 @@ impl Inventory {
                         self.state = State::Lowering;
                     } else {
                         out.refused = true;
+                        out.sounds.play(sound::REFUSED);
                     }
                 }
             }
@@ -244,6 +262,9 @@ impl Inventory {
                             items.remove(slot);
                         }
                         out.used = effect(it, &self.checks);
+                        if let Some(&id) = ITEM_SOUNDS.get(it as usize).filter(|&&id| id != 0) {
+                            out.sounds.play(id);
+                        }
                         // The forms and the hammer: the puff, the map held (0x08007524).
                         if matches!(out.used, Some(Used::Form(_) | Used::Hammer)) {
                             out.done = false;

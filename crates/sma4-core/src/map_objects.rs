@@ -83,7 +83,7 @@ pub struct MapObject {
     /// 0x03003D42: 0 right, 1 left, 2 down, 3 up.
     pub dir: u8,
     /// 0x03003D51.
-    count: u8,
+    pub(crate) count: u8,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -113,7 +113,7 @@ pub struct MapObjectSprite {
     pub flip: bool,
 }
 
-fn walker(kind: u8) -> bool {
+pub(crate) fn walker(kind: u8) -> bool {
     WALKERS.contains(&kind)
 }
 
