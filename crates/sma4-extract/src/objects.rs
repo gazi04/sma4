@@ -1661,11 +1661,14 @@ pub fn extract_toad_house(rom: &Rom, m: &mut Machine, out_dir: &std::path::Path)
     Ok(())
 }
 
-/// The map's Toad Houses (level 0x102 loaded): Toad's kind-1 message and the chest items.
+/// The map's Toad Houses (level 0x102 loaded): Toad's kind-1 message, the white Toad House's
+/// kind-2 one (the same list entered from map object 10, `sma4_core::toad_house::WHITE_HOUSE`)
+/// and the chest items.
 pub fn extract_map_house(rom: &Rom, m: &mut Machine, out_dir: &std::path::Path) -> Result<(), ExtractError> {
     let n = write_toad_message(rom, m, out_dir, 1)?;
+    let white = write_toad_message(rom, m, out_dir, 2)?;
     extract_house_items(rom, m, out_dir)?;
-    println!("  map toad house message ({n} bytes), chest items");
+    println!("  map toad house messages ({n} / {white} bytes), chest items");
     Ok(())
 }
 

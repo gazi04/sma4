@@ -54,6 +54,10 @@ pub struct MapBro(pub Option<(usize, usize)>);
 #[derive(Resource, Default)]
 pub struct MapAirship(pub Option<(usize, usize)>);
 
+/// Debug: the white Toad House on this cell (column, row).
+#[derive(Resource, Default)]
+pub struct WhiteHouse(pub Option<(usize, usize)>);
+
 /// `--map-at`: Mario's map cell at the start.
 #[derive(Resource)]
 pub struct MapAt(pub Option<(usize, usize)>);
@@ -155,6 +159,7 @@ fn spawn_map(
     cleared: Option<Res<ClearedSpots>>,
     bro: Option<Res<MapBro>>,
     airship: Option<Res<MapAirship>>,
+    house: Option<Res<WhiteHouse>>,
     start_at: Option<Res<MapAt>>,
 ) {
     let Some(mut map) = build_world(&mut commands, &dir.0, 0, &mut images, *camera) else { return };
@@ -169,6 +174,10 @@ fn spawn_map(
         map.objects.slots[0].kind = 0;
         map.objects.slots[1].kind = sma4_core::map_objects::AIRSHIP;
         map.objects.place(sma4_core::map_objects::AIRSHIP, (r * 16 + 0x10) as u8, (c * 16) as u16);
+    }
+    if let Some((c, r)) = house.and_then(|h| h.0) {
+        map.objects.add(sma4_core::map_objects::WHITE_HOUSE, (r * 16 + 0x10) as u8, (c * 16) as u16);
+        map.white_house_given = true;
     }
     if let Some((c, r)) = start_at.and_then(|a| a.0) {
         map.y = (r * 16 + 0x10) as u8;

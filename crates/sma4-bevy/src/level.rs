@@ -437,8 +437,16 @@ fn load_pending_house(
     old: Query<Entity, With<LevelTiles>>,
 ) {
     let Some(id) = game.0.pending_house.take() else { return };
-    let level = LevelAsset::read(&dir.0, id).map(|l| {
-        let kind = sma4_core::toad_house::toad_kind(&l.enemies).unwrap_or(0);
+    // The white Toad House is level 0x106 with the map houses' list (level 0x102's).
+    let white = game.0.white_house;
+    let level = LevelAsset::read(&dir.0, id).and_then(|mut l| {
+        if white {
+            l.enemies = LevelAsset::read(&dir.0, sma4_core::toad_house::MAP_HOUSE)?.enemies;
+        }
+        Ok(l)
+    });
+    let level = level.map(|l| {
+        let kind = game.0.house_toad_kind(&l.enemies).unwrap_or(0);
         let message = std::fs::read(sma4_assets::toad_message_path(&dir.0, kind));
         (l, message)
     });
@@ -446,6 +454,7 @@ fn load_pending_house(
         Ok((l, Ok(m))) => (l, m),
         Err(e) => {
             warn!("{e} (re-run sma4-extract to get the Toad Houses)");
+            game.0.white_house = false;
             if game.0.house_choice.take().is_some()
                 && let Some(map) = &mut game.0.world_map
             {

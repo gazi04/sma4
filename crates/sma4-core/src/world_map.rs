@@ -256,6 +256,11 @@ pub struct WorldMap {
     pub meeting: Option<(usize, u8)>,
     /// Where the way back to the checkpoint started.
     return_from: (u8, u16),
+    /// The checkpoint before the last one (0x030037A1 / A2 / A3): where a coin quota's
+    /// white Toad House appears.
+    pub coin_spot: (u8, u16),
+    /// This world's white Toad House has been given (0x03002CDA[world]).
+    pub white_house_given: bool,
     /// The map object beaten in battle, to leave in a puff when the map is back (+0x62) and
     /// the puff's step (0x03003AF8).
     leaving: Option<usize>,
@@ -326,6 +331,8 @@ impl WorldMap {
             frame: 0,
             meeting: None,
             return_from: start,
+            coin_spot: start,
+            white_house_given: false,
             leaving: None,
             puff_step: 0,
             bar_low: false,
@@ -383,6 +390,7 @@ impl WorldMap {
         self.rebuild();
         (self.y, self.x) = self.start;
         self.checkpoint = self.start;
+        self.white_house_given = false;
         self.last_dir = 0;
         self.objects.reset();
         self.show(Arrival::World);
@@ -425,6 +433,10 @@ impl WorldMap {
         self.target = None;
         self.meeting = None;
         self.return_from = (self.y, self.x);
+        // A world start (0x0802FC00) takes the coin spot from the checkpoint.
+        if arrival == Arrival::World {
+            self.coin_spot = self.checkpoint;
+        }
         // 0x0800D5B4: the objects on their cells, facing at random.
         self.objects.set_up(&self.rand);
         // 0x0802FBB8 at a world start: the airship's route 0x0813A042[random & 0xF] (0, 1, 2
@@ -904,10 +916,25 @@ impl WorldMap {
                 if self.walk == 0
                     && self.target.is_none()
                     && let Some(slot) = self.objects.meeting(self.y, self.x, self.tile_at(self.y as i32, self.x as i32))
-                    && let Some(node) = self.node_here()
                 {
-                    self.meeting = Some((slot, self.objects.slots[slot].item));
-                    return Some(node);
+                    if self.objects.slots[slot].kind == map_objects::WHITE_HOUSE {
+                        // The white Toad House (0x08009DB4): the iris closes as for a spot,
+                        // then its house (mGBA: map modes 0x12-0x16, level 0x106).
+                        self.meeting = Some((slot, 0));
+                        self.target = Some(MapNode {
+                            y: self.y,
+                            x: self.x,
+                            tileset: TOAD_HOUSE_TILESET,
+                            level: crate::toad_house::WHITE_HOUSE,
+                            enemies: 0x8000 | (crate::toad_house::WHITE_HOUSE_CHOICE as u16) << 8,
+                        });
+                        self.phase = MapPhase::Entering(IRIS_START);
+                        return None;
+                    }
+                    if let Some(node) = self.node_here() {
+                        self.meeting = Some((slot, self.objects.slots[slot].item));
+                        return Some(node);
+                    }
                 }
                 None
             }
@@ -936,9 +963,38 @@ impl WorldMap {
         }
     }
 
-    /// 0x080270B8: the checkpoint moves to Mario's spot.
+    /// 0x080270B8: the checkpoint moves to Mario's spot; the old one is the coin spot.
     fn move_checkpoint(&mut self) {
+        self.coin_spot = self.checkpoint;
         self.checkpoint = (self.y, self.x);
+    }
+
+    /// Map sub-state 0x0A after a cleared level (0x080108A4 -> 0x08032CF4): with reward
+    /// kind 1 (`advance_coin::quota`) and at least `quota` coins collected in the level, the
+    /// white Toad House appears on the coin spot, once per world and only while none is on
+    /// the map. (Kind 2, the coin ship 0x08032EC0, and the score's N-Spade 0x08032B2C are
+    /// not ported.)
+    pub fn coin_reward(&mut self, kind: u8, coins: u8, quota: u8) {
+        if kind != 1 || coins < quota || self.white_house_given || self.objects.has(map_objects::WHITE_HOUSE) {
+            return;
+        }
+        let (y, x) = self.coin_spot;
+        if self.objects.add(map_objects::WHITE_HOUSE, y, x).is_some() {
+            self.white_house_given = true;
+        }
+    }
+
+    /// The white Toad House's visit is over: it is gone (map sub-state 9 empties its slot,
+    /// recorded in mGBA); Mario stays on its cell and nothing is cleared.
+    pub fn house_visited(&mut self) {
+        if let Some((slot, _)) = self.meeting.take() {
+            self.objects.remove(slot);
+        }
+    }
+
+    /// The map object Mario is visiting is the white Toad House.
+    pub fn in_white_house(&self) -> bool {
+        self.meeting.is_some_and(|(slot, _)| self.objects.slots[slot].kind == map_objects::WHITE_HOUSE)
     }
 
     /// The map objects as drawn.
@@ -1411,6 +1467,45 @@ pub(crate) mod tests {
         assert_eq!((m.tile(12, 3), m.tile(8, 5)), (0x50, 0xE8), "Toad house and spade come back");
         m.reset();
         assert_eq!(m.checkpoint, (0x40, 0x20));
+    }
+
+    /// Recorded in mGBA (quota met, map sub-state 0x0A): map object 10 in slot 6 on the
+    /// checkpoint from before the clear (0x030037A1-3), once per world (0x03002CDA); Mario
+    /// stepping on it enters it after the iris (level 0x106), and after the visit its slot
+    /// is empty.
+    #[test]
+    fn a_met_coin_quota_leaves_the_white_house_on_the_old_checkpoint() {
+        use crate::map_objects::WHITE_HOUSE;
+        let mut m = world1();
+        (m.y, m.x) = (0x20, 0x40);
+        m.clear_here();
+        (m.y, m.x) = (0x20, 0x80);
+        m.clear_here();
+        assert_eq!((m.checkpoint, m.coin_spot), ((0x20, 0x80), (0x20, 0x40)));
+        m.coin_reward(1, 43, 44);
+        m.coin_reward(2, 44, 44);
+        assert!(!m.objects.has(WHITE_HOUSE), "short of the quota, or the other kind");
+        m.coin_reward(1, 44, 44);
+        let o = m.objects.slots[6];
+        assert_eq!((o.kind, o.y, o.x), (WHITE_HOUSE, 0x20, 0x40));
+        m.objects.remove(6);
+        m.coin_reward(1, 50, 44);
+        assert!(!m.objects.has(WHITE_HOUSE), "once per world");
+        m.white_house_given = false;
+        m.coin_reward(1, 44, 44);
+        m.show_idle();
+        let s = m.object_sprites();
+        assert!(s.iter().any(|s| s.kind == WHITE_HOUSE && !s.flip), "drawn, never flipped");
+        let entered = run(&mut m, &[(Buttons::empty(), 1), (Buttons::LEFT, 20), (Buttons::empty(), 1), (Buttons::LEFT, 20)]);
+        assert_eq!(entered, None);
+        assert_eq!((m.y, m.x), (0x20, 0x40));
+        assert!(matches!(m.phase, MapPhase::Entering(_)), "the iris closes");
+        assert!(m.in_white_house());
+        let node = run(&mut m, &[(Buttons::empty(), 60)]).expect("the house");
+        assert_eq!((node.level, node.tileset, node.enemies), (0x106, 7, 0x8200));
+        m.house_visited();
+        assert!(!m.objects.has(WHITE_HOUSE));
+        assert_eq!(m.tile(4, 1), DONE_PANEL, "1-1's spot stays as it was");
     }
 
     #[test]

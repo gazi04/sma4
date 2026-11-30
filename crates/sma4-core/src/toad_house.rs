@@ -46,6 +46,15 @@ pub const HIDDEN_CHOICE: u8 = 1;
 /// chest choice 0x03003CAF to the word's high byte & 0x7F (World 1: 7) and the house's list is
 /// 0x0816BA4C (Toad at col 0x0D, row 0x13: kind 1, "Pick a box...").
 pub const MAP_HOUSE: u16 = 0x102;
+/// The white Toad House a coin quota leaves on the map (map object 10, 0x08009DB4): World
+/// 1-8's level 0x106 (0x0813AF90[world]) with the map houses' list 0x0816BA4C, whose Toad
+/// (kind 1) speaks message 2 there (+1: entered from a map object, 0x03003AF7), and chest
+/// choice 2 (mGBA: 0x03003CAF = 2 once loaded) -> item 8.
+pub const WHITE_HOUSE: u16 = 0x106;
+pub const WHITE_HOUSE_CHOICE: u8 = 2;
+/// Toad's kind in a house entered from a map object (0x0806E2B8: +1 with 0x03003AF7).
+pub const MAP_OBJECT_TOAD: u8 = 1;
+
 /// Chest items (0x080A7B9C): choice c, index c - 1; from index 5 on, the index is
 /// 0x08173794[index] + 0x08173775[0x03003879 & 0xF]; item = 0x08173785[index].
 const ITEM_RANDOM: [u8; 16] = [0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2, 0];

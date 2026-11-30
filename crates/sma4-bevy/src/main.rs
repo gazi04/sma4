@@ -56,6 +56,8 @@ const USAGE: &str = "usage: sma4 [--assets <dir>] [--level <hex id>] [--viewer]
   --map-airship <col>,<row>  debug: the airship waiting on the map (as after the throne
                 room) on that cell; walk onto it to board the deck
   --map-bro <col>,<row>  debug: put the world map's Hammer Bro on that cell
+  --white-house <col>,<row>  debug: the white Toad House a met coin quota leaves, on that
+                map cell (step on it to enter)
   --map-at <col>,<row>  debug: put Mario on that world-map cell (e.g. 12,3: a Toad House)
   --popup <type>  debug: show a score popup (1-15) over the player at the start
   --wand  debug: drop Larry's wand at the start (his cabin is level 213; catching it runs
@@ -100,6 +102,7 @@ struct Args {
     cleared: Vec<(usize, usize)>,
     map_bro: Option<(usize, usize)>,
     map_airship: Option<(usize, usize)>,
+    white_house: Option<(usize, usize)>,
     map_at: Option<(usize, usize)>,
     spade: bool,
     streak: Option<u8>,
@@ -130,6 +133,7 @@ fn parse_args() -> Option<Args> {
         cleared: Vec::new(),
         map_bro: None,
         map_airship: None,
+        white_house: None,
         map_at: None,
         spade: false,
         streak: None,
@@ -168,6 +172,11 @@ fn parse_args() -> Option<Args> {
                 let v = it.next()?;
                 let (c, r) = v.split_once(',')?;
                 args.map_bro = Some((c.parse().ok()?, r.parse().ok()?));
+            }
+            "--white-house" => {
+                let v = it.next()?;
+                let (c, r) = v.split_once(',')?;
+                args.white_house = Some((c.parse().ok()?, r.parse().ok()?));
             }
             "--cleared" => {
                 let spec = it.next()?;
@@ -285,6 +294,7 @@ fn main() -> AppExit {
             .insert_resource(worldmap::ClearedSpots(args.cleared.clone()))
             .insert_resource(worldmap::MapBro(args.map_bro))
             .insert_resource(worldmap::MapAirship(args.map_airship))
+            .insert_resource(worldmap::WhiteHouse(args.white_house))
             .insert_resource(worldmap::MapAt(args.map_at))
             .insert_resource(spade::DebugSpade(args.spade.then_some(args.streak.unwrap_or(0))))
             .insert_resource(spade::DebugStreak(args.streak))

@@ -24,6 +24,11 @@
 
 /// Map object kinds.
 pub const HAMMER_BRO: u8 = 3;
+/// The white Toad House a coin quota leaves (0x08032CF4); it sways like a walker but is
+/// never flipped, and Mario enters it by stepping on its cell (any tile).
+pub const WHITE_HOUSE: u8 = 10;
+/// Reward slots are searched from here (0x08032AF4: slots 6-13).
+const FIRST_REWARD_SLOT: usize = 6;
 /// Slots per player (0x03002BBE + player * 14).
 pub const SLOTS: usize = 14;
 /// Kinds run by 0x08031558 (0x081426A4).
@@ -294,14 +299,26 @@ impl MapObjects {
 
     /// 0x08031DDC with Mario idle at (y, x) on `tile`: the walker standing on his cell, if
     /// any (the highest slot first).
+    /// Kinds 2, 9 and 10 meet him on any tile (only the white house, 10, is ported).
     pub fn meeting(&self, y: u8, x: u16, tile: u8) -> Option<usize> {
-        if !MEETING_TILES.contains(&tile) {
-            return None;
-        }
         (0..SLOTS).rev().find(|&i| {
             let o = &self.slots[i];
-            walker(o.kind) && o.y == y && o.x == x
+            let tile_ok = o.kind == WHITE_HOUSE || MEETING_TILES.contains(&tile);
+            walker(o.kind) && tile_ok && o.y == y && o.x == x
         })
+    }
+
+    /// An object of `kind` is on the map (0x080108A4 looks before giving a reward).
+    pub fn has(&self, kind: u8) -> bool {
+        self.slots.iter().any(|o| o.kind == kind)
+    }
+
+    /// A reward appears at (y, x) in the first free slot from 6 on (0x08032AF4); `None`
+    /// when they are all taken.
+    pub fn add(&mut self, kind: u8, y: u8, x: u16) -> Option<usize> {
+        let i = (FIRST_REWARD_SLOT..SLOTS).find(|&i| self.slots[i].kind == 0)?;
+        self.slots[i] = MapObject { kind, item: 0, y, x, live_y: y, live_x: x, dir: 0, count: 0 };
+        Some(i)
     }
 
     /// Debug: the first object of `kind` moved to (y, x), as if a new game had it there.
@@ -319,7 +336,7 @@ impl MapObjects {
     }
 
     /// The walkers as drawn (0x08031DDC): frame 1 / 2 by the frame counter's bit 3 (bit 2
-    /// while moving), flipped facing right (the art faces left).
+    /// while moving), flipped facing right (the art faces left; not the houses).
     /// `hidden`: a slot not drawn (one puffing away).
     pub fn sprites(&self, frame: u32, moving: bool, hidden: Option<usize>) -> Vec<MapObjectSprite> {
         self.slots
@@ -334,7 +351,8 @@ impl MapObjects {
                     y: o.live_y as i32,
                     x: o.live_x as i32,
                     frame: 1 + (frame & mask != 0) as u32,
-                    flip: o.dir == 0,
+                    // 0x08031DDC: kinds 7 and 9-12 are never flipped.
+                    flip: o.dir == 0 && o.kind != 7 && !(9..=12).contains(&o.kind),
                 }
             })
             .collect()

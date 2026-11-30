@@ -1586,7 +1586,7 @@ pub fn toad_message_path(dir: &Path, kind: u8) -> PathBuf {
     dir.join("objects").join(if kind == 0 { "toad_message.bin".into() } else { format!("toad_message_{kind}.bin") })
 }
 /// Toad kinds with a message extracted.
-pub const TOAD_KINDS: u8 = 2;
+pub const TOAD_KINDS: u8 = 3;
 pub const TOAD_BOX_W: u32 = 0x12;
 pub const TOAD_BOX_H: u32 = 8;
 pub const TOAD_BOX_AT: (u32, u32) = (6, 1);

@@ -147,6 +147,9 @@ pub struct Game {
     pub house_choice: Option<u8>,
     /// The house was entered from the map.
     map_house: bool,
+    /// The house is the white Toad House (map object 10): the host takes the map houses'
+    /// list (`toad_house::MAP_HOUSE`'s) for it, Toad speaks `house_toad_kind`'s message.
+    pub white_house: bool,
     /// In a Toad House.
     pub house: Option<toad_house::ToadHouse>,
     /// The spade panel's game (`sma4_assets::SpadeAsset`); without it the spade is just
@@ -193,6 +196,9 @@ pub struct Game {
     pub advance_coins: Vec<advance_coin::AdvanceCoin>,
     pub level_coins: u8,
     pub coin_quota: u8,
+    /// The quota entry's map reward kind (0x0300379E: 1 the white Toad House, 2 the coin
+    /// ship; 0 without a quota entry).
+    pub coin_reward: u8,
     /// An Advance Coin has been hit in this level (0x03007848 + 0xE67).
     pub advance_taken: bool,
     /// Each world's end room (`sma4_assets::read_end_rooms`), where end-of-level pipes lead.
@@ -375,6 +381,7 @@ impl Game {
         self.advance_coins.clear();
         self.level_coins = 0;
         self.coin_quota = 0;
+        self.coin_reward = 0;
         self.advance_taken = false;
         self.splashes.clear();
         self.bubbles.clear();
@@ -466,9 +473,9 @@ impl Game {
     /// form and the level to restart after a lost life stay as they were.
     pub fn enter_area(&mut self, level: Level, enemies: &[sma4_assets::EnemySpawn], to: &AreaRequest) {
         let (start, spawn, player) = (self.start.take(), self.spawn, self.player);
-        let coins = (self.level_coins, self.coin_quota, self.advance_taken);
+        let coins = (self.level_coins, self.coin_quota, self.coin_reward, self.advance_taken);
         self.enter_level(level, spawn, enemies);
-        (self.level_coins, self.coin_quota, self.advance_taken) = coins;
+        (self.level_coins, self.coin_quota, self.coin_reward, self.advance_taken) = coins;
         self.start = start;
         self.player = player;
         // The camera the ROM sets on arrival (0x08005290); an autoscroll starting there
@@ -511,11 +518,22 @@ impl Game {
         self.enter_house_at(level, enemies, message, arrival, toad_house::HIDDEN_CHOICE);
     }
 
+    /// Toad's kind (his message) in the house about to be entered with `list`.
+    pub fn house_toad_kind(&self, list: &[sma4_assets::EnemySpawn]) -> Option<u8> {
+        let extra = if self.white_house { toad_house::MAP_OBJECT_TOAD } else { 0 };
+        toad_house::toad_kind(list).map(|k| k + extra)
+    }
+
     /// A Toad House on the map (tileset 7, `pending_house` with `house_choice` set): Mario
     /// at `toad_house::MAP_ARRIVAL`; the spot is cleared when he leaves.
     pub fn enter_map_house(&mut self, level: Level, enemies: &[sma4_assets::EnemySpawn], message: Vec<u8>) {
         let choice = self.house_choice.take().unwrap_or(toad_house::HIDDEN_CHOICE);
         self.enter_house_at(level, enemies, message, toad_house::MAP_ARRIVAL, choice);
+        if self.white_house
+            && let Some(h) = &mut self.house
+        {
+            h.kind += toad_house::MAP_OBJECT_TOAD;
+        }
         self.map_house = true;
         self.screen = Screen::Level;
     }
@@ -1054,10 +1072,16 @@ impl Game {
             // A map house's spot is done (mGBA: tile 0x40 after the visit); the hidden one
             // leaves 1-3 not cleared, Mario back on its spot.
             self.house = None;
+            let white = std::mem::take(&mut self.white_house);
             if std::mem::take(&mut self.map_house)
                 && let Some(map) = &mut self.world_map
             {
-                map.clear_here_later();
+                // The white house's object goes; the cell Mario is on stays as it was.
+                if white {
+                    map.house_visited();
+                } else {
+                    map.clear_here_later();
+                }
             }
             self.to_map(world_map::Arrival::Walk);
             return true;
@@ -1529,6 +1553,8 @@ impl Game {
         // sub-state 9); no panel this time.
         if let Some(map) = &mut self.world_map {
             map.clear_here_later();
+            // Map sub-state 0x0A (0x080108A4): enough coins for the quota leave its reward.
+            map.coin_reward(self.coin_reward, self.level_coins, self.coin_quota);
         }
         self.to_map(world_map::Arrival::Walk);
     }
@@ -1781,7 +1807,8 @@ impl Game {
                             self.status.world = node.tileset + 1;
                             return;
                         }
-                        self.battle = map.meeting.map(|(_, item)| item);
+                        self.white_house = map.in_white_house();
+                        self.battle = map.meeting.filter(|_| !self.white_house).map(|(_, item)| item);
                         if node.tileset == toad_house::TILESET && node.enemies & 0x8000 != 0 {
                             // 0x08009A3C: a bit-15 enemy word is the chest choice.
                             self.house_choice = Some((node.enemies >> 8) as u8 & 0x7F);
@@ -2156,7 +2183,7 @@ impl Game {
             alive
         });
         if let Some(q) = self.spawner.take_quota() {
-            self.coin_quota = advance_coin::quota(&q).0;
+            (self.coin_quota, self.coin_reward) = advance_coin::quota(&q);
         }
         let coins = self.spawner.take_advance_coins();
         // 0x08076C94: none once one has been hit in this level (+0xE67).
