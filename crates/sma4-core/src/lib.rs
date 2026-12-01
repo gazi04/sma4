@@ -3704,6 +3704,63 @@ mod tests {
         assert!(rode > 10, "the player rides it down ({rode} frames)");
     }
 
+    /// The deck's sky (start kind 7) runs with the level: a flash starts with the thunder's
+    /// sound and its first colour step on the same frame.
+    #[test]
+    fn the_decks_lightning_reports_its_thunder() {
+        let (w, h) = (40, 20);
+        let mut kinds = vec![TileKind::Empty; w * h];
+        kinds[(h - 1) * w..].fill(TileKind::Solid);
+        let mut g = Game::new();
+        let level = Level::from_kinds(w, h, &kinds).with_start_kind(airship::LANDING_KIND);
+        g.enter_level(level, (4 * TILE_PX, (h as i32 - 1) * TILE_PX - 16), &[]);
+        g.screen = Screen::Level;
+        let mut flash = None;
+        for f in 0..3000 {
+            g.step(Buttons::empty());
+            if g.sounds.contains(&sky::SOUND_THUNDER) {
+                flash = Some((f, g.sky.unwrap().look));
+                break;
+            }
+            assert_eq!(g.sky.unwrap().look, None, "no colour step before the first thunder");
+        }
+        let (_, look) = flash.expect("a flash within 3000 frames");
+        assert_eq!(look, Some(0));
+        g.step(Buttons::empty());
+        assert!(!g.sounds.contains(&sky::SOUND_THUNDER), "once per flash");
+    }
+
+    /// mGBA (World 1's airship): while the autoscroll moves the camera down or up, a Bullet
+    /// Bill's y moves by the same step in the same frame (0x080542D4).
+    #[test]
+    fn a_bullet_bill_rides_the_autoscrolls_y_step() {
+        let (w, h) = (60, 30);
+        let mut kinds = vec![TileKind::Empty; w * h];
+        kinds[(h - 1) * w..].fill(TileKind::Solid);
+        let list = [sma4_assets::EnemySpawn { kind: autoscroll::AUTOSCROLL, col: 0, row: 0, ..Default::default() }];
+        let mut g = Game::new();
+        g.autoscroll_scripts = Some(sma4_assets::AutoscrollScripts {
+            steps: [0, 1, -1, -1],
+            scripts: vec![sma4_assets::ScrollScript { commands: vec![0x01, 0x00], durations: vec![0x08, 0xFF], then: 0 }],
+            subs: vec![],
+        });
+        g.enter_level(Level::from_kinds(w, h, &kinds), (2 * TILE_PX, (h as i32 - 1) * TILE_PX - 16), &list);
+        g.screen = Screen::Level;
+        g.step(Buttons::empty());
+        let mut bill = ship::bullet_bill(0xA0, 0x100, &g.player);
+        bill.vx = 0;
+        g.enemies.push(bill);
+        let mut moved = 0;
+        for _ in 0..120 {
+            let (cy, by) = (g.camera().1, g.enemies[0].y);
+            g.step(Buttons::empty());
+            let dy = g.camera().1 - cy;
+            assert_eq!(g.enemies[0].y - by, dy * player::SUB);
+            moved += dy;
+        }
+        assert!(moved > 10, "the camera went down {moved} px");
+    }
+
     #[test]
     fn the_course_clear_walk_carries_on_off_the_end_of_the_ground() {
         // World 1-2: slope collision, and the ground ends before the player is off the
@@ -4382,9 +4439,13 @@ mod tests {
             assert!(frames < 3000);
         }
         assert_eq!(g.screen, Screen::Map);
+        while g.world_map.as_ref().unwrap().phase != MapPhase::Idle {
+            g.step(Buttons::empty());
+            frames += 1;
+            assert!(frames < 4000);
+        }
         let m = g.world_map.as_ref().unwrap();
         assert_eq!(m.tile(8, 5), 0xC0, "the spade's done tile");
-        assert_eq!(m.phase, MapPhase::Idle);
         assert_eq!(m.checkpoint, (0x40, 0x20), "not a checkpoint (tileset 15)");
         assert!(g.status.lives == 4 || g.status.lives >= 6, "lost, or 2 lives or more won");
     }
