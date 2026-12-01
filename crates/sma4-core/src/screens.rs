@@ -17,11 +17,13 @@ pub struct Dying {
     /// Speed (1/16 px per frame) and how far the player has dropped below where it died.
     pub vy: i32,
     pub drop: i32,
+    /// Killed by a hit (player +0x62 = 2), not by the clock (3).
+    pub hit: bool,
 }
 
 impl Dying {
     pub fn new() -> Self {
-        Self { freeze: DEATH_FREEZE, vy: DEATH_HOP, drop: 0 }
+        Self { freeze: DEATH_FREEZE, vy: DEATH_HOP, drop: 0, hit: false }
     }
 
     /// One frame; returns the y movement in 1/256 px, or None when the sequence is over.

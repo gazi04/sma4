@@ -647,6 +647,9 @@ impl Game {
             self.invulnerable = INVULNERABLE_FRAMES;
         } else {
             self.die();
+            if let Some(d) = &mut self.dying {
+                d.hit = true;
+            }
         }
     }
 
@@ -1738,6 +1741,7 @@ impl Game {
             quota: self.coin_quota,
             frozen: dying.is_some() || self.advance_coins.iter().any(|c| c.freezes()),
             dying,
+            hit_death: self.dying.is_some_and(|d| d.hit),
         };
         for c in &mut self.advance_coins {
             if let Some(id) = c.step(&cx, &mut self.player).sound {

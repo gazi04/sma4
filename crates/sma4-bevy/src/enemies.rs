@@ -138,9 +138,9 @@ fn spawn_advance_coins(commands: &mut Commands, game: &sma4_core::Game, art: &Ad
             }
         }
         // The sparkle (0x08076F28, phase 3 while its timer runs) over it all; it flips with
-        // the frame counter's bit 1.
+        // the frame counter 0x03003CF6's bit 1, which stands still while the game waits.
         if c.phase() == Phase::Banner && c.timer() != 0 {
-            let flip = (game.frame >> 1) & 1;
+            let flip = c.sparkle_flip() as u32;
             let cell = sma4_assets::ADVANCE_COIN_BANNER + (c.timer() >> 3) as u32 * 2 + flip;
             put(cell, 0, 0x90, Z_ADVANCE + 0.5);
         }

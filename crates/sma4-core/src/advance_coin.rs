@@ -20,6 +20,8 @@
 //!   to go, phase 4 0x080773E4); otherwise, or once the quota is reached, `+0x3B` = 2, a
 //!   second sparkle and phase 5 (0x0807742C): the collected coin sits in the corner. If
 //!   the player dies then (`+0x62`) it jumps out of the corner and falls away.
+//! * The sparkle 0x08076F28 flips with the frame counter 0x03003CF6, which stands still
+//!   while the game waits (`sparkle_flip`).
 //! * The timer `+0x23` counts down once a frame: by the handler while the game waits, by
 //!   the object loop otherwise (before the handler).
 //!
@@ -51,9 +53,10 @@ const DRAW_X: (i32, i32) = (-0x20, 0x100);
 /// The coin's touch box (0x08075330): x + 1, 14 wide; y - 3, 19 high.
 const BOX: (i32, i32, i32, i32) = (1, 0x0E, -3, 0x13);
 /// The player's touch boxes from the 16x32 frame's top-left (0x080485A4, 0x08169624):
-/// small or crouching (index 0) and big (index 1).
+/// small or crouching (index 0), big (index 1) and small holding something (0x11).
 const PLAYER_BOX_SMALL: (i32, i32, i32, i32) = (4, 8, 17, 13);
 const PLAYER_BOX_BIG: (i32, i32, i32, i32) = (3, 10, 5, 25);
+const PLAYER_BOX_SMALL_HOLDING: (i32, i32, i32, i32) = (4, 8, 8, 22);
 /// 0x0807536C: an overlap less than this deep (19 - 3, or the player's box height - 3)
 /// pushes the player aside instead.
 const SIDE_SLACK: i32 = 3;
@@ -106,6 +109,9 @@ pub struct AdvanceCoin {
     jumped: bool,
     /// +0xDF8: the whole game waits.
     freeze: bool,
+    /// The frame counter 0x03003CF6 as the coin sees it: it stands still while the objects
+    /// are frozen (+0xBD1), counted from the coin's spawn.
+    clock: u8,
 }
 
 /// What the coin did this frame.
@@ -130,6 +136,8 @@ pub struct Context {
     pub frozen: bool,
     /// The player is dying (+0x62 != 0): his y speed byte.
     pub dying: Option<i32>,
+    /// That death is a hit's (+0x62 = 2), not the clock's.
+    pub hit_death: bool,
 }
 
 impl AdvanceCoin {
@@ -145,6 +153,7 @@ impl AdvanceCoin {
             timer: 0,
             jumped: false,
             freeze: false,
+            clock: 0,
         }
     }
 
@@ -188,6 +197,13 @@ impl AdvanceCoin {
         self.timer
     }
 
+    /// 0x08076F28: the sparkle's OBJs flip vertically by 0x03003CF6 bit 1 (the even ones;
+    /// the odd ones, also h-flipped, the other way), so the first sparkle, run while the
+    /// game waits, stands still and the second one flickers.
+    pub fn sparkle_flip(&self) -> bool {
+        (self.clock >> 1) & 1 != 0
+    }
+
     fn screen(&self, camera: (i32, i32)) -> (i32, i32) {
         let (x, y) = self.px();
         (x - camera.0, y - camera.1)
@@ -207,8 +223,11 @@ impl AdvanceCoin {
     /// 0x08077720: the object loop's timer, then the phase handler.
     pub fn step(&mut self, c: &Context, player: &mut Player) -> Step {
         let mut out = Step::default();
-        if !c.frozen && self.timer != 0 {
-            self.timer -= 1;
+        if !c.frozen {
+            self.clock = self.clock.wrapping_add(1);
+            if self.timer != 0 {
+                self.timer -= 1;
+            }
         }
         match self.phase {
             0 => {
@@ -247,7 +266,7 @@ impl AdvanceCoin {
         let (sx, sy) = self.screen(camera);
         let (cx, cw, cy, ch) = (sx + BOX.0, BOX.1, sy + BOX.2, BOX.3);
         let (fx, fy) = p.frame();
-        let (bdx, pw, bdy, ph) = if p.small_box() { PLAYER_BOX_SMALL } else { PLAYER_BOX_BIG };
+        let (bdx, pw, bdy, ph) = player_box(p);
         let (px, py) = (fx - camera.0 + bdx, fy - camera.1 + bdy);
         // Each axis: the distance from the box further left (up) to the other, at most its
         // own size.
@@ -347,7 +366,9 @@ impl AdvanceCoin {
     fn leave(&mut self, c: &Context) {
         if let Some(vy) = c.dying {
             if !self.jumped {
-                if vy != DEATH_HOP {
+                // 0x0807742C: a hit death jumps at once, the clock's once the hop has
+                // started.
+                if c.hit_death || vy != DEATH_HOP {
                     self.vy = LEAVE_JUMP;
                     self.jumped = true;
                 }
@@ -369,6 +390,20 @@ impl AdvanceCoin {
     }
 }
 
+/// 0x080485A4: the player's box. Index (+0x93 & 0xE), the angle on the 0x7B-0x7E tiles the
+/// port does not have, so 0 here; small (+0x37 = 0) and holding (+0x4F) -> 0x11; big ->
+/// | 1 unless crouching (+0x48), or + 1 as a Tanooki statue (+0x52) even crouching. (+0x96,
+/// which widens it by 16, is not set by anything the port has.)
+fn player_box(p: &Player) -> (i32, i32, i32, i32) {
+    if p.form == crate::player::Form::Small {
+        if p.carrying { PLAYER_BOX_SMALL_HOLDING } else { PLAYER_BOX_SMALL }
+    } else if p.statue != 0 || !p.crouch {
+        PLAYER_BOX_BIG
+    } else {
+        PLAYER_BOX_SMALL
+    }
+}
+
 /// The level's coin quota entry (0x0804B768, type 0x1A8): (quota, kind). The row byte's
 /// low bit picks the kind of map reward (1 or 2), its low 7 bits are the quota.
 pub fn quota(s: &EnemySpawn) -> (u8, u8) {
@@ -386,7 +421,7 @@ mod tests {
     }
 
     fn ctx(coins: u8, quota: u8, frozen: bool) -> Context {
-        Context { camera: (36, 267), coins, quota, frozen, dying: None }
+        Context { camera: (36, 267), coins, quota, frozen, dying: None, hit_death: false }
     }
 
     /// A player whose frame's top-left is at (fx, fy), rising.
@@ -513,6 +548,55 @@ mod tests {
             c.step(&dying(0), &mut p);
         }
         assert_eq!(c.px().1, LEAVE_BOTTOM);
+    }
+
+    /// 0x0807742C: a hit death (+0x62 = 2) does not wait for the hop.
+    #[test]
+    fn after_a_hit_death_the_collected_coin_jumps_at_once() {
+        let mut c = coin();
+        c.phase = 5;
+        c.y = HOME.1 << 8;
+        let mut p = Player::spawn(0, 0);
+        let hit = Context { dying: Some(DEATH_HOP), hit_death: true, ..ctx(44, 44, true) };
+        c.step(&hit, &mut p);
+        assert!(c.jumped);
+        c.step(&hit, &mut p);
+        assert_eq!(c.px().1, 0x90 + ((LEAVE_JUMP * 16) >> 8));
+    }
+
+    /// 0x080485A4: small and holding something, the box is taller (0x11).
+    #[test]
+    fn small_and_holding_reaches_higher() {
+        let mut p = player_at(112, 285, Form::Small);
+        assert_eq!(player_box(&p), PLAYER_BOX_SMALL);
+        p.carrying = true;
+        assert_eq!(player_box(&p), PLAYER_BOX_SMALL_HOLDING);
+        let mut p = player_at(112, 297, Form::Big);
+        p.crouch = true;
+        assert_eq!(player_box(&p), PLAYER_BOX_SMALL);
+        p.statue = 1;
+        assert_eq!(player_box(&p), PLAYER_BOX_BIG, "the statue keeps the big box");
+    }
+
+    /// The sparkle's flip follows 0x03003CF6, which stands still while the game waits:
+    /// the first sparkle never flips, the second (unfrozen) does every other frame pair.
+    #[test]
+    fn the_first_sparkle_stands_still_and_the_second_flickers() {
+        let mut c = coin();
+        let mut p = player_at(112, 297, Form::Big);
+        let mut frozen = false;
+        let mut first = Vec::new();
+        let mut second = Vec::new();
+        for i in 0..400 {
+            let coins = if i < 200 { 0 } else { 44 };
+            c.step(&Context { frozen, ..ctx(coins, 44, false) }, &mut p);
+            frozen = c.freezes();
+            if c.phase() == Phase::Banner {
+                if c.sub() < 2 { first.push(c.sparkle_flip()) } else { second.push(c.sparkle_flip()) }
+            }
+        }
+        assert!(first.len() > 20 && first.windows(2).all(|w| w[0] == w[1]));
+        assert!(second.len() > 8 && second.windows(2).any(|w| w[0] != w[1]));
     }
 
     #[test]
