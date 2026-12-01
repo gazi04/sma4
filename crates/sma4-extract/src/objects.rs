@@ -960,7 +960,7 @@ pub fn extract_hammer_bro(rom: &Rom, m: &mut Machine, out_dir: &std::path::Path)
         FN_DRAW_CHEST
     };
     let chest = [(0x17, 0)];
-    let item = [(0x17, BATTLE_ITEM)];
+    let item = chest_item(rom, BATTLE_ITEM)?;
     let poses = [
         Pose { kind: 0x52, state: 2, draw: FN_DRAW_CHEST, bytes: &chest, globals: &[] },
         Pose { kind: 0x52, state: 2, draw: item_draw, bytes: &item, globals: &[] },
@@ -1931,7 +1931,16 @@ const CAMERA_Y2: u32 = 0x0300_3754;
 const FRAMES: u32 = 0x0300_3AE8;
 /// 0x0816F096[item] bit 7: the item is drawn with 0x080475D4 rather than 0x0804705C.
 const CHEST_ITEM_DRAW: u32 = 0x0816_F096;
+/// 0x08069C54: an opened chest takes its item's palette, +0x21 = 0x0816F0A8[item] (the
+/// Starman's 0, the Warp Whistle's 3), instead of the chest's own (0x0816A770[0x52] = 1).
+const CHEST_ITEM_PALETTE: u32 = 0x0816_F0A8;
 const WARP_WHISTLE: u8 = 0x0C;
+
+/// The opened chest's slot bytes: the item and its palette.
+fn chest_item(rom: &Rom, item: u8) -> Result<[(u32, u8); 2], ExtractError> {
+    let pal = rom.u8(CHEST_ITEM_PALETTE + item as u32).map_err(|e| ExtractError(e.to_string()))?;
+    Ok([(0x17, item), (0x21, pal)])
+}
 
 /// A projectile slot at the drawing position (x +0, y +4; +8 / +0xA speeds).
 fn projectile(kind: u8, extra: &[(u32, u8)]) -> Vec<(u32, u8)> {
@@ -2009,7 +2018,7 @@ pub fn extract_fortress_chest(rom: &Rom, m: &mut Machine, out_dir: &std::path::P
         FN_DRAW_CHEST
     };
     let chest = [(0x17, 0)];
-    let item = [(0x17, WARP_WHISTLE)];
+    let item = chest_item(rom, WARP_WHISTLE)?;
     let poses = [
         Pose { kind: 0x52, state: 2, draw: FN_DRAW_CHEST, bytes: &chest, globals: &[] },
         Pose { kind: 0x52, state: 2, draw: item_draw, bytes: &item, globals: &[] },
