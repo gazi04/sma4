@@ -19,6 +19,10 @@
 //!   low nibble) from x - 8, rows down to its own; while the player's frame is in it, the
 //!   camera heads for y - extra byte 2 (clamped to the level) at 3 px a frame instead
 //!   (player +0xA2 / +0xAC, 0x0809C638).
+//! * 0xF4 (World 1-2; same init and main as 0xC8): a lock that takes the camera only while
+//!   the player stands on the floor in its box (+0x8C bit 0, set by the landing routines
+//!   0x080A3A5C / 0x080A3DA4) and keeps it, airborne too, until he leaves the box. Leaving
+//!   (0x080581E8) re-runs the bands' mains twice and the 0xC8 locks' at once.
 //! * 0xE0 / 0xE1 (inits 0x0805780C / 0x08057AA4, mains 0x08057934 / 0x08057BE4): the left
 //!   and right ends of a band with the same slot (extra byte 1). Once the player is inside
 //!   it (seen the frame after entering, +0xA3[slot] = n | 0x80) with the frame's bottom at
@@ -34,6 +38,8 @@ use crate::level::TILE_PX;
 use crate::player::{Form, Player, UNIT};
 
 pub const LOCK: u16 = 0xC8;
+/// The lock 0x08058A04 only engages for a player on the floor (any type but 0xC8).
+pub const GROUND_LOCK: u16 = 0xF4;
 pub const BAND_LEFT: u16 = 0xE0;
 pub const BAND_RIGHT: u16 = 0xE1;
 /// 0x0809C638 / 0x08099C60: at most 3 px a frame toward a trigger's y.
@@ -65,6 +71,8 @@ struct Lock {
     w: i32,
     h: i32,
     target: i32,
+    /// 0xF4: engages only for a player on the floor (+0x8C bit 0).
+    ground: bool,
 }
 
 impl Lock {
@@ -96,8 +104,9 @@ pub struct CameraZones {
     params: CameraParams,
     locks: Vec<Lock>,
     bands: Vec<Band>,
-    /// The lock holding the camera (+0xA2 / +0xAC), as of last frame.
-    lock: Option<i32>,
+    /// The lock holding the camera (+0xA2 = its slot + 1, its target +0xAC), as of last
+    /// frame.
+    lock: Option<usize>,
     /// The camera y (0x03003754) and its value after last frame (0x03003CE0).
     pub y: i32,
     last: i32,
@@ -117,14 +126,15 @@ impl CameraZones {
         let at = |s: &EnemySpawn| (s.col as i32 * TILE_PX, s.row as i32 * TILE_PX);
         let locks = list
             .iter()
-            .filter(|s| s.kind == LOCK)
+            .filter(|s| s.kind == LOCK || s.kind == GROUND_LOCK)
             .map(|s| {
                 let (x, y) = at(s);
                 // 0x0804B5F4: +0x1C = extra byte 1 (size), +0x1D = extra byte 2; 0x080589A8
                 // clamps the target to +0xDA .. +0xCA - 0x9F.
                 let (w, h) = ((s.extra[0] >> 4) as i32, (s.extra[0] & 0xF) as i32);
                 let target = y - s.extra[1] as i32;
-                Lock { x, y, w, h, target: if target < params.top as i32 { params.top as i32 } else { target.min(lowest) } }
+                let target = if target < params.top as i32 { params.top as i32 } else { target.min(lowest) };
+                Lock { x, y, w, h, target, ground: s.kind == GROUND_LOCK }
             })
             .collect();
         let bands = list
@@ -200,7 +210,23 @@ impl CameraZones {
     /// (the objects' turn).
     pub fn step(&mut self, player: &Player) {
         self.scroll(player);
-        self.lock = self.locks.iter().find(|l| l.holds(player)).map(|l| l.target);
+        // 0x08058A04: a lock in whose box the player is takes the camera (0xF4: on the
+        // floor, or already holding it); a holding 0xF4 the player has left lets go
+        // (0x080581E8), which runs the bands twice more.
+        let held = self.lock;
+        let released = held.is_some_and(|i| self.locks[i].ground && !self.locks[i].holds(player));
+        self.lock = (0..self.locks.len()).find(|&i| {
+            let l = &self.locks[i];
+            l.holds(player) && (!l.ground || player.on_ground || held == Some(i))
+        });
+        let runs = if released { 3 } else { 1 };
+        for _ in 0..runs {
+            self.step_bands(player);
+        }
+    }
+
+    /// The bands' mains (0x08057934 / 0x08057BE4).
+    fn step_bands(&mut self, player: &Player) {
         let (fx, fy) = player.frame();
         for b in &mut self.bands {
             if !(b.left..=b.right).contains(&fx) {
@@ -221,7 +247,7 @@ impl CameraZones {
             return;
         }
         // 0x0809C638: a lock moves the camera instead.
-        if let Some(target) = self.lock {
+        if let Some(target) = self.lock.map(|i| self.locks[i].target) {
             self.y += (target - self.y).clamp(-TRIGGER_STEP, TRIGGER_STEP);
             self.last = self.y;
             return;
@@ -448,6 +474,30 @@ mod tests {
             z.step(&p);
         }
         assert_eq!(z.y, 0x110);
+    }
+
+    /// World 1-2's 0xF4 at column 36, row 17 (extra bytes 0xA1, 0x10): ten tiles wide, one
+    /// row, the camera to 0x110 - 0x10 = 0x100.
+    #[test]
+    fn a_ground_lock_takes_the_camera_only_on_the_floor_and_keeps_it_in_the_air() {
+        let s = EnemySpawn { kind: GROUND_LOCK, col: 36, row: 17, extra: [0xA1, 0x10] };
+        let mut z = CameraZones::new(&[s], PARAMS, 0xE0, 0x4B, 0);
+        let mut p = big_at(40 * TILE_PX, 17 * TILE_PX - 16);
+        p.on_ground = false;
+        z.step(&p);
+        z.step(&p);
+        assert_eq!(z.lock, None, "in the box but in the air: nothing");
+        p.on_ground = true;
+        z.step(&p);
+        assert_eq!(z.lock, Some(0));
+        p.on_ground = false;
+        for _ in 0..20 {
+            z.step(&p);
+        }
+        assert_eq!(z.y, 0x100, "held while airborne, 3 px a frame to the target");
+        let p = big_at(60 * TILE_PX, 17 * TILE_PX - 16);
+        z.step(&p);
+        assert_eq!(z.lock, None, "out of the box: let go");
     }
 
     #[test]
