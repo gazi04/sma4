@@ -129,12 +129,9 @@ fn setup_streak_at(m: &mut Machine, world: u8, streak: u8, at: (u8, u16)) -> Res
     m.w8(LANGUAGE, 0)?;
     m.w8(WORLD, world)?;
     // The view's x the map init 0x0800B648 starts from (0x03003858): a world's start view
-    // (`start_scroll`); World 9 keeps that of the world the whistle took Mario from, World
-    // 1's 8 (mGBA). World 1 itself is extracted at 0 as the port has always drawn it (the
-    // ROM's view there is 8 px further right).
-    if world != 0 {
-        m.w8(SAVED_SCROLL_X, if world == WARP_ZONE { WORLD1_SCROLL_X } else { start_scroll(world) })?;
-    }
+    // (`start_scroll`: World 1's is 8, its new-game view from 0x08039C30); World 9 keeps
+    // that of the world the whistle took Mario from, World 1's 8 (mGBA).
+    m.w8(SAVED_SCROLL_X, if world == WARP_ZONE { WORLD1_SCROLL_X } else { start_scroll(world) })?;
     m.w8(SAVED_Y, at.0)?;
     m.w8(SAVED_X, at.1 as u8)?;
     for i in 0..128 {
