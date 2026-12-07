@@ -88,6 +88,12 @@ fn load_art(mut commands: Commands, dir: Res<crate::AssetDir>, mut images: ResMu
     commands.insert_resource(Art(art, puff, fireball, micro, boomerang, hammer));
     let s = sma4_assets::PLAYER_HAMMER_CELL;
     commands.insert_resource(PlayerHammerArt(load_cells(&sma4_assets::player_hammer_path(&dir.0), s, s, &mut images)));
+    let s = sma4_assets::SUIT_LOSS_CELL;
+    let suit_loss = load_cells(&sma4_assets::suit_loss_path(&dir.0), s, s, &mut images);
+    if suit_loss.is_empty() {
+        warn!("no objects/suit_loss.png; re-run sma4-extract");
+    }
+    commands.insert_resource(SuitLossArt(suit_loss));
     // The Advance Coin's sheet: idle coin, digits, frame, banner (`sma4_assets::ADVANCE_COIN_*`).
     let (aw, ah) = sma4_assets::ADVANCE_COIN_CELL;
     commands.insert_resource(AdvanceArt(load_cells(&sma4_assets::advance_coin_path(&dir.0), aw, ah, &mut images)));
@@ -151,11 +157,16 @@ fn spawn_advance_coins(commands: &mut Commands, game: &sma4_core::Game, art: &Ad
 #[derive(Resource)]
 struct PlayerHammerArt(Vec<Handle<Image>>);
 
+/// Suits lost to a hit (`sma4_assets::suit_loss_path`).
+#[derive(Resource)]
+struct SuitLossArt(Vec<Handle<Image>>);
+
 fn sync_enemies(
     mut commands: Commands,
     game: Res<GameRes>,
     art: Res<Art>,
     player_hammer: Res<PlayerHammerArt>,
+    suit_loss: Res<SuitLossArt>,
     advance: Res<AdvanceArt>,
     old: Query<Entity, With<EnemySprite>>,
 ) {
@@ -230,6 +241,16 @@ fn sync_enemies(
             let (w, h) = (KOOPA_CELL_W as i32, KOOPA_CELL_H as i32);
             let (cx, cy) = (x - KOOPA_ORIGIN.0 + w / 2, y - KOOPA_ORIGIN.1 + h / 2);
             commands.spawn((EnemySprite, Sprite::from_image(image.clone()), Transform::from_xyz(cx as f32, -(cy as f32), Z_MICRO)));
+        }
+    }
+    // Lost suits: the slot position is the outline's top-left. OAM entries 102-103 with
+    // priority 1: behind the player.
+    for s in &game.0.suit_losses {
+        if let Some(image) = suit_loss.0.get(s.cell()) {
+            let (x, y) = s.px();
+            let h = sma4_assets::SUIT_LOSS_CELL as i32 / 2;
+            let t = Transform::from_xyz((x + h) as f32, -((y + h) as f32), Z_ENEMY + 0.5);
+            commands.spawn((EnemySprite, Sprite::from_image(image.clone()), t));
         }
     }
     // Lifts: the object's position at LIFT_ORIGIN in the cell.

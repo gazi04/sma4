@@ -855,6 +855,49 @@ pub fn extract_micro_goomba(
     Ok(())
 }
 
+/// A suit lost to a hit (projectile type 9, handler 0x0808DD7C): two 8x16 OBJs mirrored side
+/// by side, tile 0x08170B06[kind * 2] (frog 0x20D, Tanooki 0x20E, Hammer 0x20F), palette 1.
+/// The handler also moves it unless 0x03007848 + 0xBD1 (the pause) is set; it takes the
+/// OAM entries 0x08088EAC hands out (0xCCD = 0x20: entries 102 and 103).
+const FN_SUIT_LOSS: u32 = 0x0808_DD7C;
+const SUIT_LOSS_TYPE: u8 = 9;
+const OBJECTS_PAUSED: u32 = 0xBD1;
+
+pub fn extract_suit_loss(rom: &Rom, m: &mut Machine, out_dir: &std::path::Path) -> Result<(), ExtractError> {
+    use sma4_assets::{SUIT_LOSS_CELL, SUIT_LOSS_CELLS, suit_loss_path};
+    let bytes: Vec<[(u32, u8); 8]> = (1..=SUIT_LOSS_CELLS as u8)
+        .map(|kind| {
+            [
+                (0x05, oam::AT as u8),
+                (0x0E, SUIT_LOSS_TYPE),
+                (0x14, kind),
+                (0xBD0, 0),
+                (OBJECTS_PAUSED, 1),
+                (0xCCD, FIREBALL_OAM),
+                (0xCD2, 0),
+                (0x15, 0),
+            ]
+        })
+        .collect();
+    let globals = [(PAUSED, 0)];
+    let poses: Vec<Pose> = bytes
+        .iter()
+        .map(|b| Pose {
+            kind: 0,
+            state: 0,
+            draw: FN_SUIT_LOSS,
+            bytes: b,
+            globals: &globals,
+        })
+        .collect();
+    let cell = SUIT_LOSS_CELL;
+    oam::render_cells(m, rom.bytes(), &poses, (cell, cell), (0, 0))?
+        .write_png(&suit_loss_path(out_dir))
+        .map_err(|e| ExtractError(e.to_string()))?;
+    println!("  suit loss: {} cells", poses.len());
+    Ok(())
+}
+
 /// Boomerang Bro (type 0x82, draw 0x08068BB8: body 8 px below the object's y; frame +0x17
 /// = walk step (+0x3B bit 4) + 2 while throwing (+0x23), facing +0x1A bit 6) and its
 /// boomerang (projectile type 2, draw 0x0808CEF8: one 16x16 OBJ, tile 0x08170ACC[(+0x13 >>

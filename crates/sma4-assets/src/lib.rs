@@ -1149,6 +1149,15 @@ pub const MICRO_GOOMBA_FLIP: usize = 1;
 pub const MICRO_GOOMBA_OFF: usize = 2;
 pub const MICRO_GOOMBA_CELLS: u32 = 3;
 
+/// A suit lost to a hit (projectile type 9, handler 0x0808DD7C): `SUIT_LOSS_CELLS` cells of
+/// `SUIT_LOSS_CELL` px square, the projectile's position at the top-left; frog, Tanooki,
+/// Hammer (`SuitLoss::cell`).
+pub fn suit_loss_path(dir: &Path) -> PathBuf {
+    dir.join("objects").join("suit_loss.png")
+}
+pub const SUIT_LOSS_CELL: u32 = 16;
+pub const SUIT_LOSS_CELLS: u32 = 3;
+
 /// Boomerang Bro (type 0x82): `KOOPA_CELL_W` x `KOOPA_CELL_H` cells with the object's
 /// position at (`KOOPA_ORIGIN.0`, `KOOPA_ORIGIN.1 - BRO_RAISE`) (the body hangs 8 px below
 /// it and reaches 32 px down); cells by `boomerang_bro_cell`.

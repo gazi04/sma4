@@ -36,6 +36,7 @@ pub mod title;
 pub mod world_map;
 pub mod sound;
 pub mod status;
+pub mod suit_loss;
 pub mod toad_house;
 pub mod warp;
 pub mod wand;
@@ -104,6 +105,8 @@ pub struct Game {
     pub hammers: Vec<enemies::Hammer>,
     /// Micro-Goombas from the 0x74 Paragoomba (the same projectile slots).
     pub micro_goombas: Vec<enemies::MicroGoomba>,
+    /// Suits lost to a hit (projectile slots 14..0, type 9).
+    pub suit_losses: Vec<suit_loss::SuitLoss>,
     pub spawner: Spawner,
     /// Goomba pipes in range (generator slots 0x03007848 + 0xA54).
     pub goomba_pipes: Vec<enemies::GoombaPipe>,
@@ -345,6 +348,7 @@ impl Game {
         self.enemies.clear();
         self.fireballs.clear();
         self.micro_goombas.clear();
+        self.suit_losses.clear();
         self.player_fireballs.clear();
         self.boomerangs.clear();
         self.hammers.clear();
@@ -643,8 +647,15 @@ impl Game {
         {
             return;
         }
+        let form = self.player.form;
         if self.player.hurt() {
             self.invulnerable = INVULNERABLE_FRAMES;
+            // 0x0804A5F4 -> 0x0804A420: a lost suit floats away.
+            if let Some(s) = suit_loss::SuitLoss::new(form, self.player.x, self.player.y)
+                && self.suit_losses.len() < suit_loss::SLOTS
+            {
+                self.suit_losses.push(s);
+            }
         } else {
             self.die();
             if let Some(d) = &mut self.dying {
@@ -2509,6 +2520,7 @@ impl Game {
         let can_stick = self.invulnerable == 0 && !player.transforming();
         self.micro_goombas.retain_mut(|m| m.step(player, camera, frame, pressed, can_stick));
         self.player.stuck = self.micro_goombas.iter().filter(|m| m.stuck()).count() as u8;
+        self.suit_losses.retain_mut(|s| s.step(camera));
         for ((x, y), chain) in enemies::shell_hits(&mut self.enemies, frame) {
             self.status.chain_popup(x, y, chain);
         }
@@ -4151,6 +4163,32 @@ mod tests {
         g.step(Buttons::B);
         assert_eq!(g.enemies[0].state, EnemyState::Walking);
         assert!(!g.player.carrying);
+    }
+
+    /// 0x0804A5F4 -> 0x0804A420: a suit lost to a hit floats away from where Mario stood,
+    /// then is gone off the screen; a hit out of the raccoon form leaves nothing.
+    #[test]
+    fn a_lost_suit_floats_away() {
+        let mut g = Game::new();
+        let ground = 9 * TILE_PX - 16;
+        g.enter_level(block_level((20, 2)), (8 * TILE_PX, ground), &[]);
+        g.step(Buttons::empty());
+        g.player.set_form(Form::Hammer);
+        let (x, y) = (g.player.x, g.player.y);
+        g.hurt();
+        assert_eq!(g.player.form, Form::Big);
+        assert_eq!(g.suit_losses.len(), 1);
+        assert_eq!((g.suit_losses[0].x, g.suit_losses[0].y, g.suit_losses[0].kind), (x, y, 3));
+        g.step(Buttons::empty());
+        assert!(g.suit_losses[0].y < y, "rising");
+        for _ in 0..300 {
+            g.step(Buttons::empty());
+        }
+        assert!(g.suit_losses.is_empty(), "off the screen");
+        g.invulnerable = 0;
+        g.player.set_form(Form::Raccoon);
+        g.hurt();
+        assert!(g.suit_losses.is_empty());
     }
 
     /// Stomping two enemies without landing scores 100 then 200 (0x08093654 chain).
