@@ -173,6 +173,10 @@ fn run(args: &Args) -> Result<(), String> {
             }
         };
         asset.write(&args.out).map_err(|e| e.to_string())?;
+        // Every level's OBJ VRAM and palette as it loads them, for what the game draws as
+        // hardware sprites (`sma4_core::obj`: the tail's hit star in any level). The castle
+        // rooms below write theirs again after their own set-up.
+        castle::write_bank(&m, &args.out, id).map_err(|e| e.0)?;
         // Areas behind pipes (the header's alternate level) are extracted too.
         if let Some(j) = &asset.junction
             && !levels.iter().any(|l| l.0 == j.level)
@@ -208,9 +212,6 @@ fn run(args: &Args) -> Result<(), String> {
         }
         if id == AIRSHIP {
             castle::extract_sky(&rom, &mut m, &args.out).map_err(|e| e.0)?;
-        }
-        if id == AIRSHIP {
-            castle::write_bank(&m, &args.out, id).map_err(|e| e.0)?;
         }
         if id == AIRSHIP_CABIN {
             castle::extract_cabin(&rom, &mut m, &args.out, id).map_err(|e| e.0)?;

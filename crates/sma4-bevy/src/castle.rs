@@ -166,7 +166,7 @@ fn sync_objs(
             Some(b)
         }
         Err(e) => {
-            warn!("{e}; re-run sma4-extract for the King's castle");
+            warn!("{e}; re-run sma4-extract for the level's OBJ bank");
             None
         }
     });

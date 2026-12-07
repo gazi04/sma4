@@ -1335,6 +1335,12 @@ impl Game {
     /// which run before the projectiles; the tail's hit star (0x0808C114) and a statue's
     /// burst (0x08088EF4) after them (0x0808C4EC).
     fn step_wand(&mut self) {
+        // In an ordinary level nothing rebuilds the OBJ list each frame: start it afresh so
+        // the hit star and the statue's burst are this frame's alone.
+        if !self.owns_obj_sprites() {
+            self.obj_sprites.clear();
+            self.obj_front = 0;
+        }
         let camera = self.camera();
         let effects = self.step_wand_sparkles(camera);
         self.step_wand_projectile(camera, effects);
@@ -1354,6 +1360,19 @@ impl Game {
             self.statue_burst = None;
         }
         self.obj_sprites.extend(burst);
+    }
+
+    /// A scene that builds `obj_sprites` itself every frame (the deck's guns, Larry, the
+    /// wand, the castle's rooms and their end).
+    fn owns_obj_sprites(&self) -> bool {
+        self.ship != ship::Ship::default()
+            || self.larry.is_some()
+            || self.wand.is_some()
+            || self.throne.is_some()
+            || self.curtain.is_some()
+            || self.intro.is_some()
+            || self.ending.is_some()
+            || self.wand_clear.is_some()
     }
 
     /// 0x0808ED40 for the wand; `effects` are the effects' OAM entries this frame.
@@ -2544,12 +2563,15 @@ impl Game {
                 self.bumps.extend(bump);
             }
         }
-        // Tail hits score with the stomp chain without advancing it (0x0804955C).
+        // Tail hits score with the stomp chain without advancing it (0x0804955C), and each
+        // starts the hit star by the tail (0x080496B8: 0x03007848 + 0xC03 = 10; the tail's
+        // box height is 0x0C, never the 0x0F that skips it).
         if let Some(tail) = self.player.tail_box() {
             for e in &mut self.enemies {
                 if e.tail_hit(tail, &self.player) {
                     let (x, y) = e.px();
                     self.status.chain_popup(x, y, self.player.stomp_chain);
+                    self.hit_star = Some(wand::HitStar::at_tail(&self.player));
                 }
             }
         }
@@ -3018,11 +3040,25 @@ mod tests {
         let fx = p.centre().0 - 8;
         g.enemies = vec![place(enemies::WALKER, fx + 18), place(enemies::KOOPA, fx - 14)];
         g.step(Buttons::B);
+        // 0x080496B8: each hit starts the hit star by the tail, drawn 10 frames as two
+        // 8x16 OBJs of tile 0x8B in front of everything (0x0808C114).
+        let mut star_frames = 0;
         for _ in 0..18 {
             g.step(Buttons::empty());
+            if g.obj_sprites.iter().take(g.obj_front).any(|s| s.tile == 0x8B) {
+                star_frames += 1;
+            }
         }
         assert_eq!(g.enemies[0].state, EnemyState::Dead);
         assert!(matches!(g.enemies[1].state, EnemyState::Shell(_)) && g.enemies[1].flipped);
+        assert!(star_frames >= wand::HIT_STAR_TIME as u32, "{star_frames}");
+        // The second hit restarted it; 10 frames after that it is over.
+        for _ in 0..wand::HIT_STAR_TIME {
+            g.step(Buttons::empty());
+        }
+        assert!(g.hit_star.is_none(), "over");
+        // Nothing else draws OBJs here: the list is rebuilt each frame, not piled up.
+        assert!(g.obj_sprites.is_empty());
     }
 
     #[test]
