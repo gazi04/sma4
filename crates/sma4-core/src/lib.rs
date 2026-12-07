@@ -2471,11 +2471,20 @@ impl Game {
         // (0x0808B648; a fireball bursting this frame still hits everything it touches).
         let level = &self.level;
         let mut burst = false;
+        let mut smashed = Vec::new();
         self.player_fireballs.retain_mut(|f| {
             let st = f.step(level, camera);
             burst |= st == fire::FireStep::Burst;
+            if let fire::FireStep::Smashed(x, y) = st {
+                smashed.push((x, y));
+            }
             st != fire::FireStep::Gone
         });
+        // 0x080785B0: a hammer brick broken by a hammer.
+        for (x, y) in smashed {
+            self.level.set(x.div_euclid(level::TILE_PX), y.div_euclid(level::TILE_PX), fire::HAMMER_BRICK_BROKEN);
+            self.debris.push(blocks::BrickDebris::hammer(x, y));
+        }
         // 0x0808E9B0: a fireball bursting against a wall.
         if burst {
             self.sounds.push(sound::BUMP);
@@ -4163,6 +4172,36 @@ mod tests {
         g.step(Buttons::B);
         assert_eq!(g.enemies[0].state, EnemyState::Walking);
         assert!(!g.player.carrying);
+    }
+
+    /// 0x080785B0: a hammer breaks a hammer brick in its way: the cell becomes 0x80, palette-3
+    /// debris flies from the probe point, and no bump sound plays.
+    #[test]
+    fn a_hammer_breaks_a_hammer_brick() {
+        let mut g = Game::new();
+        let ground = 9 * TILE_PX - 16;
+        g.enter_level(block_level((20, 2)), (8 * TILE_PX, ground), &[]);
+        g.step(Buttons::empty());
+        g.player.set_form(Form::Hammer);
+        // Where the hammer's probe is after 6 frames with nothing in the way.
+        let mut h = fire::PlayerFireball::hammer(&g.player);
+        for _ in 0..6 {
+            h.step(&g.level, g.camera());
+        }
+        let (x, y) = h.px();
+        let (tx, ty) = ((x + 4).div_euclid(TILE_PX), (y + 8).div_euclid(TILE_PX));
+        g.level.set(tx, ty, fire::HAMMER_BRICK);
+        g.player_fireballs = vec![fire::PlayerFireball::hammer(&g.player)];
+        let mut bumped = false;
+        for _ in 0..6 {
+            g.step(Buttons::empty());
+            bumped |= g.sounds.contains(&sound::BUMP);
+        }
+        assert_eq!(g.level.metatile(tx, ty), Some(fire::HAMMER_BRICK_BROKEN));
+        assert_eq!(g.debris.len(), 1);
+        assert!(g.debris[0].hammer);
+        assert!(!bumped);
+        assert!(g.player_fireballs.iter().all(|f| !f.live()));
     }
 
     /// 0x0804A5F4 -> 0x0804A420: a suit lost to a hit floats away from where Mario stood,

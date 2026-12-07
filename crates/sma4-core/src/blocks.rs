@@ -306,6 +306,8 @@ pub struct BrickDebris {
     y_bottom: i32,
     vy: i32,
     spread: i32,
+    /// A hammer brick's pieces (+0x12 = 1: palette 3, `sma4_assets::BRICK_DEBRIS_HAMMER`).
+    pub hammer: bool,
 }
 
 const DEBRIS_VY: i32 = -6;
@@ -315,7 +317,18 @@ const DEBRIS_GONE: i32 = 0xB0;
 impl BrickDebris {
     pub fn new(tx: i32, ty: i32) -> Self {
         let (x, y) = (tx * TILE_PX, ty * TILE_PX);
-        Self { x, y_top: y, y_bottom: y + 8, vy: DEBRIS_VY, spread: 0 }
+        Self { x, y_top: y, y_bottom: y + 8, vy: DEBRIS_VY, spread: 0, hammer: false }
+    }
+
+    /// A hammer brick broken by a hammer whose probe was at (x, y) px (0x080785B0): the
+    /// pieces start at that point, not the cell's corner.
+    pub fn hammer(x: i32, y: i32) -> Self {
+        Self { x, y_top: y, y_bottom: y + 8, vy: DEBRIS_VY, spread: 0, hammer: true }
+    }
+
+    /// Cell of `sma4_assets::brick_debris_path`.
+    pub fn cell(&self) -> usize {
+        if self.hammer { sma4_assets::BRICK_DEBRIS_HAMMER } else { 0 }
     }
 
     /// One frame; false once it has fallen out of view.
@@ -978,6 +991,14 @@ mod tests {
         assert_eq!(lvl.metatile(5, 4), Some(USED));
         // 200 frames at one hit every 20: ten while the timer runs, and one more after.
         assert_eq!((hits, coins), (11, 11));
+    }
+
+    #[test]
+    fn a_hammer_bricks_pieces_start_at_the_probe_in_their_own_palette() {
+        let d = BrickDebris::hammer(0x53, 0x47);
+        assert_eq!(d.pieces(), [(0x53, 0x47), (0x5B, 0x47), (0x53, 0x4F), (0x5B, 0x4F)]);
+        assert_eq!(d.cell(), sma4_assets::BRICK_DEBRIS_HAMMER);
+        assert_eq!(BrickDebris::new(5, 4).cell(), 0);
     }
 
     #[test]

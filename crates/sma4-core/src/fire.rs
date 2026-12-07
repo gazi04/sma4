@@ -20,8 +20,10 @@
 //! left, speed -0x30 up and 0x10 the facing way plus the player's speed if he moves that
 //! way (x moves by it as raw 1/256 px x 16, the fireball's unit); each frame y and x move,
 //! and every 8th frame the fall gains 0x10, without a limit. No walls or floors stop it
-//! (0x0808B028 is skipped); a high-layer brick (tile code 0x0F at (x + 4, y + 8), 0x080785B0)
-//! would break and burst it, which the port does not model. An enemy it touches is knocked
+//! (0x0808B028 is skipped). A hammer brick (`HAMMER_BRICK`, the high-layer metatile whose
+//! code is 0x0F) at (x + 4, y + 8) breaks: the cell becomes 0x80, its pieces fly from that
+//! point in palette 3, and the hammer bursts, without a sound (0x0808B258 -> 0x080785B0). An
+//! enemy it touches is knocked
 //! out like by a fireball, fire-proof or not, and the hammer flies on, touching nothing
 //! for 2 frames (+0x10, 0x0808B2F0).
 
@@ -85,7 +87,18 @@ pub enum FireStep {
     /// Burst against a wall (sound 0x60): show the puff.
     Burst,
     Gone,
+    /// The hammer broke a hammer brick at this point (px) and bursts (0x080785B0): the
+    /// game empties the cell and adds the debris.
+    Smashed(i32, i32),
 }
+
+/// The high-layer metatile 0x080A06E8 gives code 0x0F (low byte 0x34 - 0x25): solid like
+/// 0x60 (0x0817315C[0x0E] = 0x080A04B0) for everything but the hammer.
+pub const HAMMER_BRICK: u16 = 0x134;
+/// What the broken cell becomes (0x080785B0 -> 0x0804AB08(x, y, 0x80)).
+pub const HAMMER_BRICK_BROKEN: u16 = 0x80;
+/// The hammer's brick probe, px from its slot position (0x0808B258).
+const HAMMER_PROBE: (i32, i32) = (4, 8);
 
 impl PlayerFireball {
     /// 0x0808BECC.
@@ -165,7 +178,7 @@ impl PlayerFireball {
             return if self.puff == PUFF_END { FireStep::Gone } else { FireStep::Flying };
         }
         if self.hammer {
-            return self.step_hammer(camera);
+            return self.step_hammer(level, camera);
         }
         self.y += self.vy * 16;
         self.counter = self.counter.wrapping_add(1);
@@ -189,7 +202,7 @@ impl PlayerFireball {
     }
 
     /// 0x0808B9F4 for type 2.
-    fn step_hammer(&mut self, camera: (i32, i32)) -> FireStep {
+    fn step_hammer(&mut self, level: &Level, camera: (i32, i32)) -> FireStep {
         self.y += self.vy * 16;
         self.counter = self.counter.wrapping_add(1);
         self.x += self.vx * 16;
@@ -203,6 +216,15 @@ impl PlayerFireball {
         let sy = y - camera.1;
         if !(-0x20..0xC0).contains(&sy) {
             return if sy >= 0 { FireStep::Gone } else { FireStep::Flying };
+        }
+        // 0x0808B258: 0x080784D8 reads the cell (none below the level or past x 0xFFF).
+        let (px, py) = (x + HAMMER_PROBE.0, y + HAMMER_PROBE.1);
+        if (0..0x1000).contains(&px)
+            && py >= 0
+            && level.metatile(px.div_euclid(TILE_PX), py.div_euclid(TILE_PX)) == Some(HAMMER_BRICK)
+        {
+            self.burst();
+            return FireStep::Smashed(px, py);
         }
         self.cooldown = self.cooldown.saturating_sub(1);
         FireStep::Flying
@@ -319,6 +341,40 @@ mod tests {
         let mut p = Player::spawn(x, 9 * TILE_PX - 26);
         p.form = Form::Fire;
         p
+    }
+
+    /// 0x0808B258 -> 0x080785B0: a hammer brick in the hammer's way (its probe at x + 4,
+    /// y + 8) breaks into 0x80 and the hammer bursts; other walls don't stop it.
+    #[test]
+    fn the_hammer_breaks_a_hammer_brick_and_bursts() {
+        let mut p = fire_player(48);
+        p.form = Form::Hammer;
+        // The hammer's path with nothing in the way: the cell under its probe 10 frames in.
+        let mut h = PlayerFireball::hammer(&p);
+        for _ in 0..10 {
+            assert_eq!(h.step(&level(), (0, 0)), FireStep::Flying);
+        }
+        let (x, y) = h.px();
+        let cell = ((x + 4).div_euclid(TILE_PX), (y + 8).div_euclid(TILE_PX));
+        let mut lvl = level();
+        lvl.set(cell.0, cell.1, HAMMER_BRICK);
+        let mut h = PlayerFireball::hammer(&p);
+        let mut hit = None;
+        for i in 0..10 {
+            if let FireStep::Smashed(sx, sy) = h.step(&lvl, (0, 0)) {
+                hit = Some((i, sx, sy));
+                break;
+            }
+        }
+        let (i, sx, sy) = hit.expect("smashed");
+        assert!(i <= 9);
+        assert_eq!((sx.div_euclid(TILE_PX), sy.div_euclid(TILE_PX)), cell);
+        assert!(!h.live(), "the hammer bursts");
+        // A plain solid brick (the wall at column 12) is flown through.
+        let mut h = PlayerFireball::hammer(&p);
+        for _ in 0..60 {
+            assert!(!matches!(h.step(&level(), (0, 0)), FireStep::Smashed(..) | FireStep::Burst));
+        }
     }
 
     #[test]

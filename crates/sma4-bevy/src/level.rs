@@ -739,14 +739,14 @@ fn sync_sparkles(
 
 /// A piece of a broken brick (`objects/brick_debris.png`).
 #[derive(Resource)]
-struct DebrisImage(Option<Handle<Image>>);
+struct DebrisImage(Vec<Handle<Image>>);
 
 #[derive(Component)]
 struct DebrisSprite;
 
 fn load_debris(mut commands: Commands, dir: Res<crate::AssetDir>, mut images: ResMut<Assets<Image>>) {
-    let piece = crate::player::load_cells(&sma4_assets::brick_debris_path(&dir.0), 8, 8, &mut images).into_iter().next();
-    commands.insert_resource(DebrisImage(piece));
+    let pieces = crate::player::load_cells(&sma4_assets::brick_debris_path(&dir.0), 8, 8, &mut images);
+    commands.insert_resource(DebrisImage(pieces));
 }
 
 /// Broken bricks: four 8x8 pieces each, flipped by the frame counter (0x080907F0).
@@ -754,9 +754,10 @@ fn sync_debris(mut commands: Commands, game: Res<GameRes>, art: Res<DebrisImage>
     for e in &old {
         commands.entity(e).despawn();
     }
-    let Some(image) = &art.0 else { return };
     let (flip_x, flip_y) = sma4_core::blocks::BrickDebris::flips(game.0.frame);
     for d in &game.0.debris {
+        // An old one-cell sheet draws a hammer brick's pieces in the brick's palette.
+        let Some(image) = art.0.get(d.cell()).or(art.0.first()) else { continue };
         for (x, y) in d.pieces() {
             let mut sprite = Sprite::from_image(image.clone());
             sprite.flip_x = flip_x;
