@@ -17,11 +17,13 @@ pub const SOUND_FULL: f32 = 512.0;
 pub const SOUND_RATE: u32 = 10512;
 
 /// The effects (ids the game starts with 0x080E7D54, 0x0B-0x90; 0x80-0x86 are 0x7F plus a
-/// chain). Ids below are music.
+/// chain). Ids below are music, but for the jingles the port plays: 9, a coin quota's
+/// reward appearing on the map (0x08032CF4).
 pub const SOUND_FIRST: u8 = 0x0B;
 pub const SOUND_LAST: u8 = 0x90;
+pub const JINGLES: [u8; 1] = [9];
 pub fn sound_ids() -> impl Iterator<Item = u8> {
-    SOUND_FIRST..=SOUND_LAST
+    JINGLES.into_iter().chain(SOUND_FIRST..=SOUND_LAST)
 }
 
 pub fn sound_path(dir: &Path, id: u8) -> PathBuf {

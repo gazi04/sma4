@@ -182,6 +182,9 @@ pub const CLEARED_FRAMES: u8 = 40;
 /// Sub-state 9: the spot is redrawn cleared (0x02001420 bit; the port defers `clear_here`
 /// to this frame).
 const CLEARED_TILE_AT: u8 = 24;
+/// Sub-state 0x0A's frame (0x080108A4), when a coin quota's reward appears with its jingle
+/// (0x08032CF4: sound 9; mGBA: slot 0 holds 9 from the frame sub-state 0x0A runs).
+const REWARD_AT: u8 = 26;
 /// Sub-state 9's frame, where a won battle's return goes on after the puff.
 const AFTER_PUFF: u8 = CLEARED_TILE_AT;
 /// Sub-state 0x12: BG0's VOFS from 0xFF70 up by 2 a frame to 0xFF88 (24 px).
@@ -262,6 +265,8 @@ pub struct WorldMap {
     pub coin_spot: (u8, u16),
     /// This world's white Toad House has been given (0x03002CDA[world]).
     pub white_house_given: bool,
+    /// It was placed for this return: its jingle (sound 9) plays at sub-state 0x0A.
+    reward_jingle: bool,
     /// The map object beaten in battle, to leave in a puff when the map is back (+0x62) and
     /// the puff's step (0x03003AF8).
     leaving: Option<usize>,
@@ -336,6 +341,7 @@ impl WorldMap {
             return_from: start,
             coin_spot: start,
             white_house_given: false,
+            reward_jingle: false,
             leaving: None,
             puff_step: 0,
             bar_low: false,
@@ -858,6 +864,9 @@ impl WorldMap {
                 {
                     self.mark_cleared(c, r);
                 }
+                if t == REWARD_AT && std::mem::take(&mut self.reward_jingle) {
+                    self.sounds.play(sound::COIN_REWARD);
+                }
                 // Sub-state 0x0B ends on frame `CLEARED_FRAMES`: 0x0C from the next.
                 self.phase = if t >= CLEARED_FRAMES { MapPhase::ObjectsMove(false) } else { MapPhase::Cleared(t) };
                 None
@@ -1012,7 +1021,7 @@ impl WorldMap {
     /// Map sub-state 0x0A after a cleared level (0x080108A4 -> 0x08032CF4): with reward
     /// kind 1 (`advance_coin::quota`) and at least `quota` coins collected in the level, the
     /// white Toad House appears on the coin spot, once per world and only while none is on
-    /// the map. (Kind 2, the coin ship 0x08032EC0, and the score's N-Spade 0x08032B2C are
+    /// the map; its jingle (sound 9) plays at sub-state 0x0A (`REWARD_AT`). (Kind 2, the coin ship 0x08032EC0, and the score's N-Spade 0x08032B2C are
     /// not ported.)
     pub fn coin_reward(&mut self, kind: u8, coins: u8, quota: u8) {
         if kind != 1 || coins < quota || self.white_house_given || self.objects.has(map_objects::WHITE_HOUSE) {
@@ -1021,6 +1030,7 @@ impl WorldMap {
         let (y, x) = self.coin_spot;
         if self.objects.add(map_objects::WHITE_HOUSE, y, x).is_some() {
             self.white_house_given = true;
+            self.reward_jingle = true;
         }
     }
 
@@ -1537,6 +1547,17 @@ pub(crate) mod tests {
         m.coin_reward(1, 44, 44);
         let o = m.objects.slots[6];
         assert_eq!((o.kind, o.y, o.x), (WHITE_HOUSE, 0x20, 0x40));
+        // Its jingle at sub-state 0x0A of the return, once.
+        m.phase = MapPhase::Cleared(0);
+        m.sounds.take();
+        let mut at = Vec::new();
+        for t in 1..=CLEARED_FRAMES {
+            m.step(Buttons::empty(), Buttons::empty());
+            if m.sounds.take().contains(&sound::COIN_REWARD) {
+                at.push(t);
+            }
+        }
+        assert_eq!(at, [REWARD_AT]);
         m.objects.remove(6);
         m.coin_reward(1, 50, 44);
         assert!(!m.objects.has(WHITE_HOUSE), "once per world");
