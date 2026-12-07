@@ -1360,6 +1360,8 @@ impl Game {
             self.statue_burst = None;
         }
         self.obj_sprites.extend(burst);
+        // A `COIN_LIVES` Advance Coin's reward (0x08076DF4).
+        self.obj_sprites.extend(self.advance_coins.iter().filter_map(|c| c.reward_sprite()));
     }
 
     /// A scene that builds `obj_sprites` itself every frame (the deck's guns, Larry, the
@@ -1772,13 +1774,24 @@ impl Game {
             frozen: dying.is_some() || self.advance_coins.iter().any(|c| c.freezes()),
             dying,
             hit_death: self.dying.is_some_and(|d| d.hit),
+            frame: self.frame,
         };
         for c in &mut self.advance_coins {
-            if let Some(id) = c.step(&cx, &mut self.player).sound {
+            let s = c.step(&cx, &mut self.player);
+            if let Some(id) = s.sound {
                 self.sounds.push(id);
+            }
+            // 0x03007848 + 0xE00: the lives, paid as a 1-UP popup's.
+            if s.lives != 0 {
+                self.status.lives += s.lives as u16;
+                self.sounds.push(sound::ONE_UP);
+            }
+            if let Some((x, y)) = s.sparkle {
+                self.wand_sparkles.push(wand::Sparkle::at(cx.camera.0 + x, cx.camera.1 + y));
             }
         }
         self.advance_taken |= self.advance_coins.iter().any(|c| c.taken());
+        self.advance_coins.retain(|c| !c.gone());
     }
 
     /// The item panel and the Warp Whistle on the map; true while they hold the map.
@@ -2365,6 +2378,11 @@ impl Game {
         let coins = self.spawner.take_advance_coins();
         // 0x08076C94: none once one has been hit in this level (+0xE67).
         if self.progress != 0 && !self.advance_taken {
+            for s in &coins {
+                if let Some(q) = advance_coin::AdvanceCoin::own_quota(s) {
+                    self.coin_quota = q;
+                }
+            }
             self.advance_coins.extend(coins.iter().map(advance_coin::AdvanceCoin::spawn));
         }
         self.step_advance_coins();

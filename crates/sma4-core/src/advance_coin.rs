@@ -24,6 +24,11 @@
 //!   while the game waits (`sparkle_flip`).
 //! * The timer `+0x23` counts down once a frame: by the handler while the game waits, by
 //!   the object loop otherwise (before the handler).
+//! * Type 0xFD (`COIN_LIVES`, not in World 1) is the same coin with its own quota (+0x1C,
+//!   the record's first extra byte, 0x0804B5F4; init 0x08076C94 writes it to 0x0300379F)
+//!   and a reward of its own: phase 3 sets +0x24 = 0x48 as it goes to phase 5, and phase 5
+//!   (0x0807742C) shows a zooming 32x16 picture rising from the corner, gives 3 lives at
+//!   +0x24 = 0x2A, starts a sparkle at 4 and ends at 0.
 //!
 //! Positions in 1/256 px, speed bytes in 1/16 px per frame.
 
@@ -33,6 +38,23 @@ use crate::player::{Player, SUB};
 
 /// Enemy-list type of the coin.
 pub const COIN: u16 = 0xCD;
+/// The variant with its own quota and 3 lives as its reward.
+pub const COIN_LIVES: u16 = 0xFD;
+/// 0x080772A4: +0x24 as a `COIN_LIVES` coin goes to phase 5.
+const REWARD_TIME: u8 = 0x48;
+/// 0x0807742C: the lives (0x03007848 + 0xE00 += 3) at this +0x24, the sparkle (effect 6,
+/// 0x08091340) at 4.
+const REWARD_LIVES_AT: u8 = 0x2A;
+const REWARD_LIVES: u8 = 3;
+const REWARD_SPARKLE_AT: u8 = 4;
+/// It rises 1 px on frames where 0x0816FA16[+0x24 >> 4] & 0x03003AE8 is 0, down to y 4.
+const REWARD_RISE_MASK: [u8; 6] = [3, 3, 1, 0, 0, 0];
+const REWARD_TOP: i32 = 4;
+/// 0x08076DF4: a 32x16 affine OBJ (shape 1, size 2) at x 8, tile 600, priority 1,
+/// palette 1 (9 while +0x24 < 5); scale 0x100, or +0x24 * 0x10 - 0x270 from 0x38 on.
+const REWARD_X: i32 = 8;
+const REWARD_TILE: u16 = 0x258;
+const REWARD_ZOOM_FROM: u8 = 0x38;
 /// Enemy-list type of the quota entry (the row byte carries the numbers).
 pub const QUOTA: u16 = 0x1A8;
 /// The screen position the coin flies to (x, y); in phase 5 it sits at x = 0x10.
@@ -81,6 +103,8 @@ pub enum Phase {
     Counting,
     /// The quota is reached: the collected coin in the corner (phase 5).
     Collected,
+    /// Phase 5 of a `COIN_LIVES` coin: its reward rising from the corner.
+    Reward,
 }
 
 /// How the player touched the idle coin (0x0807536C).
@@ -96,6 +120,11 @@ pub enum Contact {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AdvanceCoin {
+    /// +0x18: `COIN` or `COIN_LIVES`.
+    kind: u16,
+    /// +0x24, a `COIN_LIVES` coin's reward timer; the reward is over (+0x16 = 0).
+    reward: u8,
+    gone: bool,
     /// +0 / +8: the level position until it is hit, then the screen position.
     x: i32,
     y: i32,
@@ -121,6 +150,10 @@ pub struct Step {
     pub sound: Option<u8>,
     /// The player touched it this frame.
     pub contact: Option<Contact>,
+    /// Lives given (0x03007848 + 0xE00).
+    pub lives: u8,
+    /// A sparkle (effect 6) starts here, screen px.
+    pub sparkle: Option<(i32, i32)>,
 }
 
 /// The game state the coin reads.
@@ -138,12 +171,17 @@ pub struct Context {
     pub dying: Option<i32>,
     /// That death is a hit's (+0x62 = 2), not the clock's.
     pub hit_death: bool,
+    /// The frame counter 0x03003AE8.
+    pub frame: u32,
 }
 
 impl AdvanceCoin {
     /// 0x0804B768: the object's x is the column, y the row byte times 16.
     pub fn spawn(s: &EnemySpawn) -> Self {
         Self {
+            kind: s.kind,
+            reward: 0,
+            gone: false,
             x: s.col as i32 * TILE_PX * SUB,
             y: s.row as i32 * TILE_PX * SUB,
             vx: 0,
@@ -157,14 +195,25 @@ impl AdvanceCoin {
         }
     }
 
+    /// 0x08076C94: a `COIN_LIVES` coin's own quota (its record's first extra byte).
+    pub fn own_quota(s: &EnemySpawn) -> Option<u8> {
+        (s.kind == COIN_LIVES).then_some(s.extra[0])
+    }
+
     pub fn phase(&self) -> Phase {
         match self.phase {
             0 | 1 => Phase::Idle,
             2 => Phase::Flying,
             3 => Phase::Banner,
             4 => Phase::Counting,
-            _ => Phase::Collected,
+            _ if self.kind == COIN => Phase::Collected,
+            _ => Phase::Reward,
         }
+    }
+
+    /// The reward is over and the slot emptied (0x0807742C: +0x24 = 0).
+    pub fn gone(&self) -> bool {
+        self.gone
     }
 
     /// The whole game waits (+0xDF8 -> +0xBD1).
@@ -225,8 +274,12 @@ impl AdvanceCoin {
         let mut out = Step::default();
         if !c.frozen {
             self.clock = self.clock.wrapping_add(1);
+            // The generic timers +0x23..+0x28.
             if self.timer != 0 {
                 self.timer -= 1;
+            }
+            if self.reward != 0 {
+                self.reward -= 1;
             }
         }
         match self.phase {
@@ -256,9 +309,49 @@ impl AdvanceCoin {
                     self.timer = BANNER;
                 }
             }
-            _ => self.leave(c),
+            _ if self.kind == COIN => self.leave(c),
+            _ => self.give(c, &mut out),
         }
         out
+    }
+
+    /// 0x0807742C for other types (`COIN_LIVES`): the reward rises, gives the lives at
+    /// 0x2A and the sparkle at 4; at 0 the slot is emptied.
+    fn give(&mut self, c: &Context, out: &mut Step) {
+        let t = self.reward;
+        if t == 0 {
+            self.gone = true;
+            return;
+        }
+        if t == REWARD_LIVES_AT {
+            out.lives = REWARD_LIVES;
+        }
+        if REWARD_RISE_MASK[(t >> 4) as usize] as u32 & c.frame == 0 && self.y >= REWARD_TOP << 8 {
+            self.y -= SUB;
+        }
+        if t == REWARD_SPARKLE_AT {
+            out.sparkle = Some(self.px());
+        }
+    }
+
+    /// 0x08076DF4: the reward's OAM entry (phase 5 of a `COIN_LIVES` coin).
+    pub fn reward_sprite(&self) -> Option<crate::obj::ObjSprite> {
+        if self.phase() != Phase::Reward || self.gone {
+            return None;
+        }
+        let t = self.reward;
+        let y = (self.y >> 8) & 0xFF;
+        Some(crate::obj::ObjSprite {
+            x: REWARD_X,
+            y: if y >= 0xC0 { y - 0x100 } else { y },
+            tile: REWARD_TILE,
+            shape: 1,
+            size: 2,
+            pal: if t < 5 { 9 } else { 1 },
+            prio: 1,
+            scale: if t < REWARD_ZOOM_FROM { 0x100 } else { t as u16 * 0x10 - 0x270 },
+            ..Default::default()
+        })
     }
 
     /// 0x0807536C (0x08075330 / 0x080485A4 boxes, 0x08048718 overlap) for the idle coin.
@@ -349,6 +442,9 @@ impl AdvanceCoin {
         if self.sub != 0 {
             if self.sub == 2 {
                 self.phase = 5;
+                if self.kind == COIN_LIVES {
+                    self.reward = REWARD_TIME;
+                }
             }
             return None;
         }
@@ -421,7 +517,7 @@ mod tests {
     }
 
     fn ctx(coins: u8, quota: u8, frozen: bool) -> Context {
-        Context { camera: (36, 267), coins, quota, frozen, dying: None, hit_death: false }
+        Context { camera: (36, 267), coins, quota, frozen, dying: None, hit_death: false, frame: 0 }
     }
 
     /// A player whose frame's top-left is at (fx, fy), rising.
@@ -607,5 +703,44 @@ mod tests {
         assert!(c.drawn((112 - 0xFF, 0)));
         assert!(!c.solid((112 - 0xE0, 288 - 0x20)), "solid only within 0x10 px of the edges");
         assert!(c.solid((112 - 0xDF, 288 - 0x20)));
+    }
+
+    /// Type 0xFD's reward, against 0x080772A4 + 0x0807742C run in Unicorn from phase 3
+    /// (+0x3B = 2, +0x23 about to reach 0x0F) at screen (0x12, 0x90), frames from 0x100.
+    #[test]
+    fn a_lives_coin_rises_zooming_gives_three_lives_and_sparkles() {
+        let spawn = EnemySpawn { kind: COIN_LIVES, col: 7, row: 18, extra: [30, 0] };
+        assert_eq!(AdvanceCoin::own_quota(&spawn), Some(30));
+        assert_eq!(AdvanceCoin::own_quota(&EnemySpawn { kind: COIN, ..spawn }), None);
+        let mut c = AdvanceCoin::spawn(&spawn);
+        (c.phase, c.sub, c.timer, c.x, c.y) = (3, 2, 0x10, 0x12 << 8, 0x90 << 8);
+        let mut p = Player::spawn(0, 0);
+        c.step(&ctx(30, 30, false), &mut p);
+        assert_eq!((c.phase(), c.reward), (Phase::Reward, REWARD_TIME));
+        let (mut lives, mut sparkle, mut ys, mut scales) = (Vec::new(), None, Vec::new(), Vec::new());
+        let mut f = 0;
+        while !c.gone() {
+            let s = c.step(&Context { frame: 0x100 + f, ..ctx(30, 30, false) }, &mut p);
+            if s.lives != 0 {
+                lives.push((f, s.lives));
+            }
+            if let Some(at) = s.sparkle {
+                sparkle = Some((f, at));
+            }
+            if let Some(o) = c.reward_sprite() {
+                assert_eq!((o.x, o.tile, o.shape, o.size, o.prio), (8, 0x258, 1, 2, 1));
+                assert_eq!(o.pal, if c.reward < 5 { 9 } else { 1 });
+                ys.push(o.y);
+                scales.push(o.scale);
+            }
+            f += 1;
+        }
+        // Unicorn: gone on the 72nd frame; 3 lives on frame 29 (+0x24 = 0x2A); the sparkle
+        // at (0x12, 0x69) on frame 67 (+0x24 = 4).
+        assert_eq!(f, 72);
+        assert_eq!(lives, [(29, 3)]);
+        assert_eq!(sparkle, Some((67, (0x12, 0x69))));
+        assert_eq!((ys[0], ys[24], ys[25], ys[29], ys[40], ys[70]), (0x8F, 0x77, 0x77, 0x75, 0x6F, 0x68));
+        assert_eq!((scales[0], scales[1], scales[15], scales[16]), (0x200, 0x1F0, 0x110, 0x100));
     }
 }

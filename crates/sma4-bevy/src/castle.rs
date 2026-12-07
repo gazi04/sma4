@@ -176,7 +176,7 @@ fn sync_objs(
     for (i, s) in g.obj_sprites.iter().enumerate() {
         let (w, h) = s.dims();
         // One picture per tile, size, palette and flips (not per position).
-        let key = ObjSprite { x: 0, y: 0, ..*s };
+        let key = ObjSprite { x: 0, y: 0, scale: 0, ..*s };
         let image = art
             .cache
             .entry((room, key))
@@ -200,6 +200,12 @@ fn sync_objs(
         }
         let mut t = screen_px(s.x, s.y, w, h, z);
         t.translation += shift.extend(0.0);
+        // An affine entry (pa = pd = scale, 8.8) shows its picture 0x100 / scale times as
+        // big about the box's centre.
+        if s.scale != 0 {
+            let k = 256.0 / s.scale as f32;
+            t.scale = Vec3::new(k, k, 1.0);
+        }
         pieces.push((sprite, t));
     }
     commands.entity(camera).with_children(|cam| {

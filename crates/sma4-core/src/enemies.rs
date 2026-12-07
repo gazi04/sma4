@@ -1987,7 +1987,7 @@ impl Spawner {
                 crate::goal::GOAL => goal = true,
                 crate::autoscroll::AUTOSCROLL => autoscroll = Some(s.row),
                 crate::lifts::LIFT => lifts.push(*s),
-                crate::advance_coin::COIN => advance.push(*s),
+                crate::advance_coin::COIN | crate::advance_coin::COIN_LIVES => advance.push(*s),
                 crate::advance_coin::QUOTA => *quota = Some(*s),
                 k if crate::fortress::OBJECTS.contains(&k) => fortress.push(*s),
                 k if crate::ship::handles(k) => ship.push(*s),

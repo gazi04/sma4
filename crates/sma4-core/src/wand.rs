@@ -196,6 +196,11 @@ pub struct Sparkle {
 }
 
 impl Sparkle {
+    /// Effect 6 started at (x, y) by 0x08091340 (timer 0x12).
+    pub fn at(x: i32, y: i32) -> Self {
+        Self { x, y, timer: SPARKLE_TIME }
+    }
+
     /// One frame of 0x08091420 (the effects run before the projectiles: a sparkle shows from
     /// the frame after it appears). Off the screen ((x + 0x30) as u16 >= 0x150 or (y +
     /// 0x30) as u16 >= 0x100) it is gone; else the timer counts down (unless `held`) and
@@ -427,6 +432,7 @@ impl Wand {
             vflip: VFLIP[k],
             prio: PRIORITY,
             blend: false,
+            scale: 0,
         };
         vec![piece(x, LEFT_TILES[k], false), piece(x + 8, RIGHT_TILES[k], true)]
     }
@@ -756,6 +762,7 @@ pub fn held_sprites(player: &Player, screen: (i32, i32), frame: u32) -> Vec<ObjS
         vflip: false,
         prio: 1,
         blend: false,
+        scale: 0,
     };
     vec![piece(x, false), piece(x + 8, true)]
 }

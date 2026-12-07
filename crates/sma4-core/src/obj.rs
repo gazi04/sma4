@@ -19,6 +19,9 @@ pub struct ObjSprite {
     pub prio: u8,
     /// Semi-transparent (attr0 OBJ mode 1).
     pub blend: bool,
+    /// Affine (attr0 bit 8) with pa = pd = this 8.8 step and pb = pc = 0: drawn at
+    /// 0x100 / scale of its size about its centre (not double-size). 0: not affine.
+    pub scale: u16,
 }
 
 impl ObjSprite {
@@ -42,6 +45,7 @@ impl ObjSprite {
             vflip: a1 & 0x2000 != 0,
             prio: ((a2 >> 10) & 3) as u8,
             blend: (a0 >> 10) & 3 == 1,
+            scale: 0,
         })
     }
 
