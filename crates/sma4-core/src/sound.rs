@@ -45,7 +45,8 @@ pub const BUMP: u8 = 0x60;
 pub const SPROUT: u8 = 0x2D;
 /// A stomp (0x08048B3C).
 pub const STOMP: u8 = 0x7E;
-/// A kick or a knock-out (0x080436A0, 0x08043434, 0x0808B2F0).
+/// A kick or a knock-out (0x080436A0, 0x08043434, 0x0808B2F0); a projectile turning into a
+/// puff on a star-powered player (0x0808CAEC).
 pub const KICK: u8 = 0x7F;
 /// An extra life from a popup (0x080684D4 adds the lives 0x08093B5C left in +0xE00).
 pub const ONE_UP: u8 = 0x20;

@@ -600,6 +600,7 @@ impl Game {
     /// 0x0808CAEC with the star: every projectile touching the player becomes a puff.
     fn puff_projectiles(&mut self) {
         use fortress::{Puff, PuffSlot};
+        let before = self.puffs.len();
         let player = &self.player;
         let puffs = &mut self.puffs;
         self.fireballs.retain(|f| {
@@ -623,6 +624,10 @@ impl Game {
             }
             !hit
         });
+        // 0x0808CAEC plays sound 0x7F for each slot it turns into a puff (pan from the
+        // projectile's screen x, 0x03002D7C; not ported) before 0x0808CA84.
+        let new = self.puffs.len() - before;
+        self.sounds.extend(std::iter::repeat_n(sound::KICK, new));
     }
 
     /// Projectile slots held by puffs: all of them, those of fire plants' fireballs, and
@@ -3506,6 +3511,7 @@ mod tests {
         let p = g.puffs[0];
         assert_eq!((p.x, p.y, p.life, p.slot), (fx, fy + 0x12, fortress::PUFF_LIFE, fortress::PuffSlot::Fireball));
         assert_eq!(g.player.form, form, "no hit");
+        assert_eq!(g.sounds.iter().filter(|&&s| s == sound::KICK).count(), 1, "0x0808CAEC: sound 0x7F");
         // 0x0808F568: drawn with +0x14 = 0x16 down to 0, then the slot is free.
         let mut shown = 0;
         while !g.puffs.is_empty() {
