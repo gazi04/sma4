@@ -241,12 +241,16 @@ pub fn hit_block(level: &mut Level, player: &Player, tx: i32, ty: i32, from: Hit
             }
             (1, HitOutcome::Coin)
         }
-        // 0x080A0024: brick. A coin on top of it is knocked out (0x080A03E0). A small player
-        // only bumps it; anything else breaks it: no bump object (0x0804C8B8 needs a
-        // result), the cell empties (tile change kind 2).
+        // 0x080A0024: brick. A coin on top of it is knocked out first (0x080A03E0: the raw
+        // tile above (0x080A3760) is 0x40, or 0x67 while a P-switch runs (0x03003CF8): the
+        // brick shown as a coin; tile change kind 2 there, then 0x080A03A8 gives the coin
+        // from the hit's own probe point). A small player only bumps it; anything else
+        // breaks it: no bump object (0x0804C8B8 needs a result), the cell empties (tile
+        // change kind 2).
         6 => {
             let above = level.metatile(tx, ty - 1);
-            let coin = above == Some(crate::coins::COIN);
+            let coin_id = if level.pswitch() { PSWITCH_COIN } else { crate::coins::COIN };
+            let coin = above == Some(coin_id);
             if coin {
                 level.set(tx, ty - 1, crate::level::SKY);
             }
@@ -289,6 +293,10 @@ pub fn hit_block(level: &mut Level, player: &Player, tx: i32, ty: i32, from: Hit
     let bump = Bump { tx, ty, timer: BUMP_FRAMES, lift: 0, result, final_metatile, from, high: false };
     Some((Some(bump), outcome))
 }
+
+/// 0x080A03E0: the raw tile a coin on a brick has while a P-switch runs (a brick, shown as
+/// a coin by 0x08045E0C); 0x66 / 0x05 show as coins too but are not knocked out.
+const PSWITCH_COIN: u16 = 0x67;
 
 /// Multi-coin block timer (0x080A0154: 0x03003CFE = 200, -1 a frame in 0x08094780).
 const MULTI_COIN_TIME: u8 = 200;
@@ -968,6 +976,28 @@ mod tests {
         let (_, outcome) = hit_block(&mut lvl, &player, 5, 4, HitFrom::Side).unwrap();
         assert_eq!(outcome, HitOutcome::Broken { coin: true });
         assert_eq!(lvl.at(5, 3), TileKind::Empty);
+    }
+
+    /// 0x080A03E0: a small player's bump knocks a coin off a brick too (the brick stays).
+    /// While a P-switch runs it looks for the raw brick id 0x67 (shown as a coin) above
+    /// the bumped cell, which is itself a raw coin shown as a brick; a raw coin above
+    /// (shown as a brick) stays.
+    #[test]
+    fn a_bumped_brick_knocks_off_the_coin_on_it_as_it_looks_with_a_p_switch() {
+        let player = Player::spawn(4 * TILE_PX, 6 * TILE_PX - 16);
+        let mut lvl = level(BRICK);
+        lvl.set(5, 3, crate::coins::COIN);
+        let (_, outcome) = hit(&mut lvl, &player, 5, 4, HitFrom::Below);
+        assert_eq!(outcome, HitOutcome::Coin);
+        assert_eq!(lvl.metatile(5, 3), Some(SKY));
+        for (above, knocked) in [(BRICK, true), (crate::coins::COIN, false)] {
+            let mut lvl = level(crate::coins::COIN);
+            lvl.set_pswitch(true);
+            lvl.set(5, 3, above);
+            let (_, outcome) = hit(&mut lvl, &player, 5, 4, HitFrom::Below);
+            assert_eq!(outcome, if knocked { HitOutcome::Coin } else { HitOutcome::Nothing });
+            assert_eq!(lvl.metatile(5, 3), Some(if knocked { SKY } else { above }));
+        }
     }
 
     #[test]
