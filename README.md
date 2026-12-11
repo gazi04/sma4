@@ -27,6 +27,10 @@ cargo run -p sma4-bevy -- --script "-20 R120 RA30 R15" --screenshot out.png   # 
 ```
 Re-run the extractor when it learns new assets. More levels: `--level <hex id>:<tileset>`.
 
+Colours are the GBA's: every palette goes through the game's own brightness curve with the
+setting a GBA gets at boot (slightly brighter than a Game Boy Player's), so levels, the map,
+sprites and the title look as on the handheld.
+
 On a display near 60 Hz the game runs one GBA frame per screen refresh, so scrolling is smooth
 (the GBA's 59.73 Hz against a 60 Hz screen would otherwise freeze a frame every few seconds);
 at other refresh rates it keeps the GBA's speed. The log says which (`display ... Hz`).

@@ -8,6 +8,12 @@ use unicorn_engine::{Arch, Mode, Prot, RegisterARM, Unicorn};
 const STOP: u64 = 0x0203_F000;
 const STACK_TOP: u64 = 0x0300_7F00;
 const MAX_INSNS: usize = 2_000_000;
+/// The colour setting 0x08007B5C reads, (0x0300378B & 7) >> 1 picking the row of the curves
+/// 0x08132DE4 (BG) / 0x08132EE4 (OBJ). The boot's intro setup 0x080ADF48 sets bits 1-2 to 2
+/// (row 1) and clears them again only on a Game Boy Player (0x080AA8B0: 0x03000034 = 1);
+/// nothing else writes them, so on a GBA every screen after the language select uses row 1.
+const COLOUR_SETTING: u32 = 0x0300_378B;
+const COLOUR_SETTING_GBA: u8 = 2;
 
 pub struct Machine {
     uc: Unicorn<'static, ()>,
@@ -51,16 +57,20 @@ impl Machine {
         uc.mem_write(0x08, &0xE1B0_F00Eu32.to_le_bytes())
             .map_err(err)?;
         uc.add_intr_hook(swi).map_err(err)?;
-        Ok(Self { uc })
+        let mut m = Self { uc };
+        m.w8(COLOUR_SETTING, COLOUR_SETTING_GBA)?;
+        Ok(m)
     }
 
+    /// Clears EWRAM and IWRAM, keeping the GBA's colour setting (`COLOUR_SETTING`).
     pub fn clear_ram(&mut self) -> Result<()> {
         self.uc
             .mem_write(0x0200_0000, &vec![0; 0x4_0000])
             .map_err(err)?;
         self.uc
             .mem_write(0x0300_0000, &vec![0; 0x8000])
-            .map_err(err)
+            .map_err(err)?;
+        self.w8(COLOUR_SETTING, COLOUR_SETTING_GBA)
     }
 
     pub fn w8(&mut self, addr: u32, v: u8) -> Result<()> {

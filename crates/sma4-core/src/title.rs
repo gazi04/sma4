@@ -74,10 +74,12 @@ const PAL_OBJ_0: u32 = 0x0821_E380;
 const PAL_OBJ_5: u32 = 0x0821_E780;
 const PAL_OBJ_7: u32 = 0x0821_E420;
 const PAL_OBJ_D: u32 = 0x0821_EAA0;
-/// Colour curves 0x08007B5C uses, BG and OBJ: the first of each (0x0300378B = 0, as for all
-/// the port's extracted palettes; a new save has 2, the second curve, slightly brighter).
+/// Colour curves 0x08007B5C uses, BG and OBJ, at row (0x0300378B & 7) >> 1 of 0x40 bytes:
+/// row 1 on a GBA (0x080ADF48 sets 2 at the intro; a Game Boy Player keeps 0), as all the
+/// port's extracted palettes.
 const CURVE_BG: u32 = 0x0813_2DE4;
 const CURVE_OBJ: u32 = 0x0813_2EE4;
+const CURVE_ROW: u32 = 1;
 
 /// The port's assets are English (0x03003777 = 0).
 const LANGUAGE: u32 = 0;
@@ -504,7 +506,7 @@ impl Title {
     /// 0x08007B5C with the port's colour setting.
     fn colour(&self, c: u16, obj: bool) -> u16 {
         let curve = if obj { CURVE_OBJ } else { CURVE_BG };
-        let ch = |v: u16| self.r16(curve + (v & 0x1F) as u32 * 2);
+        let ch = |v: u16| self.r16(curve + CURVE_ROW * 0x40 + (v & 0x1F) as u32 * 2);
         ch(c) | ch(c >> 5) << 5 | ch(c >> 10) << 10
     }
 

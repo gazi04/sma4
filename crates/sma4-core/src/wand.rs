@@ -30,8 +30,8 @@
 //! * State 5 (0x080733F8): the texts are erased, then the BG camera flickers onto the
 //!   cabin's empty rows (the room disappears into black). State 6 (0x08073510): clouds
 //!   (objects 0x08071E5C / 0x08072040) rise from below and the backdrop fades in to the
-//!   sky's 0x7EED (0x08071DBC). State 7 (0x08073548): the player falls 2 px a frame; the
-//!   level ends once his frame y reaches 0x200.
+//!   sky's 0x7EED through the colour curve (0x08071DBC). State 7 (0x08073548): the player
+//!   falls 2 px a frame; the level ends once his frame y reaches 0x200.
 //! * While the state is 3 or more, the player is held (0x08094BD8) in pose 0x0813DEE8[form]
 //!   (the jump pose) and 0x080A83EC draws the wand held over his head.
 
@@ -483,9 +483,10 @@ const FADE_BELOW: u8 = 0x9A;
 pub const FALL_STEP: i32 = 2;
 const FALL_END: i32 = 0x200;
 /// 0x08071DBC fades colour 0 of the BG palette (the backdrop) up to 0x7EED through the
-/// colour curve (0x08007B5C, row 0 as the port's palettes: 0x08132DE4 = identity at these
-/// values): green and blue + 1 on frames with (0x03003AE8 & 3) == 0, red on & 7 == 0.
-pub const SKY_COLOUR: u16 = 0x7EED;
+/// colour curve (0x08007B5C, row 1 as the port's palettes: 0x08132E24 maps red 13 -> 16,
+/// green 23 -> 25, blue 31 -> 31): green and blue + 1 on frames with (0x03003AE8 & 3) == 0,
+/// red on & 7 == 0.
+pub const SKY_COLOUR: u16 = 31 << 10 | 25 << 5 | 16;
 
 /// The clouds (0x08071E5C: object slots 4..0 of 0x03007848, positions in screen pixels):
 /// x 0x0816F60C[k], y 0x100 + 0x0816F614[k] with k = (frame & 3) + i, speed -1.
