@@ -31,6 +31,12 @@ const Z_TILES: f32 = 41.2;
 /// Map objects: OBJ priority 3, over the map (BG1) and under Mario.
 const Z_OBJECTS: f32 = 41.4;
 const Z_MARIO: f32 = 41.5;
+/// Mario's card (OAM 69, priority 2) and a clear's flip of it (OAM 59, priority 3): over
+/// the map (BG1, priority 3: an OBJ wins a tie) and the map objects (priority 3, OAM 73
+/// and up: the lower OAM index wins); under BG0 (priority 0). BG3 (priority 1) is blank on
+/// World 1's map (mGBA: every entry tile 0xFF; DISPCNT 0x1B00, BG1CNT 0xDA03, BG3CNT
+/// 0x1F01), so priority 3 leaves the flip drawn exactly as on top of the map.
+const Z_CARD: f32 = Z_MARIO;
 const Z_STARS: f32 = 41.6;
 /// World 9's sign (BG3, priority 1) and pipe numbers (OBJ priority 3): over the tiles,
 /// under the map objects and Mario.
@@ -749,7 +755,7 @@ fn sync_card(game: Res<GameRes>, art: Option<Res<MapArt>>, mut card: Query<(&mut
         };
         sprite.image = image.clone();
         let (sx, sy) = (map.x as i32 + art.origin.0 - map.scroll_x, map.y as i32 - 0x10 + art.origin.1);
-        *t = at(sx, sy, 16, 16, Z_MARIO);
+        *t = at(sx, sy, 16, 16, Z_CARD);
         *v = Visibility::Inherited;
     }
 }
