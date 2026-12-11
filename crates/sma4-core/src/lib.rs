@@ -2731,7 +2731,7 @@ impl Game {
         }
         // 0x0808CC9C -> 0x0808CAEC: a fireball, boomerang or hammer hurts like an enemy
         // (0x0804A5F4) and flies on; with the star (+0x3D) it turns into a puff of smoke in
-        // its own slot instead (0x0808CA84, sound 0x7F).
+        // its own slot instead (sound 0x7F, then 0x0808CA84).
         if !hidden {
             if self.player.star != 0 {
                 self.puff_projectiles();

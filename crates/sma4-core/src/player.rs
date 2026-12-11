@@ -656,8 +656,8 @@ impl Player {
                 self.set_form(Form::Big);
                 self.sounds.play_all(&sound::HURT);
             }
-            // 0x0804A5F4: a suit is lost with sound 0x4F (and an effect, 0x0804A420, not
-            // ported); big again, no animation.
+            // 0x0804A5F4: a suit is lost with sound 0x4F (and the outline floating away,
+            // 0x0804A420: `Game::hurt` adds a `suit_loss::SuitLoss`); big again, no animation.
             Form::Frog | Form::Tanooki | Form::Hammer => {
                 self.set_form(Form::Big);
                 self.sounds.play(sound::SUIT_LOST);

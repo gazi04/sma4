@@ -301,7 +301,7 @@ pub fn hit_block(level: &mut Level, player: &Player, tx: i32, ty: i32, from: Hit
     // 0x08099FB8 / 0x08046194: the tile as seen (a P-switch swaps coins and bricks).
     let m = level.seen(tx, ty)?;
     if m >= 0x100 || m == SKIPPED_TILE {
-        return None; // high-layer specials use a different path (0x080A12BC), not ported
+        return None; // high-layer specials (codes 0x080A06E8) are not ported; see fire::HAMMER_BRICK
     }
     let behaviour = match from {
         HitFrom::Below | HitFrom::Side => level.rules.bump_behaviour[m as usize],
