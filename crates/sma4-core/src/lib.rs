@@ -2508,6 +2508,7 @@ impl Game {
                 .iter()
                 .map(|b| b.slot)
                 .chain(self.hammers.iter().map(|h| h.slot))
+                .chain(self.micro_goombas.iter().map(|m| m.slot))
                 .chain(puff_numbered.iter().copied())
                 .collect();
             // 0x08068B04 -> 0x0808C8FC: any free slot.
@@ -2524,6 +2525,7 @@ impl Game {
                 .iter()
                 .map(|b| b.slot)
                 .chain(self.hammers.iter().map(|h| h.slot))
+                .chain(self.micro_goombas.iter().map(|m| m.slot))
                 .chain(puff_numbered.iter().copied())
                 .collect();
             if let Some(mut h) = e.hammer.take()
@@ -2541,9 +2543,20 @@ impl Game {
             {
                 self.fireballs.push(f);
             }
-            if let Some(m) = e.dropped.take()
+            // 0x08054028 -> 0x0808C8FC: the same.
+            let taken: Vec<u8> = self
+                .boomerangs
+                .iter()
+                .map(|b| b.slot)
+                .chain(self.hammers.iter().map(|h| h.slot))
+                .chain(self.micro_goombas.iter().map(|m| m.slot))
+                .chain(puff_numbered.iter().copied())
+                .collect();
+            if let Some(mut m) = e.dropped.take()
                 && used < enemies::PROJECTILE_SLOTS
+                && let Some(slot) = enemies::free_slot(taken.iter().copied())
             {
+                m.slot = slot;
                 self.micro_goombas.push(m);
             }
         }
@@ -2628,7 +2641,11 @@ impl Game {
         // next frame's speed limit (0x08096884).
         let (player, pressed) = (&self.player, self.input.pressed.bits());
         let can_stick = self.invulnerable == 0 && !player.transforming();
-        self.micro_goombas.retain_mut(|m| m.step(player, camera, frame, pressed, can_stick));
+        let rng = &self.rng;
+        self.micro_goombas.retain_mut(|m| {
+            m.rand = rng.byte(m.slot as usize);
+            m.step(player, camera, frame, pressed, can_stick)
+        });
         self.player.stuck = self.micro_goombas.iter().filter(|m| m.stuck()).count() as u8;
         self.suit_losses.retain_mut(|s| s.step(camera));
         for ((x, y), chain) in enemies::shell_hits(&mut self.enemies, frame) {

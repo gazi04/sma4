@@ -2381,6 +2381,11 @@ pub struct MicroGoomba {
     pub state: i8,
     /// +0x13: sway phase while falling, the ride's wobble while stuck.
     count: u8,
+    /// Its projectile slot (0x0808C8FC); the projectile loop 0x0808FBD0 puts it in
+    /// 0x03007848 + 0xBD0 while it runs.
+    pub slot: u8,
+    /// This frame's random byte for its slot (0x03003879[slot]), set by the game.
+    pub rand: u8,
 }
 
 /// Falling (0x0808D95C, state 0): down to 0x10 by 1 a frame, swaying by 1 a frame between
@@ -2399,7 +2404,7 @@ const MICRO_SHAKE: u16 = 0xFF;
 impl MicroGoomba {
     /// 0x08054028: dropped at `(x, y)` (1/256 px), still.
     pub fn new(x: i32, y: i32) -> Self {
-        Self { x, y, vx: 0, vy: 0, state: 0, count: 0 }
+        Self { x, y, vx: 0, vy: 0, state: 0, count: 0, slot: 0, rand: 0 }
     }
 
     pub fn px(&self) -> (i32, i32) {
@@ -2486,12 +2491,12 @@ impl MicroGoomba {
         self.y = (fy + dy) * SUB;
     }
 
-    /// 0x0808D910.
-    // TODO(re): the ROM picks the side from the random bits 0x03003879[slot] & 0x80.
+    /// 0x0808D910: flung up, to the right unless its slot's random byte
+    /// (0x03003879[0x03007848 + 0xBD0]) has bit 7, then to the left.
     fn shake_off(&mut self) {
         self.state = -1;
         self.vy = MICRO_OFF_VY;
-        self.vx = if self.count & 1 == 0 { MICRO_OFF_VX } else { -MICRO_OFF_VX };
+        self.vx = if self.rand & 0x80 == 0 { MICRO_OFF_VX } else { -MICRO_OFF_VX };
     }
 }
 
@@ -3055,6 +3060,19 @@ mod tests {
             f += 1;
         }
         assert!(m.px().1 > y, "falls away");
+    }
+
+    #[test]
+    fn a_micro_goomba_is_shaken_off_to_the_side_its_slots_random_byte_picks() {
+        let p = player_at(100);
+        let (fx, fy) = p.frame();
+        for (rand, vx) in [(0x7F, MICRO_OFF_VX), (0x80, -MICRO_OFF_VX), (0x00, MICRO_OFF_VX), (0xC3, -MICRO_OFF_VX)] {
+            let mut m = MicroGoomba::new((fx + 4) * SUB, (fy + 8) * SUB);
+            m.state = 1;
+            m.rand = rand;
+            m.step(&p, (0, 0), 1, Buttons::A.bits(), true);
+            assert_eq!((m.state, m.vx, m.vy), (-1, vx, MICRO_OFF_VY), "rand {rand:#x}");
+        }
     }
 
     #[test]
