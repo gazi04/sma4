@@ -913,12 +913,16 @@ fn sync_background(
         spawn_wrapped(&mut commands, &image, (size, size), (cx - size, cy - size), (hofs, vofs), view, Z_BACKGROUND);
         return;
     }
-    let scroll = background_scroll((left, top), art.scroll);
+    // The far layers mostly do not shake (BG2 / BG3 scroll from 0x0300375C, without
+    // 0x03003768; scene 0x12's clouds use BG1's shaken y): their scroll is the unshaken
+    // view's, drawn at the shaken view.
+    let still = if matches!(art.scroll, BackgroundScroll::Clouds) { top } else { top - game.0.shake_y };
+    let scroll = background_scroll((left, still), art.scroll);
     spawn_wrapped(&mut commands, &image, (size, size), (left, top), scroll, view, Z_BACKGROUND);
     if let Some(far) = &art.far {
         let (w, h) = (sma4_assets::FAR_BACKGROUND_W as i32, sma4_assets::FAR_BACKGROUND_H as i32);
         let z = if far.front { Z_FAR_FRONT } else { Z_FAR_BEHIND };
-        spawn_wrapped(&mut commands, &far.image, (w, h), (left, top), far_scroll((left, top), far.mode, scroll.1), view, z);
+        spawn_wrapped(&mut commands, &far.image, (w, h), (left, top), far_scroll((left, still), far.mode, scroll.1), view, z);
     }
 }
 

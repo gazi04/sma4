@@ -121,6 +121,11 @@ impl CameraZones {
     /// starting at `y` (the header's, 0x0813600E) with the player at `player_y` (frame y).
     /// A band's left end pairs with the nearest right end after it with the same slot
     /// (0x0805780C).
+    /// The level's last pixel row (player +0xCA).
+    pub fn bottom(&self) -> i32 {
+        self.params.bottom as i32
+    }
+
     pub fn new(list: &[EnemySpawn], params: CameraParams, y: i32, level: u16, player_y: i32) -> Self {
         let lowest = params.bottom as i32 - VIEW_LAST_ROW;
         let at = |s: &EnemySpawn| (s.col as i32 * TILE_PX, s.row as i32 * TILE_PX);

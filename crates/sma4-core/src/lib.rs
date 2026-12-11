@@ -50,6 +50,10 @@ const STAR_CHAIN_MAX: u16 = 8;
 const SOUND_BLOCK_BREAK: u8 = 0x5D;
 /// The P-switch timer once pressed (0x08026C8C: 0x84 becomes 0x7F).
 const PSWITCH_TIME: u8 = 0x7F;
+/// 0x0809A450: the P-switch's screen shake, 0x10 frames.
+const SHAKE_PSWITCH: u8 = 0x10;
+/// 0x08172C2C: the shake's offsets.
+const SHAKE_STEPS: [i32; 8] = [0, 2, 3, 1, 0, -2, -3, -1];
 
 pub use blocks::{Bump, CoinPop, HitFrom, HitOutcome, Item, ItemPhase};
 pub use coins::Sparkle;
@@ -237,6 +241,11 @@ pub struct Game {
     /// The P-switch's timer (0x03003CF8): 0x7F when pressed, -1 every fourth frame; coins
     /// and bricks swap while it runs.
     pub pswitch: u8,
+    /// The screen shake's counter (0x03007820 + 0x0B, 0x10 from the P-switch), -1 a frame.
+    shake: u8,
+    /// This frame's shake (0x03003768): added to the level layer's and the objects' y on
+    /// the screen (BG1 VOFS and 0x03003CE0), not to the far layers or the status bar.
+    pub shake_y: i32,
     /// Invisible 1-Up blocks hit during this visit (0x02001C20, cleared when a level is
     /// entered from the map by 0x08017170): (level id, cell, used metatile). The object
     /// stream loaders (0x08017FC0) put them back used when their area is loaded again.
@@ -354,6 +363,8 @@ impl Game {
         self.hammers.clear();
         self.debris.clear();
         self.pswitch = 0;
+        self.shake = 0;
+        self.shake_y = 0;
         self.hidden_used.clear();
         self.goomba_pipes.clear();
         self.ship = ship::Ship::default();
@@ -1014,26 +1025,58 @@ impl Game {
     }
 
     /// Coins and debris from a block hit.
-    /// The P-switch (0x0809A450): the player's feet probe (probe 0, the frame's (8, 32))
-    /// on it flattens it (tile change 9, a puff, sound 0x67) and starts the swap: 0x84,
-    /// which 0x08026C8C turns into 0x7F the next frame; 0x08094AB4 then counts it down on
-    /// frames where 0x03003AE8 & 3 == 0 (the last step at once), about 508 frames.
-    /// TODO(re): the probe's extra test 0x08172BE3[...] == 1, the screen shake
-    /// (0x03007820 + 0x0B = 0x10) and the P-switch music.
+    /// The P-switch (0x0809A450): a feet probe on it flattens it (tile change 9, a puff,
+    /// sound 0x67), shakes the screen (0x03007820 + 0x0B = 0x10) and starts the swap:
+    /// 0x84, which 0x08026C8C turns into 0x7F the next frame; 0x08094AB4 then counts it
+    /// down on frames where 0x03003AE8 & 3 == 0 (the last step at once), about 508 frames.
+    /// Which probes press it is 0x08172BE3[(0x03007820 + 0x32 ? 0x20 : 0) + probe - 3 +
+    /// player +0x8E] == 1 (probes 0 / 1 only): with slopes (0x03003CF4) the loop
+    /// 0x0809A7E8 (+0x32 = 1) passes only probe 0, the frame's (8, 0x20); without, the
+    /// loop 0x0809E40C (+0x32 = 0) passes both feet probes, (4, 0x20) and (11, 0x20), and
+    /// none while rising (its head probes then). mGBA (1-1, frame x 0x7E5..0x7FB over the
+    /// switch at column 127): pressed on the landing frame. Not ported: its music.
     fn step_pswitch(&mut self) {
         if self.pswitch != 0 && (self.pswitch == 1 || self.frame & 3 == 0) {
             self.pswitch -= 1;
         }
         let (fx, fy) = self.player.frame();
-        let (tx, ty) = ((fx + 8).div_euclid(level::TILE_PX), (fy + 32).div_euclid(level::TILE_PX));
-        if self.player.on_ground && self.level.seen(tx, ty) == Some(blocks::PSWITCH) {
+        let probes: &[i32] = if self.level.has_slopes() { &[8] } else { &[4, 11] };
+        let ty = (fy + 32).div_euclid(level::TILE_PX);
+        let hit = probes
+            .iter()
+            .map(|dx| (fx + dx).div_euclid(level::TILE_PX))
+            .find(|&tx| self.level.seen(tx, ty) == Some(blocks::PSWITCH));
+        if self.player.on_ground && let Some(tx) = hit {
             let flat = self.level.rules.final_metatile[blocks::PSWITCH_PRESSED_TILE_CHANGE - 1];
             self.level.set(tx, ty, flat);
             self.puffs.push(fortress::Puff::new((tx * level::TILE_PX, ty * level::TILE_PX)));
             self.pswitch = PSWITCH_TIME;
+            self.shake = SHAKE_PSWITCH;
             self.sounds.push(sound::P_SWITCH);
         }
         self.level.set_pswitch(self.pswitch != 0);
+        self.step_shake();
+    }
+
+    /// 0x08095790, after the player's collision: while the counter runs, the offset
+    /// 0x08172C2C[(counter & 3) | 4 when the camera y less 0x20 has its low byte's top bit
+    /// set, or is near the level's bottom] (counter before the -1), else 0. mGBA (1-1,
+    /// camera y 0x110): 0, -1, -3, -2 four times from the press frame.
+    fn step_shake(&mut self) {
+        self.shake_y = 0;
+        if self.shake == 0 {
+            return;
+        }
+        let cam = self.camera().1;
+        let up = if cam < 0x20 {
+            false
+        } else if cam < self.camera_zones.bottom() - 0xA2 {
+            (cam - 0x20) & 0x80 != 0
+        } else {
+            true
+        };
+        self.shake_y = SHAKE_STEPS[(self.shake & 3) as usize | if up { 4 } else { 0 }];
+        self.shake -= 1;
     }
 
     /// `probe_y`: a head or tail hit's probe line (`Player::head_probe_y`, `tail_probe_y`),
@@ -2890,6 +2933,50 @@ mod tests {
         assert!((500..=508).contains(&frames), "{frames} frames");
         assert_eq!(g.level.at(10, 8), TileKind::Empty, "back to a coin");
         assert_eq!(g.level.seen(12, 8), Some(0x67));
+    }
+
+    /// 0x08172BE3's test (0x0809A450): without slopes (0x0809E40C) both feet probes, x + 4
+    /// and x + 11, press it; with slopes (0x0809A7E8) only the middle one, x + 8 (mGBA:
+    /// World 1-1, frame x 0x7E5..0x7FB over column 127; World 1-2, 0x4A8..0x4B7 over 75).
+    /// The press shakes the screen (0x08095790): 0, -1, -3, -2 four times (camera y 0x110).
+    #[test]
+    fn the_p_switch_is_pressed_by_the_feet_probes_and_shakes_the_screen() {
+        let pressed_at = |dx: i32, slopes: bool| {
+            let mut level = pswitch_level();
+            if slopes {
+                // Slope collision on (0x03003CF4), every tile flat.
+                // Slope collision on (0x03003CF4): the ground and the switch flat (shape 7).
+                let mut slopes = sma4_assets::Slopes::default();
+                for id in [0x53, blocks::PSWITCH as usize] {
+                    slopes.shape[id] = 7;
+                }
+                slopes.no_floor[7] = false;
+                slopes.height[7] = [0; 16];
+                level = level.with_slopes(Some(slopes));
+            }
+            let mut g = Game::new();
+            g.enter_level(level, (6 * TILE_PX + 2, 5 * TILE_PX), &[]);
+            g.screen = Screen::Level;
+            g.player.set_frame_sub((6 * TILE_PX + dx) * player::SUB, 5 * TILE_PX * player::SUB);
+            g.player.on_ground = false;
+            (0..60).find_map(|f| {
+                g.step(Buttons::empty());
+                (g.pswitch != 0).then_some((f, g.shake_y))
+            }).map(|(f, first)| {
+                let mut shakes = vec![first];
+                for _ in 0..16 {
+                    g.step(Buttons::empty());
+                    shakes.push(g.shake_y);
+                }
+                (f, shakes)
+            })
+        };
+        let range = |slopes| (-16..16).filter(|&dx| pressed_at(dx, slopes).is_some()).collect::<Vec<_>>();
+        assert_eq!(range(false), (-11..=11).collect::<Vec<_>>(), "x + 4 or x + 11 on it");
+        assert_eq!(range(true), (-8..=7).collect::<Vec<_>>(), "x + 8 on it");
+        let (_, shakes) = pressed_at(0, false).unwrap();
+        // The test level's camera stays at 0: under 0x20, the steps go down.
+        assert_eq!(shakes, [0, 1, 3, 2, 0, 1, 3, 2, 0, 1, 3, 2, 0, 1, 3, 2, 0]);
     }
 
     /// Recorded in mGBA (World 1-2's hidden 1-Up): touching it, a 1-UP popup; the life

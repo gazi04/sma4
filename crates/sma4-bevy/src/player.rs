@@ -210,5 +210,6 @@ fn follow_camera(
         y.clamp(-(level_h - half_h), (-half_h).max(-(level_h - half_h)))
     };
     transform.translation.x = x.round();
-    transform.translation.y = y.round();
+    // The screen shake (0x03003768) moves the level layer and the sprites, after the clamp.
+    transform.translation.y = y.round() - game.0.shake_y as f32;
 }
