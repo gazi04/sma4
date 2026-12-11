@@ -65,7 +65,8 @@ as in the ROM, and one that can't be used now is refused:
   there (timings recorded in mGBA).
 
 The new forms play as in the ROM (checked frame by frame in mGBA): the Frog Suit hops on
-land and swims freely in water (Up / Down / Left / Right, faster with A held); the Tanooki
+land and swims freely in water (Up / Down / Left / Right, faster with A held), and hops
+out of a pool up its slope gaining speed as he goes; the Tanooki
 Suit has the raccoon's tail and flight, and Down + B turns him to stone (no harm can come to
 him) until Down is let go; the Hammer Suit throws hammers in an arc that fly through walls
 and knock out any enemy they touch, even fire-proof ones. Losing a suit to a hit makes Mario

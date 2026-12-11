@@ -67,6 +67,9 @@ const SWIM_MAX: i32 = 0x18;
 const TAIL_PROBE_DY: i32 = 0x18;
 /// Wading on the ground (0x08096884): the floor table up to 0x08172C88[0] << 1.
 const WADE_MAX: i32 = 0x10;
+/// The frog wades on the ground up to his walk / run / P-speed tops 0x08172C82 /
+/// 0x08172C84 / 0x08172C86 (0x18, 0x28, 0x38) instead.
+const FROG_WADE_MAX: [i32; 3] = [0x18, 0x28, 0x38];
 /// A stroke (A) sets the speed byte to -0x20 from the floor, or adds -0x20; it is held
 /// within +/-0x20.
 const STROKE: i32 = -0x20;
@@ -1079,7 +1082,11 @@ impl Player {
             let screen_y = self.frame_at(self.seen.0, self.seen.1).1 - self.camera_y;
             vy = if down { FROG_SWIM } else if screen_y < -SCREEN_TOP_REACH { 0 } else { -FROG_SWIM };
             vy = double(vy);
-            self.on_ground = false;
+            // Rising leaves the floor; Down keeps the ground flag (the ROM's collision
+            // clears it only for a rise), so the next water check still sees him standing.
+            if vy < 0 {
+                self.on_ground = false;
+            }
         } else {
             vy -= vy.signum();
         }
@@ -1129,7 +1136,9 @@ impl Player {
         let run = held.contains(Buttons::B);
         let wading = self.wading(map);
         let target = match (run, self.p_meter == P_FULL) {
-            _ if wading => if ground { WADE_MAX } else { SWIM_MAX },
+            _ if wading && !ground => SWIM_MAX,
+            (run, full) if wading && self.form == Form::Frog => FROG_WADE_MAX[run as usize + (run && full) as usize],
+            _ if wading => WADE_MAX,
             _ if self.uphill => {
                 // The walk cycle also runs twice as fast (+0x4B).
                 self.walk_timer += 1;
@@ -1996,6 +2005,57 @@ mod tests {
         s.p.set_form(form);
         s.run(Buttons::empty(), 300);
         s
+    }
+
+    /// Wading (0x08096884): on the ground the top speed is 0x08172C88[0] << 1 = 0x10, but the
+    /// frog's are his own walk / run / P-speed tops 0x08172C82 / 84 / 86 (0x18, 0x28, 0x38),
+    /// so a frog hopping out of a pool up a slope speeds on past 0x10 (mGBA, World 1-5's
+    /// V-shaped pool: identical speeds and positions).
+    #[test]
+    fn wading_tops_out_at_0x10_but_the_frog_at_his_own_tops() {
+        let top = |form: Form, held: Buttons, meter: u8| {
+            let mut s = Sim { p: Player::spawn(2 * TILE_PX, 0), map: crate::level::test_shallows(), frame: 0, held: Buttons::empty() };
+            s.p.set_form(form);
+            s.run(Buttons::empty(), 120);
+            assert!(s.p.on_ground && !s.p.in_water && s.p.wading(&s.map));
+            let mut top = 0;
+            // A hop starts from 0 and lasts 0x1F frames: keep it going to see the top.
+            for _ in 0..80 {
+                s.p.p_meter = meter;
+                if form == Form::Frog {
+                    s.p.throw = FROG_HOP;
+                }
+                s.run(held, 1);
+                top = top.max(s.p.vx / UNIT);
+            }
+            assert!(s.p.wading(&s.map));
+            top
+        };
+        let run = Buttons::RIGHT | Buttons::B;
+        assert_eq!(top(Form::Big, Buttons::RIGHT, 0), WADE_MAX);
+        assert_eq!(top(Form::Big, run, P_FULL), WADE_MAX);
+        assert_eq!(top(Form::Frog, Buttons::RIGHT, 0), 0x18);
+        assert_eq!(top(Form::Frog, run, 0), 0x28);
+        assert_eq!(top(Form::Frog, run, P_FULL), 0x38);
+    }
+
+    /// 0x08096588 sets only the speed byte: a frog swimming Down along the floor stays on
+    /// the ground, so the next water check (0x0809588C) still sees him standing and takes
+    /// him out of the water once a slope lifts his head out (mGBA, World 1-5's pools: the
+    /// port used to clear the ground flag and step him on up the slope a frame longer).
+    /// Swimming up does leave the floor.
+    #[test]
+    fn a_frog_swimming_down_along_the_floor_stays_on_the_ground() {
+        // An idle frog does not sink: swim down to the floor first.
+        let mut s = in_pool(3, Form::Frog);
+        s.run(Buttons::DOWN, 60);
+        assert!(s.p.in_water && s.p.on_ground);
+        for _ in 0..8 {
+            s.run(Buttons::DOWN | Buttons::RIGHT, 1);
+            assert!(s.p.on_ground && !s.p.took_off);
+        }
+        s.run(Buttons::UP, 1);
+        assert!(!s.p.on_ground && s.p.took_off);
     }
 
     #[test]

@@ -420,3 +420,19 @@ pub fn test_pool() -> Level {
         Solidity { top: [0x25, 0x5F, 0x99, 0xE2], solid: [0x2E, 0x5F, 0xA6, 0xF0], high: [0; sma4_assets::HIGH_IDS] };
     Level::new(w, h, m, solidity, BlockRules::default()).with_water([0xFF, 0xFF, 0xFF, 0xC1])
 }
+
+/// 64x8 level with World 1-5's water ids: one row of shallow water (the surface 0xC2) on
+/// row 6 over solid ground on row 7, so a player standing there wades (feet in, head out).
+#[cfg(test)]
+pub fn test_shallows() -> Level {
+    use sma4_assets::Solidity;
+    let (w, h) = (64, 8);
+    let mut m = vec![SKY; w * h];
+    for x in 0..w {
+        m[6 * w + x] = 0xC2;
+        m[7 * w + x] = 0xAB;
+    }
+    let solidity =
+        Solidity { top: [0x25, 0x5F, 0x99, 0xE2], solid: [0x2E, 0x5F, 0xA6, 0xF0], high: [0; sma4_assets::HIGH_IDS] };
+    Level::new(w, h, m, solidity, BlockRules::default()).with_water([0xFF, 0xFF, 0xFF, 0xC1])
+}
