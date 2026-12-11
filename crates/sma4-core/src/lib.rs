@@ -1036,7 +1036,9 @@ impl Game {
         self.level.set_pswitch(self.pswitch != 0);
     }
 
-    fn block_outcome(&mut self, tx: i32, ty: i32, outcome: HitOutcome) {
+    /// `probe_y`: a head or tail hit's probe line (`Player::head_probe_y`, `tail_probe_y`),
+    /// where a coin starts from; `None` for a shell's, from the block's top.
+    fn block_outcome(&mut self, tx: i32, ty: i32, outcome: HitOutcome, probe_y: Option<i32>) {
         // The block's sound: an item coming out (0x080A077C / 0x080A1634), the bump of one
         // with nothing left (0x08084EB8), the brick breaking (0x080A0024); a coin's own.
         match outcome {
@@ -1065,7 +1067,10 @@ impl Game {
             self.sounds.push(sound::COIN);
             self.status.add_coin();
             self.level_coins = self.level_coins.wrapping_add(1);
-            self.coin_pops.push(CoinPop::new(tx, ty));
+            self.coin_pops.push(match probe_y {
+                Some(y) => CoinPop::new(tx, y),
+                None => CoinPop::at_block(tx, ty),
+            });
         }
     }
 
@@ -1080,7 +1085,7 @@ impl Game {
         self.bumps.retain_mut(|b| !b.step(level, player, false).1);
         let (level, player) = (&*level, &self.player);
         self.enemies.retain_mut(|e| e.step(level, player, frame));
-        self.coin_pops.retain_mut(|c| c.step());
+        Self::step_coin_pops(&mut self.coin_pops, &mut self.status, camera);
         self.sparkles.retain_mut(|s| s.step(frame));
         let mut paid = Vec::new();
         self.end_coins.retain_mut(|c| {
@@ -1355,7 +1360,9 @@ impl Game {
         {
             self.hit_star = None;
         }
-        // OAM 0 and 1: in front of everything.
+        // The block coins' follow-ups (0x0808A6DC): coin slot k writes OAM k, slots 3..0.
+        star.extend(self.coin_pops.iter().rev().filter_map(|c| c.follow_up_sprite(camera)));
+        // OAM 0-3: in front of everything.
         self.obj_front += star.len();
         self.obj_sprites.splice(0..0, star);
         let mut burst = Vec::new();
@@ -1367,6 +1374,20 @@ impl Game {
         self.obj_sprites.extend(burst);
         // A `COIN_LIVES` Advance Coin's reward (0x08076DF4).
         self.obj_sprites.extend(self.advance_coins.iter().filter_map(|c| c.reward_sprite()));
+    }
+
+    /// 0x0808AA20: the block coins (slots 3..0). A spin's end starts the 100-points popup
+    /// (0x080934B4, type 5, at the coin's x - 4 and its y kept on the screen); the slot then
+    /// shows the follow-up (`step_wand` draws it).
+    fn step_coin_pops(coin_pops: &mut Vec<CoinPop>, status: &mut Status, camera: (i32, i32)) {
+        coin_pops.retain_mut(|c| {
+            let s = c.step(camera.0);
+            if s.popup {
+                let (x, y) = c.popup_at(camera.1);
+                status.popup_at(x, y, blocks::COIN_POPUP);
+            }
+            s.alive
+        });
     }
 
     /// A scene that builds `obj_sprites` itself every frame (the deck's guns, Larry, the
@@ -2227,12 +2248,15 @@ impl Game {
         }
         // Blocks react the same to a head hit and to the raccoon's tail (0x0809A748); the
         // feet probe bumps note blocks the player stands on.
+        // Each with its probe's line, where a coin starts from (none for the feet: note
+        // blocks give no coins).
         let hits = head_hit
-            .map(|t| (t, HitFrom::Below, true))
+            .map(|t| (t, HitFrom::Below, Some(self.player.head_probe_y)))
             .into_iter()
-            .chain(self.player.tail_block().map(|t| (t, HitFrom::Side, false)))
-            .chain(self.player.feet_block(&self.level).map(|t| (t, HitFrom::Above, false)));
-        for ((tx, ty), from, head) in hits.collect::<Vec<_>>() {
+            .chain(self.player.tail_block().map(|t| (t, HitFrom::Side, Some(self.player.tail_probe_y()))))
+            .chain(self.player.feet_block(&self.level).map(|t| (t, HitFrom::Above, None)));
+        for ((tx, ty), from, probe_y) in hits.collect::<Vec<_>>() {
+            let head = from == HitFrom::Below;
             // An Advance Coin's cell is no block (the coin handles the hit itself).
             if self.level.solid_cells.contains(&(tx, ty)) {
                 continue;
@@ -2247,7 +2271,7 @@ impl Game {
                     None
                 })
             {
-                self.block_outcome(tx, ty, outcome);
+                self.block_outcome(tx, ty, outcome, probe_y);
                 if let Some(bump) = bump {
                     if outcome == HitOutcome::Hidden {
                         self.hidden_used.push((self.level.id, (tx, ty), bump.final_metatile));
@@ -2280,15 +2304,7 @@ impl Game {
         });
         self.items.extend(spawned);
         self.items.retain_mut(|i| i.step(level));
-        // A coin from a block ends in a 100-points popup (0x080934B4, type 5).
-        let status = &mut self.status;
-        self.coin_pops.retain_mut(|c| {
-            let alive = c.step();
-            if !alive {
-                status.popup(c.x, c.y, 5);
-            }
-            alive
-        });
+        Self::step_coin_pops(&mut self.coin_pops, &mut self.status, view);
         let frame = self.frame;
         self.sparkles.retain_mut(|s| s.step(frame));
         self.debris.retain_mut(|d| d.step(frame, view));
@@ -2582,7 +2598,9 @@ impl Game {
             if self.bumps.len() < MAX_BUMPS
                 && let Some((bump, outcome)) = blocks::hit_block(&mut self.level, &self.player, tx, ty, HitFrom::Side)
             {
-                self.block_outcome(tx, ty, outcome);
+                // 0x08042FF0: the probe is the wall cell's (0x03007848 + 0xBE1..BE4), its
+                // top row aligned, so the coin starts from the block's top.
+                self.block_outcome(tx, ty, outcome, None);
                 self.bumps.extend(bump);
             }
         }
@@ -3041,6 +3059,33 @@ mod tests {
         }
         assert_eq!(g.level.metatile(8, 8), Some(0x5F), "block used up");
         assert_eq!(g.items.len(), 1, "it released its item");
+    }
+
+    /// A coin the tail knocks out of a block starts 0x18 px above the tail probe's own line
+    /// (0x08099FB8 leaves it unaligned), the frame's top, not the block's (mGBA, World 1-3's
+    /// coin block at (33, 24): first y 0x16C, 4 px up the same frame, for a frame at 0x170).
+    #[test]
+    fn a_tail_hit_coin_starts_from_the_tail_probe_line() {
+        let block = (8, 8);
+        let mut g = Game::new();
+        let mut level = block_level(block);
+        level.rules.bump_behaviour[0x61] = 4;
+        g.enter_level(level, (7 * TILE_PX + 4, 9 * TILE_PX - 26), &[]);
+        g.player.set_form(Form::Raccoon);
+        g.player.facing_left = false;
+        for _ in 0..30 {
+            g.step(Buttons::empty());
+        }
+        let top = g.player.frame().1;
+        assert_ne!(top, block.1 as i32 * TILE_PX, "the frame's top is not the block's");
+        let mut first = None;
+        for f in 0..20 {
+            g.step(if f < 2 { Buttons::B } else { Buttons::empty() });
+            if first.is_none() {
+                first = g.coin_pops.first().map(|c| c.y);
+            }
+        }
+        assert_eq!(first, Some(top - 4), "made at the frame's top, then 4 px up");
     }
 
     #[test]

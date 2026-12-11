@@ -56,6 +56,9 @@ pub struct ScorePopup {
     /// lives, `life_popups_path` cell kind - 13).
     pub kind: u8,
     pub timer: u8,
+    /// Made after this frame's popup update (0x08093A48 runs before the block coins'
+    /// 0x0808AA20): its first update is next frame's.
+    pub fresh: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -176,7 +179,7 @@ impl Status {
         // 0x08171D9C[class + 1] = 4 for these objects; y + 4. The wider extra-life popups
         // sit 8 px further left and 4 px higher.
         let (dx, dy) = if kind >= POPUP_1UP { (-8, -4) } else { (0, 0) };
-        self.popups.push(ScorePopup { x: x + 4 + dx, y: y + 4 + dy, kind, timer: POPUP_FRAMES });
+        self.popups.push(ScorePopup { x: x + 4 + dx, y: y + 4 + dy, kind, timer: POPUP_FRAMES, fresh: false });
     }
 
     /// 0x0808C850 (a stomped cannonball, 0x0808C8E0): kind 5 + the player's stomp chain
@@ -187,7 +190,14 @@ impl Status {
         let sy = y - camera_y - 6;
         let sy = if (sy as u16) > 0xBF { 5 } else { sy as i16 as i32 };
         let kind = (chain + 5).min(POPUP_1UP as u16) as u8;
-        self.popups.push(ScorePopup { x, y: camera_y + sy, kind, timer: POPUP_FRAMES });
+        self.popups.push(ScorePopup { x, y: camera_y + sy, kind, timer: POPUP_FRAMES, fresh: false });
+    }
+
+    /// A popup of `kind` placed as given, with none of 0x08093560's offsets, made after
+    /// this frame's popup update (the block coin's, 0x080934B4: mGBA shows it 49 frames,
+    /// timer 0x30 to 0).
+    pub fn popup_at(&mut self, x: i32, y: i32, kind: u8) {
+        self.popups.push(ScorePopup { x, y, kind, timer: POPUP_FRAMES, fresh: true });
     }
 
     /// 0x08093654: popup for the `chain`-th enemy in a row (100, 200, ... 8000, then 1-UPs).
@@ -201,6 +211,9 @@ impl Status {
         let mut earned = 0;
         let mut lives = 0;
         self.popups.retain_mut(|p| {
+            if std::mem::take(&mut p.fresh) {
+                return true;
+            }
             if p.timer == 0 {
                 return false;
             }

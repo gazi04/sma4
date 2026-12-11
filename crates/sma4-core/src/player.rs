@@ -62,6 +62,9 @@ const SWIM_FLOOR: [i32; 3] = [-0xD0, 0x100, 0x100];
 const SWIM_AIR: [i32; 3] = [-0x20, 0x30, 0x80];
 const SWIM_FLOOR_MAX: i32 = 8;
 const SWIM_MAX: i32 = 0x18;
+/// The tail's block probe below the frame's top (0x08172DF8: 0x18 for the raccoon and the
+/// Tanooki).
+const TAIL_PROBE_DY: i32 = 0x18;
 /// Wading on the ground (0x08096884): the floor table up to 0x08172C88[0] << 1.
 const WADE_MAX: i32 = 0x10;
 /// A stroke (A) sets the speed byte to -0x20 from the floor, or adds -0x20; it is held
@@ -379,6 +382,10 @@ pub struct Player {
     push: i32,
     /// Sliding down a slope (+0x28): the speed byte, set as the speed every frame.
     pub slide: i32,
+    /// The head probe's y (pixels) when the last head hit was reported, before the snap
+    /// below the block: the ROM keeps it in 0x03003AE0:AE1 and a block's coin starts 0x18
+    /// px above it (0x080A03A8 -> 0x0808A62C).
+    pub head_probe_y: i32,
     /// The slope pass stopped a rise at a ceiling: the ROM's collision comes after the speed
     /// update, so the stop is applied after the next one (`vertical`).
     bonk: bool,
@@ -1311,7 +1318,13 @@ impl Player {
         }
         let (fx, fy) = self.frame();
         let dx = if self.facing_left { 22 } else { -7 };
-        Some(((fx + dx).div_euclid(TILE_PX), (fy + 24).div_euclid(TILE_PX)))
+        Some(((fx + dx).div_euclid(TILE_PX), (fy + TAIL_PROBE_DY).div_euclid(TILE_PX)))
+    }
+
+    /// The tail probe's line (0x08099FB8 keeps it unaligned in 0x03003AE0:AE1), where a
+    /// coin it knocks out of a block starts from (0x080A03A8).
+    pub fn tail_probe_y(&self) -> i32 {
+        self.frame().1 + TAIL_PROBE_DY
     }
 
     /// 0x08097ACC's timers, after the player's update: the kick pose (+0x41) and, on the
@@ -1666,6 +1679,7 @@ impl Player {
             // the head-centre probe from below only (checked in mGBA: the head turns there
             // and the tile becomes 0x71).
             let centre_tx = (px + HITBOX_W / 2).div_euclid(TILE_PX);
+            self.head_probe_y = py;
             if map.at(centre_tx, ty) == TileKind::Empty
                 && map.metatile(centre_tx, ty).is_some_and(|m| {
                     m < 0x100 && map.rules.bump_behaviour[m as usize] != sma4_assets::BlockRules::NOT_BUMPABLE
@@ -1910,6 +1924,7 @@ impl Player {
     /// map's ceiling.
     fn ceiling(&mut self, map: &Level, head: u8, head_dy: i32, col: i32, fy: i32) -> Option<(i32, i32)> {
         let at = (fy.div_euclid(SUB) + head_dy) & 0xF;
+        self.head_probe_y = fy.div_euclid(SUB) + head_dy;
         let ceiling = map.slope_ceiling(head, col);
         if ceiling < at {
             return None;

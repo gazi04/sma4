@@ -12,6 +12,7 @@
 use sma4_assets::TileKind;
 
 use crate::level::{Level, TILE_PX};
+use crate::obj::ObjSprite;
 use crate::player::{Form, HITBOX_W, Player, SUB};
 
 /// Metatile left in the cell while the block bounces: solid, drawn by the bump sprite.
@@ -140,8 +141,11 @@ impl Item {
 
 /// Coin that pops out of a hit coin block (slots at 0x03007848 + 0x8AC..0x8DC; init
 /// 0x0808A62C, update 0x0808A974): starts 24 px above the block moving up 4 px/frame, the
-/// speed grows by 1 every 4 frames, and the coin vanishes once it would exceed 4 px/frame
-/// falling (35 frames: up 36 px, ends 4 px below its start).
+/// speed grows by 1 every 4 frames and, once it is 4, on the next even counter too
+/// (0x0808A974: `(+0xC & 0x1FF00) == 0x400`); going from 4 to 5 ends the spin (33 frames:
+/// up 36 px, ends 4 px above its start). That frame 0x080934B4 starts the 100-points popup
+/// and the slot stays as the follow-up (speed 5, 0x0808A6DC): a 16x16 OBJ at the coin's
+/// last place for 16 frames. `x` is the ROM's x - 4 (the block's column).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CoinPop {
     /// Top-left in pixels (16x16 box over the block's column).
@@ -150,11 +154,47 @@ pub struct CoinPop {
     /// Pixels per frame, negative = up.
     pub vy: i8,
     counter: u8,
+    /// The follow-up's counter (+0xE from 0 at the spin's end), the one drawn this frame.
+    pub follow_up: Option<u8>,
 }
 
+/// What one frame of a coin pop did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CoinPopStep {
+    /// The spin ended this frame: 0x080934B4's popup.
+    pub popup: bool,
+    /// The slot is still in use (0x0808A6D4 clears +0xC otherwise).
+    pub alive: bool,
+}
+
+const COIN_ABOVE_PROBE: i32 = 0x18;
+/// 0x080934B4: the popup's type (100 points) and its screen y range.
+pub const COIN_POPUP: u8 = 5;
+pub const COIN_POPUP_Y: (i32, i32) = (5, 0x98);
+/// 0x0808A6DC: the follow-up's tiles 0x081709C6[counter & 0xF] (16x16, palette 0,
+/// priority 1, at the ROM's x - 4: this x).
+const FOLLOW_UP_TILES: [u16; 16] = [
+    0x210, 0x210, 0x210, 0x210, 0x212, 0x212, 0x212, 0x212, 0x214, 0x214, 0x214, 0x214, 0x214, 0x214,
+    0x214, 0x214,
+];
+/// 0x0808A974: a slot whose screen x low byte (the ROM's x, this x + 4) is 0xF8 or more
+/// is freed.
+const OFF_SCREEN_X: i32 = 0xF8;
+const ROM_X: i32 = 4;
+
 impl CoinPop {
-    pub fn new(tx: i32, ty: i32) -> Self {
-        Self { x: tx * TILE_PX, y: ty * TILE_PX - 24, vy: -4, counter: 1 }
+    /// 0x0808A62C: at the block's column (0x080A03A8: probe x | 4, drawn from x - 4 here)
+    /// and 0x18 px above the probe's y (0x03003AE0:AE1): a head hit's is the head's line
+    /// at the hit, inside the block (mGBA, 1-1: 0x16D under a block from 0x160), so the
+    /// coin starts lower the faster the head came up.
+    pub fn new(tx: i32, probe_y: i32) -> Self {
+        Self { x: tx * TILE_PX, y: probe_y - COIN_ABOVE_PROBE, vy: -4, counter: 1, follow_up: None }
+    }
+
+    /// A sliding shell's hit (0x08042FF0): its probe is the wall cell's top (0x08045FE4
+    /// aligns it), so from the block's top.
+    pub fn at_block(tx: i32, ty: i32) -> Self {
+        Self::new(tx, ty * TILE_PX)
     }
 
     /// Spin frame 0..3 (draw routine 0x0808A7F8: counter >> 2 & 3).
@@ -162,18 +202,64 @@ impl CoinPop {
         ((self.counter >> 2) & 3) as usize
     }
 
-    /// One frame. Returns false when the coin is gone.
-    pub fn step(&mut self) -> bool {
-        self.counter = self.counter.wrapping_add(1);
-        self.y += self.vy as i32;
-        if self.counter & 3 == 0 {
-            let old = self.vy;
-            self.vy += 1;
-            if old == 4 {
-                return false;
+    /// Still spinning (drawn by 0x0808A7F8, not the follow-up).
+    pub fn spinning(&self) -> bool {
+        self.follow_up.is_none()
+    }
+
+    /// One frame of 0x0808A974 with the objects' camera x.
+    pub fn step(&mut self, camera_x: i32) -> CoinPopStep {
+        let mut popup = false;
+        match &mut self.follow_up {
+            // 0x0808A6DC counts after its draw and frees the slot at 16.
+            Some(n) => {
+                *n += 1;
+                if *n >= FOLLOW_UP_TILES.len() as u8 {
+                    return CoinPopStep { popup, alive: false };
+                }
+            }
+            None => {
+                self.counter = self.counter.wrapping_add(1);
+                self.y += self.vy as i32;
+                if (self.vy == 4 && self.counter & 1 == 0) || self.counter & 3 == 0 {
+                    let old = self.vy;
+                    self.vy += 1;
+                    if old == 4 {
+                        self.counter = 0;
+                        self.follow_up = Some(0);
+                        popup = true;
+                    }
+                }
             }
         }
-        true
+        let alive = ((self.x + ROM_X - camera_x) & 0xFF) < OFF_SCREEN_X;
+        CoinPopStep { popup, alive }
+    }
+
+    /// 0x080934B4: the popup at the ROM's x - 4 (this x) and y, its screen y kept within
+    /// `COIN_POPUP_Y`.
+    pub fn popup_at(&self, camera_y: i32) -> (i32, i32) {
+        let sy = (self.y - camera_y) as i16 as i32;
+        (self.x, camera_y + sy.clamp(COIN_POPUP_Y.0, COIN_POPUP_Y.1))
+    }
+
+    /// 0x0808A6DC's OAM entry for the follow-up; none while spinning or below the screen
+    /// (screen y + 0x10 above 0xBF: y 0xC0).
+    pub fn follow_up_sprite(&self, camera: (i32, i32)) -> Option<ObjSprite> {
+        let n = self.follow_up?;
+        let sy = self.y - camera.1;
+        if ((sy + 0x10) as u16) > 0xBF {
+            return None;
+        }
+        let x = (self.x - camera.0) & 0x1FF;
+        Some(ObjSprite {
+            x: if x >= 0x100 { x - 0x200 } else { x },
+            y: if (sy & 0xFF) >= 0xC0 { (sy & 0xFF) - 0x100 } else { sy & 0xFF },
+            tile: FOLLOW_UP_TILES[n as usize],
+            size: 1,
+            prio: 1,
+            ..Default::default()
+        })
     }
 }
 
@@ -684,17 +770,48 @@ mod tests {
 
     #[test]
     fn coin_pop_rises_falls_and_disappears() {
-        let mut c = CoinPop::new(5, 4);
+        let mut c = CoinPop::at_block(5, 4);
         let start = c.y;
         let (mut frames, mut top) = (0, c.y);
-        while c.step() {
+        // 0x0808A974 run in Unicorn from y 0x60: spin ends on its 33rd frame at y 0x5C.
+        loop {
+            let s = c.step(0);
             frames += 1;
             top = top.min(c.y);
+            assert!(s.alive);
+            if s.popup {
+                break;
+            }
+            assert!(c.spinning());
         }
-        assert_eq!(frames + 1, 35);
+        assert_eq!(frames, 33);
         assert_eq!(start - top, 36, "rises 36 px");
-        assert_eq!(c.y - start, 4, "ends slightly below where it started");
+        assert_eq!(start - c.y, 4, "ends slightly above where it started");
         assert_eq!(start, 4 * TILE_PX - 24, "starts 24 px above the block");
+        assert_eq!(c.popup_at(0), (5 * TILE_PX, c.y));
+        // The follow-up: tiles 0x210 x4, 0x212 x4, 0x214 x8 at (x - 4, y), then freed.
+        let mut tiles = vec![c.follow_up_sprite((0, 0)).unwrap().tile];
+        while c.step(0).alive {
+            let o = c.follow_up_sprite((0, 0)).unwrap();
+            assert_eq!((o.x, o.y, o.size, o.prio, o.pal), (5 * TILE_PX, c.y, 1, 1, 0));
+            tiles.push(o.tile);
+        }
+        assert_eq!(tiles.len(), 16);
+        assert_eq!((tiles[3], tiles[4], tiles[7], tiles[8], tiles[15]), (0x210, 0x212, 0x212, 0x214, 0x214));
+    }
+
+    #[test]
+    fn coin_pop_popup_stays_on_the_screen_and_scrolling_off_frees_it() {
+        // mGBA, 1-1 (camera y 0x110): head probe 0x16D -> screen y 0x45.
+        assert_eq!(CoinPop::new(11, 0x16D).y - 0x110, 0x45);
+        let mut c = CoinPop::at_block(5, 0);
+        c.y = -20;
+        assert_eq!(c.popup_at(0).1, 5);
+        c.y = 0x120;
+        assert_eq!(c.popup_at(0x40).1, 0x40 + 0x98);
+        // The ROM's screen x 0xF8..0xFF (just left of the screen) frees the slot.
+        assert!(!c.step(c.x + 4 + 8).alive);
+        assert!(CoinPop::at_block(5, 4).step(5 * TILE_PX + 4 - 0xF7).alive);
     }
 
     #[test]

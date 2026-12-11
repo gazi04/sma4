@@ -697,7 +697,7 @@ fn sync_coins(
     for e in &old {
         commands.entity(e).despawn();
     }
-    for c in &game.0.coin_pops {
+    for c in game.0.coin_pops.iter().filter(|c| c.spinning()) {
         let image = match frames.0.get(c.frame()) {
             Some(f) => f.clone(),
             None => metatile_image(&mut cache, &level.0, &mut images, COIN_METATILE),
