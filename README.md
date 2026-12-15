@@ -298,8 +298,8 @@ WARP ZONE!" sign and the world numbers over its pipes, and each pipe leads to it
 maps wider than the screen scroll by half a screen when Mario stands near an edge. Those
 worlds' levels are not ported: entering one leaves you on the map. After a life lost in
 the airship, the map's airship flies to another spot; walk onto it to board it again (the
-iris closes and you are thrown up onto its deck, without the throne room). Not ported: the palette
-flash, Worlds 5 and 8's own scrolling. Debug: `--map --map-airship 4,3` puts the waiting airship right of START. Debug: `--items
+iris closes and you are thrown up onto its deck, without the throne room). Not ported: Worlds 5 and
+8's own scrolling. Debug: `--map --map-airship 4,3` puts the waiting airship right of START. Debug: `--items
 1,2,3,9,c` starts with items (hex ids; in scripts `Q` is the L button), `--form 0-6`.
 Debug: `--level c` starts World 1-3; `--level c --spawn-col 104 --spawn-row 21` on the
 white block; `--level c --spawn-col 140 --behind` starts behind the scenery near the

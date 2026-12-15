@@ -50,6 +50,7 @@ be re-run (the level magic is now `SMA4LV1A`).
 | 41 | The map card's flip: its priority checked | committed, `869e532` |
 | 42 | A shaken-off Micro-Goomba flies off to a random side | committed, `e466141` |
 | 43 | Sound pan and volume by position | not committed |
+| 44 | The item's palette checked: nothing to port | not committed |
 
 `fbf9330` referenced code that was not committed (`spade`, `title`, `FortressSheet` /
 `CHEST_SHEET`); groups 1-3 supplied it, so `HEAD` builds again.
@@ -760,6 +761,18 @@ position").
   percentile 1.26 / worst 6.4 with the linear scale to 0.99 / 1.07 / 1.75, the error
   from 0.07 / 0.43 / 6.3 to 0.06 / 0.29 / 1.4.
 
+### 44. The item's palette checked: nothing to port
+The item panel's "palette flash", listed as not ported, is not a flash: using a form item
+loads OBJ palette 7 with the palette the new form already has (0x080062BC's rows of
+0x0821E380 are the very palettes 0x0809FB54 and 0x0800B4F0 load), on the frame the form
+changes. Mario's map sprite already shows it, so there is no code to add.
+
+- `docs/re-notes.md` (item panel): the table 0x0813AD00, the rows it points at, why it is
+  invisible for Mario (Luigi's rows and item 14 differ).
+- `README.md`, this file's "Known gaps": no longer listed.
+- Checked: the ROM's table and palettes read directly, the `ldrh` indexing in the
+  disassembly of 0x080062BC.
+
 ## Documentation
 
 ### 9. Docs
@@ -773,8 +786,7 @@ position").
 
 ## Known gaps
 - The coin ship (quota kind 2) is not ported (`docs/re-notes.md`).
-- Items: the music box (13) and items 14 / 15 are refused; the palette flash is not
-  ported.
+- Items: the music box (13) and items 14 / 15 are refused.
 - Frog: out of a pool to the left the position is 1 px off for a frame or two at three
   spots, and hopping down a dry slope the ROM's speed reads -0x19 for two frames where the
   port's stays -0x18 (`docs/re-notes.md`, frog in water).

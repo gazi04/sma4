@@ -1323,7 +1323,7 @@ Checked in mGBA (items poked into 0x03002C2E). See `sma4-core/src/inventory.rs`.
   0x87), 16x16, tile ((item & 7) << 1 | ((item & 8) << 2 | 0xC0) << 1 | 0x10), palette
   0x081324DC[item]: the item in colour over its faded icon.
 * Effects 0x0813249C: items 1-8, 14 0x080062BC (map form 0x03003CB6 = 0x0813ACF0[item],
-  0x03002CE2 = form (8 -> 3, 7 not kept), Mario's palette flash 0x0821E380, sound
+  0x03002CE2 = form (8 -> 3, 7 not kept), the new form's palette (below), sound
   0x0813ACD0[item], 0x03003CB1 = 0x14); 9 0x08006454 (player +0x5C = 1: the next level
   starts with a star); 10 anchor 0x080064C4; 11 hammer 0x08006610; 12 Warp Whistle
   0x08006850; 13 0x08006944; 15 0x08006984. The used item leaves the list (0x080061E8:
@@ -1356,7 +1356,19 @@ Checked in mGBA (items poked into 0x03002C2E). See `sma4-core/src/inventory.rs`.
   the whirlwind), `map/puff.png` (row 1: the item puff), `map/anchor.png`, the map forms'
   sprites `map/world{n}_mario.png` (map forms 0-9; 0x0800B4F0 loads each form's palette,
   the P-Wing keeps Mario's own), from the maps' VRAM. Their sounds play (0x0813ACD0[item],
-  see "Sound effects"). Not ported: the palette flash (0x0813AD00).
+  see "Sound effects").
+* The item's palette (0x080062BC, no flash): OBJ palette 7's buffer 0x020002E0 (copied at
+  the next VBlank, 0x03003782 |= 2) gets 16 colours `ldrh` from 0x0821E380 + (0x0813AD00[i]
+  + n) * 2 through the colour curve 0x08007B5C; i = the item (14: 3), + 9 for Luigi.
+  0x0813AD00 = 0x50, 0x50, 0x90, 0x50, 0x70, 0x60, 0x80, 0, 0x50 (Mario's 0-8), 0x70, 0x70,
+  0xA0, 0x70, 0x70, 0x60, 0x80, 0, 0x70 (Luigi's). Halfword 0x50 / 0x60 / 0x70 / 0x80 /
+  0x90 are 0x0821E420 / E440 / E460 / E480 / E4A0, the very palettes 0x0809FB54 loads for
+  forms 0-1-3 / 5 / 4 / 6 / 2 (0x08173050); 0 is the cloud's, the one 0x0800B4F0 loads for
+  map form 7; the P-Wing's 0x50 is Mario's own, which 0x0800B4F0 then leaves alone. So the
+  palette changes on the frame the form does, to the one the new form's sprite already
+  has: for Mario nothing to port. Luigi's rows differ (0xA0 = 0x0821E4C0, his fire), and
+  item 14 (map form 9: 0x0800B4F0 loads player form 7's palette, Mario's Tanooki-like
+  0x0821EF80 with 0x33FF) is refused.
 
 ## Frog, Tanooki and Hammer suits (forms 4, 5, 6)
 Checked in mGBA (form poked into player +0x37 in World 1-1 / 1-5, frame-by-frame replays
