@@ -856,6 +856,30 @@ enemies are not ported yet (`docs/world2.md`).
   The airship deck's debug start (`--level 205`) loses a life in 150 idle frames with the
   old and the new extraction alike.
 
+### 54. World 2's fortress: spikes and munchers by tileset class
+The desert fortress (0x18E / 0x18F, tileset 9) is class 8, not World 1's class 1, and its
+spikes are other tiles (0x7E / 0x7D, not 0xE3 / 0xE2). Standing on spikes now hurts in any
+level (with one foot on safe ground and not rising, Mario is spared); munchers (0x66) hurt
+in every class; the crushing ceiling's spikes use the class's tiles.
+
+- `sma4-core/src/level.rs`: `MUNCHER`, `HURT_TILES` (0x08172E36), `SPIKE_TILES`
+  (0x08172E1A), `Level::hurt_tile`, `Level::is_spike`.
+- `sma4-core/src/player.rs`: `probe_frame` and `tile_probes` (0x0809B598's four probes,
+  taken out of `quicksand`), `tile_hazards` (0x0809D91C feet on spikes, 0x0809DA14 any probe
+  on the hurt tile or a muncher; a hit ends the chain before quicksand), `Player::spiked`;
+  two tests.
+- `sma4-core/src/lib.rs`: the spike hit goes to `Game::hurt` after the player's step; the
+  crusher's head test (0x08092030) reads the raw map byte against the class's tiles.
+- `sma4-core/src/crusher.rs`: `HURT_TILE` / `SPIKES` removed (now by class).
+- `docs/re-notes.md` ("Spikes and munchers"), `docs/world2.md` (7a), `README.md`.
+- Checked in mGBA (0x18E entered from its node, state `target/mgba/f18e.state`): class
+  0x03003CF1 = 8; the start frame (24, 320) and camera (0, 0x110) match the port; big Mario
+  dropped on the row-10 spikes (col 100) shrinks on landing, as in the port.
+  `cargo test --workspace` passes. Only the fortress rooms (0x18E, 0x18F, 0x1CC) hold these
+  tiles among the extracted levels.
+- Not ported: 0x0809AFEC (spikes under a ridden object) and +0x4F (probably the shoe).
+  (0x0809D9D0 came with group 55.)
+
 ## Documentation
 
 ### 9. Docs

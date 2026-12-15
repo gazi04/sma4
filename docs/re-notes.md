@@ -2141,6 +2141,29 @@ speeds (x += +0xA * 16, y += +8 * 16), +0xE type, +0x15 timer.
   (objects) read screen lines 0x7F and below as the fixed floor: row 0x100 + ((screen y +
   0x10) & 0xF0). So rows from 25 down stay, the rest moves: the ceiling comes 0x74 px down.
 
+### Spikes and munchers (by tileset class 0x03003CF1)
+* Tables by class: hurt tile 0x08172E36 = 66 66 66 66 66 F4 66 66 66 66 66 F4 66 66; spikes
+  0x08172E1A = FF E3 FF FF FF 0D FF 0D 7E FF FF FF FF FF (0xFF none; the id and the one
+  below hurt: (spike - id) < 2). Tileset 9 (the desert, World 2's fortress 0x18E / 0x18F) is
+  class 8 (0x08172BCC[9]; 0x03003CF1 = 8 read in mGBA): spikes 0x7E (up) / 0x7D (down).
+* 0x0809B598's tile handlers, after the floor (0x0809D84C, 0x0809D8A0), each returning 0 to
+  end the chain: 0x0809D91C, 0x0809DA14, 0x0809DA78, then 0x0809E030 .. 0x0809E230
+  (quicksand last). Probe ids at 0x03007820 + 0xE..0x11 (feet (4, 0x20) / (0xB, 0x20), side
+  (1, 0x1B) / (1, 0x0E big or 0x14 small)).
+* 0x0809D91C: feet probes +0xF then +0xE: one on spikes hurts (0x0804A5F4) unless the
+  player is not rising (+0x1D >= 0) and the other foot's id is at or above its quadrant's
+  top threshold (0x030037D2) and not spikes. Rising, +0x1D = 0 after the hit.
+* 0x0809DA14: any of the four probes equal to 0x08172E36[class] or 0x66 hurts.
+* Both skip with +0x4F set (0x0809DA14 still hurts when +0x72 is set too); +0x4F is
+  probably the Goomba's shoe, not in the port.
+* Also by class: 0x08092030 (crushing ceiling: the raw map byte 0x08136134 at the head),
+  0x0809D9D0 (from 0x0809588C: the body probe inside a solid id pushes the player 1 px
+  sideways, then the spike test on it; "Wedged in a block"), 0x0809AFEC (riding an
+  object moving down: the probe under the feet; not ported). 0x0805F9D0 tests the spikes
+  for an object.
+* Checked in mGBA: big Mario dropped on 0x18E's row-10 spikes (col 100) shrinks on landing
+  and +0x3C counts down from 0x70.
+
 ### Boom Boom (0x4B, init 0x0806CB5C, main 0x0806DC24, phases 0x0816F3A0)
 * Init: +0x3B = y >> 8, y = (y & 0xFFFF) | 0x10000, +0x40 = 1, +0x36 = 0x25, +0x1E = 3 hit
   points, frame 7, arena +0x43 by level id (0x1CB -> 0).

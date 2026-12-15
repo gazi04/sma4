@@ -18,7 +18,7 @@ use sma4_assets::TileKind;
 
 use crate::Buttons;
 use crate::sound::{self, Sounds};
-use crate::level::{Level, TILE_PX};
+use crate::level::{Level, MUNCHER, TILE_PX};
 
 /// Fixed-point scale: 1 pixel = 256 units.
 pub const SUB: i32 = 256;
@@ -448,6 +448,9 @@ pub struct Player {
     pub throw: u8,
     /// Frames crouched on a white block (+0x49, 0x0809E164).
     white_block: u8,
+    /// A spike or muncher tile under a probe hurt the player this step (0x0809D91C /
+    /// 0x0809DA14); `Game` applies the hit.
+    pub spiked: bool,
     /// Sky flight (+0x27, negative while it runs): 0x80 from an orange note block, 0xD0
     /// arriving in the area above (0x080A8000).
     pub sky: i8,
@@ -798,6 +801,8 @@ impl Player {
             self.p_meter = P_FULL;
             self.flight = u16::MAX;
         }
+        // 0x0809B598's tile handlers: spikes and munchers (a hit ends the chain).
+        self.spiked |= self.tile_hazards(map);
         // The ROM's next water check comes before its move: falling in stops the fall (and
         // in the air the motion across), at the surface the rise is held (`surface_hold`),
         // and the move goes by that; the speeds themselves change next step (`water`).
@@ -1806,6 +1811,64 @@ impl Player {
         }
     }
 
+    /// The frame where 0x0809B598's tile handlers probe: the position the ROM has just moved
+    /// to (the port's position before its move).
+    fn probe_frame(&self) -> (i32, i32) {
+        let (x, y, _) = self.now.unwrap_or((self.x, self.y, self.on_ground));
+        self.frame_at(x, y)
+    }
+
+    /// The four collision probes 0x0809B598's tile handlers read (0x03007820 + 0xE..0x11,
+    /// frame + 0x08172E7B): feet (4, 0x20) and (0xB, 0x20), side (1, 0x1B) and (1, 0x0E big /
+    /// 0x14 small). 0x08099FB8: a probe below the level's bottom (player +0xCA) reads the
+    /// bottom row.
+    fn tile_probes(&self, map: &Level) -> [Option<u8>; 4] {
+        let (fx, fy) = self.probe_frame();
+        let side = if self.form == Form::Small { 0x14 } else { 0x0E };
+        let bottom = map.height as i32 * TILE_PX - 1;
+        [(4, 0x20), (0xB, 0x20), (1, 0x1B), (1, side)].map(|(dx, dy)| {
+            let row = map.row_at((fy + dy).min(bottom));
+            map.collision_id((fx + dx).div_euclid(TILE_PX), row)
+        })
+    }
+
+    /// The first two of 0x0809B598's tile handlers; true if one hurt the player (0x0804A5F4),
+    /// which ends the chain.
+    ///
+    /// * 0x0809D91C, the feet on the class's spikes (`Level::is_spike`, 0x08172E1A[class]):
+    ///   a foot on them hurts unless the player is not rising (+0x1D >= 0) and the other
+    ///   foot stands on something that is not spikes (an id at or above the quadrant's top
+    ///   threshold, 0x030037D2). Rising, the speed is then cleared.
+    /// * 0x0809DA14: any of the four probes on the class's hurt tile (0x08172E36[class]) or
+    ///   the muncher 0x66 hurts.
+    ///
+    /// (+0x4F, which skips both, probably the Goomba's shoe, is not in the port.)
+    fn tile_hazards(&mut self, map: &Level) -> bool {
+        let ids = self.tile_probes(map);
+        let feet = [ids[0], ids[1]];
+        let spikes = (0..2).rev().any(|i| {
+            let Some(id) = feet[i] else { return false };
+            if !map.is_spike(id) {
+                return false;
+            }
+            if self.vy >= 0 {
+                let other = feet[i ^ 1];
+                if other.is_some_and(|o| o >= map.solidity.top[(o >> 6) as usize] && !map.is_spike(o)) {
+                    return false;
+                }
+            }
+            true
+        });
+        if spikes {
+            if self.vy < 0 {
+                self.vy = 0;
+            }
+            return true;
+        }
+        let hurt = map.hurt_tile();
+        ids.iter().any(|id| id.is_some_and(|id| id == hurt || id == MUNCHER))
+    }
+
     /// 0x0809588C: the behind-the-scenery timer runs down on odd frames; while the tile at
     /// (frame x + 8, frame y + 0x14 small / 0x0A big) is scenery (not sky 0x80 or 0x41) the
     /// player stays behind, and is out of the enemies' reach.
@@ -2719,5 +2782,54 @@ mod tests {
         assert!(!p.wants_fireball(Buttons::A));
         p.throw = THROW_TIME;
         assert_eq!(p.pose(), Pose::ThrowAir(2));
+    }
+
+    /// A floor row 5 of `left` up to column 4, then `right`, in a level of `class`.
+    fn split_floor(left: u16, right: u16, class: u8) -> Level {
+        let (w, h) = (10, 6);
+        let mut m = vec![crate::level::SKY; w * h];
+        for x in 0..w {
+            m[5 * w + x] = if x < 4 { left } else { right };
+        }
+        Level::new(w, h, m, crate::level::TEST_SOLIDITY, sma4_assets::BlockRules::default()).with_class(class)
+    }
+
+    /// The player's frame standing on row 5 at frame x `fx`, moving at `vy`.
+    fn standing(fx: i32, vy: i32) -> Player {
+        let mut p = Player::spawn(0, 0);
+        p.set_frame_sub(fx * SUB, (5 * TILE_PX - 0x20) * SUB);
+        p.vy = vy;
+        p
+    }
+
+    #[test]
+    fn the_desert_fortress_spikes_hurt_the_feet_unless_the_other_foot_is_safe() {
+        // Class 8's spikes are 0x7E and 0x7D (0x08172E1A[8]).
+        let map = split_floor(0x7D, 0x7E, 8);
+        assert!(standing(0x60, 0).tile_hazards(&map), "both feet on spikes");
+        let map = split_floor(0x53, 0x7E, 8);
+        // Feet at fx + 4 (column 3, ground) and fx + 0xB (column 4, spikes).
+        assert!(!standing(0x38, 0).tile_hazards(&map), "one foot on the ground, not rising");
+        let mut p = standing(0x38, -0x20);
+        assert!(p.tile_hazards(&map), "rising, the spikes hurt");
+        assert_eq!(p.vy, 0, "and the speed is cleared");
+        // World 1's fortress spikes (class 1, 0xE3) are just ground here; class 0 has none.
+        assert!(!standing(0x60, 0).tile_hazards(&split_floor(0x53, 0x7E, 1)));
+        assert!(!standing(0x60, 0).tile_hazards(&split_floor(0x53, 0x7E, 0)));
+    }
+
+    #[test]
+    fn munchers_hurt_in_every_class_and_a_landing_reports_the_hit() {
+        assert!(standing(0x60, 0).tile_hazards(&split_floor(0x53, MUNCHER as u16, 0)));
+        // 0x0809DA14 needs no second foot: one probe on it is enough.
+        assert!(standing(0x38, 0).tile_hazards(&split_floor(0x53, MUNCHER as u16, 3)));
+        // Falling onto the desert's spikes flags the hit for `Game`.
+        let mut s = Sim { p: Player::spawn(6 * TILE_PX, 0), map: split_floor(0x7E, 0x7E, 8), frame: 0, held: Buttons::empty() };
+        let mut spiked = false;
+        for _ in 0..60 {
+            s.run(Buttons::empty(), 1);
+            spiked |= s.p.spiked;
+        }
+        assert!(spiked);
     }
 }

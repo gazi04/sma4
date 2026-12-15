@@ -14,7 +14,8 @@
 //!   (0x08099FB8, 0x08045FE4 with 0x03003D07); everything else sees the moving part.
 //! * 0x08092030 each frame: the tile at the player's frame + (8, 0x12 small / 6 big) in the
 //!   moving part being the class's hurt tile (0x08172E36[class] = 0x66) or 0x08172E1A[class]
-//!   (0xE3) or one less (the spikes) hurts the player (0x0804A5F4).
+//!   (0xE3 in class 1, 0x7E in the desert's class 8) or one less (the spikes) hurts the
+//!   player (0x0804A5F4): `Level::hurt_tile`, `Level::is_spike`.
 //! * Doors only work while it is within 3 px of its top (0x0809588C).
 //!
 //! Here the room keeps its starting camera and the part above the split is drawn and
@@ -30,9 +31,6 @@ pub const SPLIT: i32 = 0x80;
 /// Head probe below the frame's top: small (or crouching) 0x12, big 6.
 pub const HEAD_SMALL: i32 = 0x12;
 pub const HEAD_BIG: i32 = 6;
-/// Hurt tiles of the fortress class (1).
-pub const HURT_TILE: u8 = 0x66;
-pub const SPIKES: u8 = 0xE3;
 /// Doors work within this many px of the top position.
 const DOOR_SLACK: i32 = 3;
 

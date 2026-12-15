@@ -305,7 +305,9 @@ drifts right off the screen (re-run `sma4-extract` for its art). World 9 shows i
 WARP ZONE!" sign and the world numbers over its pipes, and each pipe leads to its world's map (Worlds 2-8), which starts with its "WORLD n" panel;
 maps wider than the screen scroll by half a screen when Mario stands near an edge. World
 2's levels load and can be walked through (the desert's sand floor included), but most of
-their enemies are not ported yet (see `docs/world2.md`). Worlds 3-8's levels are not
+their enemies are not ported yet (see `docs/world2.md`). Spikes hurt Mario where he
+stands on them (with one foot on safe ground he is spared) and munchers hurt in any
+level; World 2's fortress (`--level 18e`) has its own spikes. Worlds 3-8's levels are not
 extracted: entering one leaves you on the map. After a life lost in
 the airship, the map's airship flies to another spot; walk onto it to board it again (the
 iris closes and you are thrown up onto its deck, without the throne room). Not ported: Worlds 5 and

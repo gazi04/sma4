@@ -971,12 +971,14 @@ impl Game {
             }
             self.level.shift = Some((c.split_y(), c.shift()));
             self.level.camera_y = Some(c.base());
-            // 0x08092030: the head against the spikes.
+            // 0x08092030: the head against the spikes: the raw map byte (page buffers
+            // 0x08136134, no second-plane mapping) against the class's hurt tile
+            // 0x08172E36 and spikes 0x08172E1A.
             let (fx, fy) = self.player.frame();
             let head = if self.player.form == Form::Small { crusher::HEAD_SMALL } else { crusher::HEAD_BIG };
             let y = fy + head - c.shift();
-            let id = self.level.collision_id((fx + 8).div_euclid(level::TILE_PX), y.div_euclid(level::TILE_PX));
-            if id.is_some_and(|id| id == crusher::HURT_TILE || crusher::SPIKES.wrapping_sub(id) < 2) {
+            let byte = self.level.metatile((fx + 8).div_euclid(level::TILE_PX), y.div_euclid(level::TILE_PX)).map(|m| m as u8);
+            if byte.is_some_and(|b| b == self.level.hurt_tile() || self.level.is_spike(b)) {
                 hurt = true;
             }
         }
@@ -2335,6 +2337,10 @@ impl Game {
         }
         let was_left = self.player.facing_left;
         let head_hit = if frozen || landing { None } else { self.player.step(held, pressed, &self.level, self.frame) };
+        // 0x0809D91C / 0x0809DA14 call 0x0804A5F4 from inside the player's handlers.
+        if std::mem::take(&mut self.player.spiked) {
+            self.hurt();
+        }
         if !frozen && !landing {
             self.try_grab_block(pressed);
         }

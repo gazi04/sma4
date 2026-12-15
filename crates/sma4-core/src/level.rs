@@ -61,6 +61,16 @@ pub struct Level {
 /// bricks, bricks as coins); the VBlank tile animation (0x080016DC) swaps their pictures.
 const PSWITCH_SWAP: [(u16, u16); 4] = [(0x40, 0x67), (0x67, 0x40), (0x66, 0x40), (0x05, 0x40)];
 
+/// The muncher tile: hurts in every class (0x0809DA14, 0x0809AFEC test it besides the
+/// class's own).
+pub const MUNCHER: u8 = 0x66;
+/// Hurt tile by tileset class (0x08172E36[0x03003CF1]).
+const HURT_TILES: [u8; 14] = [0x66, 0x66, 0x66, 0x66, 0x66, 0xF4, 0x66, 0x66, 0x66, 0x66, 0x66, 0xF4, 0x66, 0x66];
+/// Spike tile by tileset class (0x08172E1A[0x03003CF1]; 0xFF none): it and the id one
+/// below hurt (`(spike - id) < 2`). Class 1 (World 1's fortress) 0xE3, class 8 (the
+/// desert's) 0x7E.
+const SPIKE_TILES: [u8; 14] = [0xFF, 0xE3, 0xFF, 0xFF, 0xFF, 0x0D, 0xFF, 0x0D, 0x7E, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF];
+
 impl Level {
     pub fn new(width: usize, height: usize, metatiles: Vec<u16>, solidity: Solidity, rules: BlockRules) -> Self {
         assert_eq!(metatiles.len(), width * height);
@@ -272,6 +282,17 @@ impl Level {
     /// The id a cell collides as (second-plane ids mapped, `Solidity::id`).
     pub fn collision_id(&self, tx: i32, ty: i32) -> Option<u8> {
         self.metatile(tx, ty).and_then(|m| self.solidity.id(m))
+    }
+
+    /// The class's hurt tile (0x08172E36[class]).
+    pub fn hurt_tile(&self) -> u8 {
+        HURT_TILES.get(self.class as usize).copied().unwrap_or(MUNCHER)
+    }
+
+    /// An id the class's spikes hurt on (0x08172E1A[class] or one below; none for 0xFF).
+    pub fn is_spike(&self, id: u8) -> bool {
+        let spike = SPIKE_TILES.get(self.class as usize).copied().unwrap_or(0xFF);
+        spike != 0xFF && spike.wrapping_sub(id) < 2
     }
 
     /// A water cell (0x080A1E60 for the player, 0x080462A0 for objects): an id above the
