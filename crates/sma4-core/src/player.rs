@@ -362,6 +362,12 @@ pub struct Player {
     /// runs, the wall push-out 0x0809E664 snaps the frame to the 16 px grid in one go
     /// instead of 1 px a frame, and clears it.
     pub push_timer: u8,
+    /// A wall push-out (0x0809E664) this frame, by the direction it pushed: the stop it
+    /// makes lands on the next frame's speed (`wall_stop`).
+    wall_push: i8,
+    /// The speed the wall stop took away this frame: the ROM picks the side to probe
+    /// (0x0809E528 -> 0x080A1D78) before 0x0809E664 clears it.
+    stopped_from: i32,
     /// Tanooki statue timer +0x52 (Down + B as a Tanooki, 0x08097FE0). The port has no
     /// Tanooki suit yet, so nothing sets it; the wand reacts to it (`wand`).
     pub statue: u8,
@@ -719,6 +725,7 @@ impl Player {
         self.dither = (self.dither & 0xF0).wrapping_add(0x70);
         self.clock = frame;
 
+        let wall_push = std::mem::take(&mut self.wall_push);
         let last = self.now.replace((self.x, self.y, self.on_ground));
         self.seen = last.unwrap_or((self.x, self.y, self.on_ground));
         self.seen.2 &= !self.took_off;
@@ -794,6 +801,7 @@ impl Player {
         // The ROM's next water check comes before its move: falling in stops the fall (and
         // in the air the motion across), at the surface the rise is held (`surface_hold`),
         // and the move goes by that; the speeds themselves change next step (`water`).
+        self.wall_stop(wall_push);
         let (x, y, ground) = self.now.unwrap_or((self.x, self.y, self.on_ground));
         let speeds = (self.vx, self.vy);
         if !self.in_water && self.head_in_water(map, x, y) {
@@ -1606,48 +1614,104 @@ impl Player {
         } else if self.vx > 0 {
             self.at_left_end = false;
         }
-        if map.has_slopes() {
-            // The slope pass (`slope_pass`) handles the walls; the right end stops the
-            // player as before.
-            let max = (map.pixel_width() - HITBOX_W) * SUB;
-            if self.x > max {
-                self.x = max;
-                self.vx = 0;
-            }
-            return;
-        }
-        let (px, py) = self.px();
-        let rows = map.row_span(py, self.height());
-        if self.vx > 0 {
-            let tx = (px + HITBOX_W - 1).div_euclid(TILE_PX);
-            if rows.iter().any(|&ty| map.at(tx, ty) == TileKind::Solid) {
-                let moved = self.frame_x_sub();
-                self.x = (tx * TILE_PX - HITBOX_W) * SUB;
-                self.vx = 0;
-                self.pushed_snap(-1, moved);
-            }
-        } else if self.vx < 0 {
-            let tx = px.div_euclid(TILE_PX);
-            if rows.iter().any(|&ty| map.at(tx, ty) == TileKind::Solid) {
-                let moved = self.frame_x_sub();
-                self.x = (tx + 1) * TILE_PX * SUB;
-                self.vx = 0;
-                self.pushed_snap(1, moved);
-            }
+        // The walls are pushed out after the y move (`side_walls`, or `slope_pass`); the
+        // right end stops the player.
+        let max = (map.pixel_width() - HITBOX_W) * SUB;
+        if self.x > max {
+            self.x = max;
+            self.vx = 0;
         }
     }
 
-    /// 0x0809E664 with the push timer (+0x70) running: the frame pushed out of a wall goes
-    /// to the 16 px grid (x & ~0xFFF, + 0x1000 pushing right) rather than to where the side
-    /// probe lines up with the wall; the timer is cleared. `moved` is the frame x (1/256
-    /// px) after the move, before the port's own push-out: the ROM snaps that.
-    fn pushed_snap(&mut self, dir: i32, moved: i32) {
-        if self.push_timer == 0 {
-            return;
+    /// 0x0809A190 in a level without slopes: the side probes after both moves, then the
+    /// push out of a wall, as in `slope_pass` (checked in mGBA, World 1-1's first pipe:
+    /// walking in, the frame is pushed back 1 px a frame and the speed runs up from 0
+    /// again, as in 1-5).
+    fn side_walls(&mut self, map: &Level) {
+        let fx = self.frame_x_sub();
+        let fy = self.y + (self.height() - FRAME_H) * SUB;
+        if let Some(side) = self.wall_probe(map, fx, fy) {
+            self.x += self.push_out(fx, side, false) - fx;
         }
-        self.push_timer = 0;
-        let snapped = (moved & !0xFFF) + if dir > 0 { 0x1000 } else { 0 };
-        self.x += snapped - self.frame_x_sub();
+    }
+
+    /// The side probes (0x0809E40C / 0x0809E528 -> 0x080A1D78, offsets 0x08172D77): the
+    /// side by the speed (read before `wall_stop` clears it), by the frame counter when
+    /// still. A big box probes at frame x 0xE right / 1 left and y 0xE and 0x1B, a small
+    /// one (or crouching) at x 0xD / 2 and y 0x14 and 0x1B (checked in mGBA, World 1-1's
+    /// first pipe from both sides, small and big). Levels with slopes keep the port's
+    /// earlier probes (x 0xD / 3, y 0x17 small or 0xC big and 0x18), which match mGBA at
+    /// World 1-5's pipe where the table's do not: 0x0809E664 has another branch for cell
+    /// kinds 0x15 / 0x16 (8 px alignment) that is not decoded yet. Returns the side probed
+    /// (1 right, -1 left) when either probe is in a solid cell.
+    fn wall_probe(&mut self, map: &Level, fx: i32, fy: i32) -> Option<i8> {
+        let vx = if self.vx == 0 { std::mem::take(&mut self.stopped_from) } else { self.vx };
+        let right = vx > 0 || (vx == 0 && self.clock & 1 != 0);
+        let small = self.small_box();
+        let (dx, upper, lower) = if map.has_slopes() {
+            (if right { 0xD } else { 3 }, if small { 0x17 } else { 0xC }, 0x18)
+        } else {
+            let dx = match (right, small) {
+                (true, false) => 0xE,
+                (true, true) => 0xD,
+                (false, false) => 1,
+                (false, true) => 2,
+            };
+            (dx, if small { 0x14 } else { 0xE }, 0x1B)
+        };
+        let wall = |dy: i32| {
+            let x = fx.div_euclid(SUB) + dx;
+            let y = fy.div_euclid(SUB) + dy;
+            map.at(x.div_euclid(TILE_PX), y.div_euclid(TILE_PX)) == TileKind::Solid
+        };
+        (wall(upper) || wall(lower)).then_some(if right { 1 } else { -1 })
+    }
+
+    /// 0x0809E664's push out of a wall: 1 px a frame away from the side probed until the
+    /// frame x lines up (0x08172DDD: x + 0xE / 2 big, 0xD / 3 small, a multiple of 16; in
+    /// levels with slopes, as checked at World 1-5's pipe, toward the cell's nearer side
+    /// with x + 0xD / 4; to
+    /// the 16 px grid at once while the push timer +0x70 runs, clearing it); the stop
+    /// follows next frame (`wall_stop`).
+    fn push_out(&mut self, mut fx: i32, side: i8, slopes: bool) -> i32 {
+        let px = fx.div_euclid(SUB);
+        let small = self.form == Form::Small;
+        let (dir, edge) = if slopes {
+            if px & 0xF < 8 { (-1, 0xD) } else { (1, 4) }
+        } else {
+            let edge = match (side > 0, small) {
+                (true, false) => 0xE,
+                (true, true) => 0xD,
+                (false, false) => 2,
+                (false, true) => 3,
+            };
+            (-side as i32, edge)
+        };
+        if (px + edge) & 0xF != 0 {
+            fx += dir * SUB;
+            if self.push_timer != 0 {
+                self.push_timer = 0;
+                fx = (fx & !0xFFF) + if dir > 0 { 0x1000 } else { 0 };
+            }
+            self.wall_push = dir as i8;
+        }
+        fx
+    }
+
+    /// The stop of 0x0809E664: pushed out of a wall and moving into it, the speed and the
+    /// slide (+0x28) go to 0. The ROM's frame updates the speed, moves by the old one and
+    /// then pushes; the port moves by the new speed, so a push found by this frame's move
+    /// stops the next frame's speed, after its update and before its move, and is tested
+    /// against that speed (checked in mGBA, 1-5: walking into the pipe at x 748 the speed
+    /// holds 0 a frame after the push, then runs up again 0, -1, -2, -3 to the next push;
+    /// the frog's 0, 0, -2, ...).
+    fn wall_stop(&mut self, dir: i8) {
+        self.stopped_from = 0;
+        if dir != 0 && (dir < 0) == (self.vx >= 0) {
+            self.stopped_from = self.vx;
+            self.vx = 0;
+            self.slide = 0;
+        }
     }
 
     /// The frame's x in 1/256 px (the ROM's +0).
@@ -1668,6 +1732,7 @@ impl Player {
         if map.has_slopes() {
             return self.slope_pass(map, grounded);
         }
+        self.side_walls(map);
         if self.vy >= 0 {
             let ty = map.row_at(py + h);
             let top = map.row_top(ty, py + h);
@@ -1809,16 +1874,9 @@ impl Player {
             let (tx, ty) = cell(px(fx) + dx, px(fy) + dy);
             map.slope(tx, ty)
         };
-        let right = self.vx > 0 || (self.vx == 0 && self.clock & 1 != 0);
-        let side = if right { 0xD } else { 3 };
-        let upper = if small { 0x17 } else { 0xC };
         let head_dy = if small { 0x12 } else { 5 };
-        let wall = |fy: i32, dy: i32| {
-            let (tx, ty) = cell(px(fx) + side, px(fy) + dy);
-            map.at(tx, ty) == TileKind::Solid
-        };
         // All four probes come first; the wall test reads them later.
-        let walls = wall(fy, upper) || wall(fy, 0x18);
+        let walls = self.wall_probe(map, fx, fy);
         let mut feet = shape_at(fx, fy, 0x20, 8);
         let mut head = shape_at(fx, fy, head_dy, 8);
         // Hidden blocks (World 1-5's 0x46): passable tiles with a bump behaviour stop the
@@ -1856,21 +1914,8 @@ impl Player {
                 head = shape_at(fx, fy, 0x12, 8);
             }
         }
-        if walls {
-            let left_half = px(fx) & 0xF < 8;
-            let (dir, edge) = if left_half { (-1, 0xD) } else { (1, 4) };
-            if (px(fx) + edge) & 0xF != 0 {
-                fx += dir * SUB;
-                // 0x0809E664 with +0x70: to the 16 px grid at once.
-                if self.push_timer != 0 {
-                    self.push_timer = 0;
-                    fx = (fx & !0xFFF) + if dir > 0 { 0x1000 } else { 0 };
-                }
-                if (dir < 0) == (self.vx >= 0) {
-                    self.vx = 0;
-                    self.slide = 0;
-                }
-            }
+        if let Some(side) = walls {
+            fx = self.push_out(fx, side, true);
         }
         self.x = fx - (HITBOX_W / 2 - FRAME_W / 2) * SUB;
         self.y = fy - (h - FRAME_H) * SUB;
@@ -2214,9 +2259,17 @@ mod tests {
             kinds[y * w + 4] = TileKind::Solid;
         }
         let mut s = Sim::new(Level::from_kinds(w, h, &kinds), 8 * TILE_PX);
-        s.run(Buttons::LEFT, 300);
-        assert_eq!(s.p.px().0, 5 * TILE_PX);
-        assert_eq!(s.p.vx, 0);
+        s.run(Buttons::LEFT, 200);
+        // 0x0809E664 (checked in mGBA, World 1-1): held into the wall, the player runs up
+        // from 0 again, overlaps it by the probe's 2 px and is pushed back 1 px a frame
+        // to frame x 0x4D (x + 3 on the 16 px grid); he never gets through.
+        let mut xs = Vec::new();
+        for _ in 0..100 {
+            s.run(Buttons::LEFT, 1);
+            xs.push(s.p.frame().0);
+        }
+        assert_eq!(xs.iter().max(), Some(&(5 * TILE_PX - 3)), "{xs:?}");
+        assert!(*xs.iter().min().unwrap() >= 5 * TILE_PX - 6, "{xs:?}");
     }
 
     #[test]
@@ -2246,12 +2299,12 @@ mod tests {
         // 0x0809E664: x & ~0xFFF + 0x1000 (pushed right), not the wall's edge (frame x 0x4E).
         assert_eq!(s.p.frame().0, 5 * TILE_PX);
         assert_eq!(s.p.push_timer, 0, "used up");
-        // Without the timer: the wall's edge.
+        // Without the timer: 1 px a frame, to frame x 0x4D (small: x + 3 on the grid).
         let mut s = Sim::new(Level::from_kinds(w, h, &kinds), 6 * TILE_PX);
         s.run(Buttons::empty(), 10);
         s.p.vx = -0x30 * UNIT;
         s.run(Buttons::empty(), 10);
-        assert_eq!(s.p.frame().0, 5 * TILE_PX - 2);
+        assert_eq!(s.p.frame().0, 5 * TILE_PX - 3);
     }
 
     /// 10x6 map: a solid floor on row 5 and a row of white blocks (id 0x25) on row 3.

@@ -52,6 +52,7 @@ be re-run (the level magic is now `SMA4LV1A`).
 | 43 | Sound pan and volume by position | not committed |
 | 44 | The item's palette checked: nothing to port | not committed |
 | 45 | The music box | not committed |
+| 46 | Walls: the stop a frame later, and 1-1's push-out | not committed |
 
 `fbf9330` referenced code that was not committed (`spade`, `title`, `FortressSheet` /
 `CHEST_SHEET`); groups 1-3 supplied it, so `HEAD` builds again.
@@ -799,6 +800,26 @@ while they sleep and in World 9. Its music is not played. World 1 gives no music
   Bro walks); the port's screenshot shows the same pose. Not checked: the Toad House and
   spade exits (from the decompile).
 
+### 46. Walls: the stop a frame later, and 1-1's push-out
+Walking or running into a wall, Mario now stops as in the ROM: the speed holds at 0 a
+frame after the push, then runs up again, so held against a pipe he edges in and is pushed
+back 1 px a frame in the ROM's rhythm. In levels without slopes (World 1-1) he used to stop
+flush against the wall and, going left, stayed stuck at speed 0; he now overlaps it by a
+pixel or two like in the ROM. The frog's leftovers out of 1-5's pool (1 px blips, a -0x19
+speed downhill) no longer show in fresh mGBA replays.
+
+- `sma4-core/src/player.rs`: `wall_push` / `wall_stop` (the stop lands on the next frame's
+  speed, after its update), `stopped_from` (the side probe reads the speed before the
+  stop), `wall_probe` / `push_out` shared by the slope pass and the new `side_walls` (flat
+  levels, after the y move: offsets 0x08172D77, push table 0x08172DDD); `move_x` no longer
+  snaps to the wall's tile (`pushed_snap` gone). Tests `wall_stops_player` and
+  `pushed_into_a_wall_the_frame_snaps_to_the_16_px_grid` updated to the ROM's numbers.
+- `docs/re-notes.md` (walls, frog in water).
+- Checked in mGBA, frame by frame: 1-5's pipe (small, big, frog), 24 frog runs out of the
+  pool, and 1-1's first pipe (small and big from both sides, big running with B): identical
+  apart from enemy hits at other frames (savestate vs fresh level) and the known one-frame
+  lead on a hop.
+
 ## Documentation
 
 ### 9. Docs
@@ -813,9 +834,9 @@ while they sleep and in World 9. Its music is not played. World 1 gives no music
 ## Known gaps
 - The coin ship (quota kind 2) is not ported (`docs/re-notes.md`).
 - Items: 14 and 15 are refused (e-Reader only). The music box's music is not played.
-- Frog: out of a pool to the left the position is 1 px off for a frame or two at three
-  spots, and hopping down a dry slope the ROM's speed reads -0x19 for two frames where the
-  port's stays -0x18 (`docs/re-notes.md`, frog in water).
+- Walls in levels with slopes use the port's own probe offsets, matched to mGBA at 1-5's
+  pipe; 0x0809E664's branch for cells of kind 0x15 / 0x16 is not decoded
+  (`docs/re-notes.md`, walls).
 - Audio: no music. Off the screen a positioned effect follows the driver's measured gain
   but not its per-sample rounding (error 0.06 median, ~0.3 at volume 0x08, below the
   first measured volume).

@@ -148,6 +148,9 @@ and down hills without jumping, walks slower uphill (0x0D, running 0x16), and wa
 only checked 8 px and more above his feet. Re-run `sma4-extract` (the level files now carry
 the slope tables).
 
+Walls stop Mario as in the ROM: held against one, he edges in a pixel or two, is pushed back
+1 px a frame, and his speed stays 0 for a frame after each push before it runs up again.
+
 Holding Down on a slope makes Mario slide down it in the slide pose, faster every frame (the
 slope's push, up to 0x40) and slowing by 1 a frame on flat ground; Left, Right or Up, or
 leaving the ground, ends the slide. World 1-5 starts with him sliding down its hill. Sliding

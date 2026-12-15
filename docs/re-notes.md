@@ -554,6 +554,23 @@ Speeds are signed bytes in 1/16 px per frame (player +0x1C x, +0x1D y); y += vy 
   threshold; pushes the player out 1 px a frame and stops vx (and the slide) when moving
   into it (0x0809E664, also used by the flat collision 0x0809A190; with player +0x70 set
   it snaps to the 16 px grid instead: see Larry Koopa).
+* The wall stop's frame: the ROM updates the speed, moves by the old one, then pushes, so
+  the push clears the speed just updated. The port moves by the new speed, so its push
+  clears the next frame's speed, after that frame's update (`Player::wall_stop`). Held
+  into a wall the speed then runs 0, 0, 1, 2, ... up to the next push (frog 0, 0, 2, ...),
+  never 0, 1, 2. The side probed is picked (0x080A1D78) from the speed before 0x0809E664
+  clears it. mGBA, 1-5's pipe at x 748 (small, big, frog) and 1-1's first pipe (cols
+  0x16-0x17, small and big, both sides, with and without B): identical every frame.
+* Side probes and push in a level without slopes (0x0809E40C, offsets 0x08172D77 (y, x)
+  by 0x080A1D78's index; checked in mGBA, 1-1): big x 0xE right / 1 left, y 0xE and 0x1B;
+  small (form 0 or +0x48) x 0xD / 2, y 0x14 and 0x1B. 0x0809E664's last branch pushes away
+  from the side probed (+0x8E bit 2) until x + 0x08172DDD[side + 2 if small] (0xE / 2 big,
+  0xD / 3 small) is on the 16 px grid. The port used to stop the player flush against the
+  wall's tile; the ROM overlaps it by a pixel or two and pushes back 1 px a frame. In 1-5
+  (slopes) the port keeps its earlier probes (x 0xD / 3, y 0x17 / 0xC and 0x18) and push
+  (toward the cell's nearer side, x + 0xD / 4), which match mGBA at the pipe there while
+  the table's are a pixel off: 0x0809E664 has another branch for probe cells of kind 0x15 /
+  0x16 (8 px alignment, x & 7) that is not decoded.
 * Left end of a level (mGBA, 1-1 and 1-2, any camera; both collision kinds): after the
   move, if the frame was at x 4 or less before it and the player moved left, the speed
   stops and a frame left of 4 is put back at 4 with its fraction (0x3A0 -> 0x220 ->
@@ -1442,10 +1459,13 @@ of the player against the port). See `sma4-core/src/player.rs`, `fire.rs`.
   frog's hop grow to his own tops (0x18 / 0x28 / 0x38, see "Wading"), 1 a frame from the
   floor table, where the port used to hold him at 0x10 (`FROG_WADE_MAX`). mGBA replays (the
   V-shaped pool, out to the right with Right and Right + B, 150 frames each): speeds and
-  positions identical. Left: out to the left (Left 120 frames, then Left + B), speeds match
-  but the position is 1 px off for a frame or two at three spots (two just out of the water,
-  one on the dry slope), and hopping down the right slope on dry land the ROM's speed reads
-  -0x19 for two frames where the port's stays -0x18 (the speed's fraction byte).
+  positions identical. Left (2026-12-11, 24 runs from four start x and two heights: Left
+  then Left + B, Left + B, and Left with A hops): identical out of the pool and down the dry
+  slope (the 1 px blips and the -0x19 speed seen earlier are gone), up to the pipe at x 748,
+  where the wall stop was a frame early (see "Walls in the slope pass"). What still differs:
+  a hop pressed the frame after a button (the one-frame lead), and the pipe's enemy hitting
+  the frog at another frame (the recording starts from a savestate, the port from a fresh
+  level).
 * Tanooki statue (0x08097FE0): Down held + B pressed (not carrying) -> puff +0x3E = 0x17
   (sound 0x4B), request +0x50 = 0x20 -> +0x52 = 0xC0 (0x080952F0), crouch off. While
   +0x52 is set: -1 a frame, pose 0x1E in palette 0x08173050[7], speed across 0 (unless
