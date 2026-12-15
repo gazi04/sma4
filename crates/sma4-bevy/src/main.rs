@@ -48,6 +48,7 @@ const USAGE: &str = "usage: sma4 [--assets <dir>] [--level <hex id>] [--viewer]
   --behind  debug: start behind the scenery (as just through a white block)
   --no-enemies  debug: leave the level's enemy list out
   --map  start on the world map even with debug options / scripts
+  --world <1-9>  debug: start on that world's map (implies --map)
   --lives <n>  debug: start with n lives
   --progress <n>  debug: the game's progress byte (not 0 once beaten; the Advance Coin appears)
   --items <hex,...>  debug: start with these items (1 mushroom, 2 flower, 3 leaf, 9 star,
@@ -104,6 +105,7 @@ struct Args {
     map_airship: Option<(usize, usize)>,
     white_house: Option<(usize, usize)>,
     map_at: Option<(usize, usize)>,
+    world: u8,
     spade: bool,
     streak: Option<u8>,
     title: bool,
@@ -135,6 +137,7 @@ fn parse_args() -> Option<Args> {
         map_airship: None,
         white_house: None,
         map_at: None,
+        world: 1,
         spade: false,
         streak: None,
         title: false,
@@ -153,6 +156,10 @@ fn parse_args() -> Option<Args> {
             "--spawn-row" => args.spawn_row = Some(it.next()?.parse().ok()?),
             "--no-enemies" => args.no_enemies = true,
             "--map" => args.map = true,
+            "--world" => {
+                args.world = it.next()?.parse().ok().filter(|w| (1..=9).contains(w))?;
+                args.map = true;
+            }
             "--lives" => args.lives = Some(it.next()?.parse().ok()?),
             "--progress" => args.progress = it.next()?.parse().ok()?,
             "--items" => {
@@ -296,6 +303,7 @@ fn main() -> AppExit {
             .insert_resource(worldmap::MapAirship(args.map_airship))
             .insert_resource(worldmap::WhiteHouse(args.white_house))
             .insert_resource(worldmap::MapAt(args.map_at))
+            .insert_resource(worldmap::StartWorld(args.world - 1))
             .insert_resource(spade::DebugSpade(args.spade.then_some(args.streak.unwrap_or(0))))
             .insert_resource(spade::DebugStreak(args.streak))
             .insert_resource(title::DebugTitle(args.title))

@@ -5,6 +5,8 @@
 //! manifest.txt              which ROM the assets came from
 //! levels/level_XXX.bin      level layout (metatile ids), solidity, backdrop (XXX = level id, hex)
 //! levels/level_XXX.png      all 512 metatiles of the level's tileset, 16x16 each, stacked
+//! levels/level_XXX_list_YYY.bin  the level's enemy list YYY, when the map enters it with more
+//!                           than one list (the level file holds the first)
 //! objects/coin_spin.png     spin frames of a coin popping out of a block
 //! map/world1_walk.bin       world map grid, start, enterable spots; world1_meta.png / _mario.png
 //! gfx/XXXXXXXX.png          every LZ77 tile blob in the ROM (greyscale), for the viewer
@@ -23,6 +25,8 @@ pub const METATILE: u32 = 16;
 pub const DEFAULT_DIR: &str = "assets/extracted";
 
 const LEVEL_MAGIC: &[u8; 8] = b"SMA4LV1A";
+/// A level's other enemy list (`LevelAsset::write_enemy_list`).
+const ENEMY_LIST_MAGIC: &[u8; 8] = b"SMA4EL01";
 
 #[derive(Debug, thiserror::Error)]
 pub enum AssetError {
@@ -427,6 +431,56 @@ impl LevelAsset {
     pub fn paths(dir: &Path, level_id: u16) -> (PathBuf, PathBuf) {
         let stem = dir.join("levels").join(format!("level_{level_id:03x}"));
         (stem.with_extension("bin"), stem.with_extension("png"))
+    }
+
+    /// The enemy list of a level the map enters with more than one list (World 2's Hammer
+    /// Bro arena 0x184 has lists 0xC2 and 0xC1): the level file keeps the first list seen,
+    /// each other list is written here (`write_enemy_list`).
+    pub fn enemy_list_path(dir: &Path, level_id: u16, list: u16) -> PathBuf {
+        dir.join("levels").join(format!("level_{level_id:03x}_list_{list:03x}.bin"))
+    }
+
+    /// Writes `enemies` as the level's other list `list` (see `enemy_list_path`).
+    pub fn write_enemy_list(dir: &Path, level_id: u16, list: u16, enemies: &[EnemySpawn]) -> Result<()> {
+        let mut out = Vec::with_capacity(10 + enemies.len() * ENEMY_BYTES);
+        out.extend_from_slice(ENEMY_LIST_MAGIC);
+        out.extend_from_slice(&(enemies.len() as u16).to_le_bytes());
+        for e in enemies {
+            out.extend_from_slice(&e.kind.to_le_bytes());
+            out.extend_from_slice(&e.col.to_le_bytes());
+            out.push(e.row);
+            out.extend_from_slice(&e.extra);
+        }
+        write(&Self::enemy_list_path(dir, level_id, list), &out)
+    }
+
+    /// The level's other list `list`, if one was written (`None`: the level file's own list
+    /// is the one to use).
+    pub fn read_enemy_list(dir: &Path, level_id: u16, list: u16) -> Result<Option<Vec<EnemySpawn>>> {
+        let path = Self::enemy_list_path(dir, level_id, list);
+        if !path.exists() {
+            return Ok(None);
+        }
+        let d = read(&path)?;
+        let bad = || AssetError::BadLevel(path.clone());
+        if d.len() < 10 || &d[..8] != ENEMY_LIST_MAGIC {
+            return Err(bad());
+        }
+        let n = u16::from_le_bytes([d[8], d[9]]) as usize;
+        let body = &d[10..];
+        if body.len() != n * ENEMY_BYTES {
+            return Err(bad());
+        }
+        Ok(Some(
+            body.chunks_exact(ENEMY_BYTES)
+                .map(|e| EnemySpawn {
+                    kind: u16::from_le_bytes([e[0], e[1]]),
+                    col: u16::from_le_bytes([e[2], e[3]]),
+                    row: e[4],
+                    extra: [e[5], e[6]],
+                })
+                .collect(),
+        ))
     }
 
     pub fn metatile(&self, x: usize, y: usize) -> u16 {

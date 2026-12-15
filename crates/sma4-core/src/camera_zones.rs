@@ -203,7 +203,14 @@ impl CameraZones {
     pub fn settle(&mut self, player: &Player) {
         let p = self.params;
         let lowest = p.bottom as i32 - VIEW_LAST_ROW;
-        let mut y = (player.frame().1 - p.dead_zone[1] as i32).clamp(p.top as i32, lowest);
+        // The follow's order (0x080996F0): the lowest y first, then the top, which can be
+        // below it (World 2's 0x180: top 0x1AF, lowest 0x110).
+        let mut y = player.frame().1 - p.dead_zone[1] as i32;
+        if y >= lowest {
+            y = lowest;
+        } else if y < p.top as i32 {
+            y = p.top as i32;
+        }
         if p.mode == 2 && !HOUSES.contains(&self.level) {
             self.base = if y > p.top as i32 + WINDOW { GROUND_TOP } else { p.top as i32 };
             y = y.clamp(self.base, (self.base + WINDOW).min(lowest).max(self.base));

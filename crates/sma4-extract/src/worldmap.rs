@@ -507,7 +507,8 @@ const ENTER_ALWAYS: u32 = 0x0813_A616;
 const ENTER_ALWAYS_LEN: u32 = 11;
 /// The levels behind the world's enterable spots (course levels only: Toad houses and the
 /// spade game, whose ids have bit 15 set or tileset 15, are not levels; the King's castle
-/// is the throne room, whose junction chain leads to the airship), first-seen order.
+/// is the throne room, whose junction chain leads to the airship), first-seen order, one
+/// entry per (level, enemy list).
 pub fn course_levels(
     rom: &Rom,
     m: &mut Machine,
@@ -538,7 +539,7 @@ pub fn course_levels(
         let course = n.level & 0x8000 == 0
             && n.enemies & 0x8000 == 0
             && n.tileset != 15;
-        if enterable && course && !out.iter().any(|l| l.0 == n.level) {
+        if enterable && course && !out.iter().any(|l| l.0 == n.level && l.2 == n.enemies) {
             out.push((n.level, n.tileset, n.enemies));
         }
     }
@@ -548,7 +549,8 @@ pub fn course_levels(
 /// The battle arenas: the level-table entries of the path junctions (tiles that cannot be
 /// entered), where a map object meeting Mario starts a battle (0x08031DDC -> map sub-state
 /// 0x16 with 0x03003AF7 = the object's kind; 0x08009A3C then loads the entry for Mario's
-/// cell as for any spot). World 1: levels 0x4E and 0x4F, tileset 3, enemy list 0x61.
+/// cell as for any spot). World 1: levels 0x4E and 0x4F, tileset 3, enemy list 0x61. World
+/// 2: level 0x184 (tileset 9) with lists 0xC2 and 0xC1, one entry per list.
 /// Tiles (second plane << 8 | tile) on which a map object can meet Mario (0x08031D5C).
 const CONTACT_TILES: u32 = 0x0814_26EC;
 const CONTACT_TILES_LEN: u32 = 13;
@@ -569,7 +571,7 @@ pub fn battle_levels(rom: &Rom, m: &mut Machine, world: u8) -> Result<Vec<(u16, 
         };
         let enterable = always.contains(&tile) || tile >= t[(tile >> 6) as usize];
         let meets = (0..CONTACT_TILES_LEN).any(|i| rom.u16(CONTACT_TILES + i * 2).is_ok_and(|c| c == tile as u16));
-        if !enterable && meets && n.level & 0x8000 == 0 && n.enemies & 0x8000 == 0 && !out.iter().any(|l| l.0 == n.level) {
+        if !enterable && meets && n.level & 0x8000 == 0 && n.enemies & 0x8000 == 0 && !out.iter().any(|l| l.0 == n.level && l.2 == n.enemies) {
             out.push((n.level, n.tileset, n.enemies));
         }
     }

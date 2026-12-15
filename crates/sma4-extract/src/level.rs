@@ -28,6 +28,8 @@ const V_Y: u32 = 0x0300_3AD0;
 const V_X: u32 = 0x0300_3AD1;
 const V_VERTICAL: u32 = 0x0300_3CB3;
 const V_LEVEL_STATE: u32 = 0x0300_7818;
+/// The fill metatiles 0x03003DCA / 0x03003DCB (0x080174EC: both 0x80).
+const V_FILL_TILE: u32 = 0x0300_3DCA;
 const V_GFX_SET: u32 = 0x0300_37DF;
 const V_BG_SCENE: u32 = 0x0300_3BBF;
 const V_LEVEL_ID: u32 = 0x0300_3B0A;
@@ -51,6 +53,12 @@ const FN_BANK0: u32 = 0x0801_4A20;
 const FN_BANK1: u32 = 0x0801_49F8;
 const FN_FILL_ROWS: u32 = 0x0801_4A48;
 const FN_FILL_PAGES: u32 = 0x0801_4B94;
+/// The level loader the tileset setups end with (header, objects, scene).
+const FN_LOAD_LEVEL: u32 = 0x0801_4F20;
+/// Setup per tileset (0 the map's, 1 0x080174EC, 9 the desert's 0x08021BA8, ...): pre-fill,
+/// fill metatiles, then 0x08014F20.
+const TILESET_SETUPS: u32 = 0x0813_61B4;
+const LAST_LEVEL_TILESET: u8 = 14;
 const FN_LOAD_BG_GFX: u32 = 0x0802_E860;
 const FN_LOAD_PALETTES: u32 = 0x0800_85AC;
 
@@ -200,12 +208,23 @@ pub fn extract_at(
 
     m.clear_ram()?;
     m.w32(V_LEVEL_STATE, SCRATCH_STATE)?;
-    // Same pre-fill as the tileset setup (0x080174EC): every page starts as sky.
+    // Sky everywhere first (0x080174EC's fill, as the running game's buffers hold from
+    // earlier levels), then the tileset's own setup (0x081361B4[tileset]) on top: its
+    // pre-fill and the fill metatiles 0x03003DCA / DCB some generators draw with. Its
+    // closing call to the loader 0x08014F20 is skipped: `load_objects` runs the objects.
+    // The desert's (9, 0x08021BA8) lays its sand floor 0x56 under every page in the
+    // classic game (0x03003A2F = 0, as here).
     for i in 0..0xF0 {
         m.call(FN_FILL_ROWS, &[SKY.id as u32, i])?;
     }
     for i in 0..0x340 {
         m.call(FN_FILL_PAGES, &[SKY.id as u32, i])?;
+    }
+    m.w8(V_FILL_TILE, SKY.id)?;
+    m.w8(V_FILL_TILE + 1, SKY.id)?;
+    if (1..=LAST_LEVEL_TILESET).contains(&tileset) {
+        let setup = rom.u32(TILESET_SETUPS + tileset as u32 * 4)? & !1;
+        m.call_skipping(setup, &[], FN_LOAD_LEVEL)?;
     }
     let mut pointers = Vec::new();
     let records = load_objects(m, rom, data, tileset, &mut pointers)?;

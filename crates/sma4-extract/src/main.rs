@@ -18,14 +18,14 @@ mod worldmap;
 
 use std::path::PathBuf;
 
-use sma4_assets::{DEFAULT_DIR, Rgba, gfx_path, write_manifest};
+use sma4_assets::{DEFAULT_DIR, LevelAsset, Rgba, gfx_path, write_manifest};
 use sma4_rom::{Rom, gfx};
 
 const USAGE: &str =
     "usage: sma4-extract <rom.gba> [--out <dir>] [--level <id>:<tileset>:<enemies> ...]
   --out    output directory (default assets/extracted)
   --level  level to extract: hex level id, tileset, hex enemy-list id; repeatable
-           (default: every course level of World 1's map, 1-1 first)
+           (default: every course level of World 1's and World 2's maps, 1-1 first)
            areas behind pipes (each level's alternate area) are extracted as well";
 
 const SHEET_COLS: usize = 32;
@@ -101,6 +101,8 @@ const TOAD_HOUSE_1_3: u16 = 0x106;
 const TOAD_HOUSE_TILESET: u8 = 7;
 const TOAD_HOUSE_1_3_LIST: u32 = 0x0816_BA52;
 const MAP_HOUSE: u16 = 0x102;
+/// Worlds whose levels are extracted by default (World 1 and World 2).
+const EXTRACTED_WORLDS: u8 = 2;
 /// World index of the Warp Zone (World 9).
 const WARP_ZONE: u8 = 8;
 const MAP_HOUSE_LIST: u32 = 0x0816_BA4C;
@@ -125,20 +127,23 @@ fn run(args: &Args) -> Result<(), String> {
 
     let mut m = emu::Machine::new(rom.bytes()).map_err(|e| e.to_string())?;
     sound::extract_sounds(&rom, &args.out).map_err(|e| e.0)?;
-    // By default: every course level World 1's map can enter (1-1 first).
-    let levels = if args.levels.is_empty() {
-        worldmap::course_levels(&rom, &mut m, 0).map_err(|e| e.0)?
-    } else {
-        args.levels.clone()
-    };
-    let mut levels = levels;
-    // The battle arenas of the map's path junctions (Hammer Bros).
+    // By default: every course level World 1's and World 2's maps can enter (1-1 first),
+    // and the battle arenas of their path junctions (Hammer Bros). A level the map enters
+    // with more than one enemy list (World 2's arena 0x184: lists 0xC2 and 0xC1) is listed
+    // once per list.
+    let mut levels: Vec<(u16, u8, u16)> = Vec::new();
     if args.levels.is_empty() {
-        for l in worldmap::battle_levels(&rom, &mut m, 0).map_err(|e| e.0)? {
-            if !levels.iter().any(|k| k.0 == l.0) {
-                levels.push(l);
+        for world in 0..EXTRACTED_WORLDS {
+            let course = worldmap::course_levels(&rom, &mut m, world).map_err(|e| e.0)?;
+            let battle = worldmap::battle_levels(&rom, &mut m, world).map_err(|e| e.0)?;
+            for l in course.into_iter().chain(battle) {
+                if !levels.iter().any(|k| k.0 == l.0 && k.2 == l.2) {
+                    levels.push(l);
+                }
             }
         }
+    } else {
+        levels = args.levels.clone();
     }
     let course_levels = levels.len();
     // Where end-of-level pipes lead (0x080056A0), and World 1's end room with the areas.
@@ -152,6 +157,8 @@ fn run(args: &Args) -> Result<(), String> {
     let mut letter = None;
     while n < levels.len() {
         let (id, tileset, enemies) = levels[n];
+        // The same level with another enemy list: only that list is written.
+        let other_list = levels[..n].iter().any(|l| l.0 == id);
         let asset = match level::extract(&rom, &mut m, id, tileset, enemies) {
             Ok(a) => a,
             // A pipe's area that does not load is skipped (its pipe then stays shut).
@@ -172,6 +179,11 @@ fn run(args: &Args) -> Result<(), String> {
                 ));
             }
         };
+        if other_list {
+            LevelAsset::write_enemy_list(&args.out, id, enemies, &asset.enemies).map_err(|e| e.to_string())?;
+            n += 1;
+            continue;
+        }
         asset.write(&args.out).map_err(|e| e.to_string())?;
         // Every level's OBJ VRAM and palette as it loads them, for what the game draws as
         // hardware sprites (`sma4_core::obj`: the tail's hit star in any level). The castle
@@ -281,7 +293,7 @@ fn run(args: &Args) -> Result<(), String> {
         ending::extract(&rom, &mut m, &args.out, letter).map_err(|e| e.0)?;
     }
     // Worlds 2-8's maps: World 2 is where the game goes after World 1's castle, and World
-    // 9's pipes lead to all of them (their levels are not extracted).
+    // 9's pipes lead to all of them (World 2's levels are extracted above, Worlds 3-8's not).
     if args.levels.is_empty() {
         for world in 1..WARP_ZONE {
             worldmap::extract_world_map(&rom, &mut m, world, &args.out).map_err(|e| e.0)?;

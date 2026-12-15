@@ -53,6 +53,7 @@ be re-run (the level magic is now `SMA4LV1A`).
 | 44 | The item's palette checked: nothing to port | not committed |
 | 45 | The music box | not committed |
 | 46 | Walls: the stop a frame later, and 1-1's push-out | not committed |
+| 47 | World 2's levels extracted; the tilesets' own pre-fill | not committed |
 
 `fbf9330` referenced code that was not committed (`spade`, `title`, `FortressSheet` /
 `CHEST_SHEET`); groups 1-3 supplied it, so `HEAD` builds again.
@@ -820,6 +821,41 @@ speed downhill) no longer show in fresh mGBA replays.
   apart from enemy hits at other frames (savestate vs fresh level) and the known one-frame
   lead on a hop.
 
+### 47. World 2's levels extracted; the tilesets' own pre-fill
+World 2's levels are now extracted with World 1's and load in the game: its course levels,
+the pipe areas behind them, the fortress, the pyramid, the pipeways, the castle's throne
+room, airship and cabin, and the Hammer Bro arena with both of its enemy lists. The desert
+levels have their sand floor (before, Mario fell through it at once). Levels are drawn
+from the ROM's own per-tileset setup, which also removes pillar columns 1-4 and 1-6 showed
+but the ROM does not have, and gives the Toad Houses, the throne room's floor rows, the sky
+rooms and the airship the background metatiles their setups lay down. Most of World 2's
+enemies are not ported yet (`docs/world2.md`).
+
+- `sma4-extract/src/main.rs`: World 1's and World 2's course and battle levels by default
+  (`EXTRACTED_WORLDS`); a level listed again with another enemy list writes only that list.
+- `sma4-extract/src/worldmap.rs`: `course_levels` / `battle_levels` keep one entry per
+  (level, enemy list).
+- `sma4-extract/src/level.rs`: sky fill, then the tileset's setup (0x081361B4[tileset],
+  `TILESET_SETUPS`) with its 0x08014F20 call skipped.
+- `sma4-extract/src/emu.rs`: `Machine::call_skipping` (a routine run with one callee
+  stubbed to `bx lr`).
+- `sma4-assets/src/lib.rs`: `LevelAsset::enemy_list_path` / `write_enemy_list` /
+  `read_enemy_list` (`level_XXX_list_YYY.bin`, magic `SMA4EL01`); the level format is
+  unchanged.
+- `sma4-bevy/src/level.rs`: a map spot entered with another list takes that list's file.
+- `sma4-bevy/src/main.rs`, `worldmap.rs`: `--world <1-9>` starts on that world's map.
+- `sma4-core/src/camera_zones.rs`: the debug start's camera checks the lowest y first,
+  then the top, as the follow does (0x080996F0); level 0x180's top (0x1AF) lies below its
+  lowest camera y and panicked `clamp`.
+- `docs/re-notes.md` ("Tileset setup"), `docs/world2.md`, `README.md` (the map).
+- Checked in mGBA: the page buffer of 1-4 entered from its node and of World 2's fortress
+  0x18E (reached through the Warp Zone) match the extraction cell for cell. All 21 World 2
+  levels and World 1's levels start in the port without a crash; the desert levels and
+  the arena hold Mario up. `cargo test --workspace` passes. Not compared with mGBA yet:
+  the other tilesets' pre-fills (Toad House, throne room rows 25-26, sky rooms, airship).
+  The airship deck's debug start (`--level 205`) loses a life in 150 idle frames with the
+  old and the new extraction alike.
+
 ## Documentation
 
 ### 9. Docs
@@ -840,7 +876,8 @@ speed downhill) no longer show in fresh mGBA replays.
 - Audio: no music. Off the screen a positioned effect follows the driver's measured gain
   but not its per-sample rounding (error 0.06 median, ~0.3 at volume 0x08, below the
   first measured volume).
-- Maps: Worlds 2-8's levels are not extracted; Worlds 5 and 8 don't scroll (their own
+- Maps: Worlds 3-8's levels are not extracted (World 2's are, group 47, most of its
+  enemies not ported: `docs/world2.md`); Worlds 5 and 8 don't scroll (their own
   vertical scheme), nor does any map vertically.
 
 ## Suggested commit order

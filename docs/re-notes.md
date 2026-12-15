@@ -56,6 +56,42 @@ an **enemy list**. The loader is `0x08014F20` (called "load_level_objects" here)
 The **tileset** (0..17, `0x03003849`) is *not* stored in the object stream. The caller sets it:
 world-map entry, or the parent level's header for pipe destinations.
 
+### Tileset setup (0x08015BAC -> 0x081361B4[tileset])
+Before the loader, the tileset's own setup pre-fills the level pages and the fill metatiles
+0x03003DCA / 0x03003DCB (read by generators such as 0x08019974), then calls 0x08014F20.
+The fill routines: 0x08014A48(id, i) writes byte i (< 0xF0: rows 0-14) of all 16 pages,
+0x08014B94(id, i) byte 0xC0 + i (< 0x340: rows 12-63); both clear the high plane there.
+
+| Tileset | Setup | Pre-fill (classic game, 0x03003A2F = 0) | 0x03003DCA / DCB |
+|---|---|---|---|
+| 0 (map) | 0x0800932C | 0x080092EC | - |
+| 1 | 0x080174EC | 0x80 everywhere | 0x80 / 0x80 |
+| 2 | 0x08022850 | row 0 0xE5, rows 1-24 2, row 25 0x15/0x16, from row 26 0x17/0x18 | 2 / 2 |
+| 3, 14 | 0x0801CF68 | 2 everywhere | 2 / 2 |
+| 4, 12 | 0x0801DE4C | row 0 0x86, the rest 0x80 | 0x86 / 0x80 |
+| 5, 11 | 0x08020150 | (not read yet) | 0x80 / 0x80 |
+| 6 | 0x0801F148 | 0x8A everywhere | 0x8A / 0x8C |
+| 7 | 0x0801F198 | rows 0-14 0x42, rows 15-25 0x48, from row 26 0x0A/0x0B | unchanged |
+| 8 | 0x0801F1FC | 0x8D (0x80 with 0x03003A2F set), via 0x0801EEC4 | 0x80 / 0x80 |
+| 9 | 0x08021BA8 | 0x80, from row 26 down **0x56: the desert's sand floor** (0x80 with 0x03003A2F set) | 0x80 / 0x80 |
+| 10 | 0x08023DE0 | (2 in the levels extracted) | |
+| 13 | 0x080201A8 | (0x12 in the levels extracted) | 0x12 / 0x12 |
+| 15-17 | 0x08024304 | (not read yet) | |
+
+The extractor (`sma4-extract/src/level.rs`) first fills everything with 0x80 (as earlier
+levels leave the buffers), then calls the setup with its 0x08014F20 call stubbed and runs
+the objects itself. Checked against mGBA's page buffer (0x0202E000..): World 1-4 (0xD2,
+tileset 4) entered from its map node and World 2's fortress 0x18E (tileset 9) identical cell
+for cell. Before this the extractor filled 0x80 for every tileset: desert levels had no floor
+(Mario fell through at once), and 1-4 / 1-6 showed pillar columns (0x87-0x89) the ROM does
+not have. Note: the setup runs in the same frame the map writes 0x03003849 (map sub-state
+0x16), so poking another level's tileset in mGBA afterwards does not change its pre-fill;
+enter the level from its own node.
+
+The map's level entries (0x08009A3C) pair a level with an enemy list per cell, so one level
+can be entered with several lists: World 2's Hammer Bro arena 0x184 has lists 0xC2 and 0xC1.
+The extractor writes the level once and each other list as `level_184_list_0c1.bin`.
+
 ### Object stream
 ```
 header   11 bytes

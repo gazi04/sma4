@@ -64,6 +64,10 @@ pub struct MapAirship(pub Option<(usize, usize)>);
 #[derive(Resource, Default)]
 pub struct WhiteHouse(pub Option<(usize, usize)>);
 
+/// `--world`: the world whose map the game starts on (0 = World 1).
+#[derive(Resource)]
+pub struct StartWorld(pub u8);
+
 /// `--map-at`: Mario's map cell at the start.
 #[derive(Resource)]
 pub struct MapAt(pub Option<(usize, usize)>);
@@ -167,8 +171,11 @@ fn spawn_map(
     airship: Option<Res<MapAirship>>,
     house: Option<Res<WhiteHouse>>,
     start_at: Option<Res<MapAt>>,
+    start_world: Option<Res<StartWorld>>,
 ) {
-    let Some(mut map) = build_world(&mut commands, &dir.0, 0, &mut images, *camera) else { return };
+    let world = start_world.map_or(0, |w| w.0);
+    let Some(mut map) = build_world(&mut commands, &dir.0, world, &mut images, *camera) else { return };
+    game.0.status.world = world + 1;
     for &(c, r) in cleared.iter().flat_map(|c| c.0.iter()) {
         map.clear_cell(c, r);
     }

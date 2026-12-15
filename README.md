@@ -303,11 +303,14 @@ hammer can break; none in World 1) in its way shatters and the hammer bursts. Lo
 to a hit makes Mario big, and a white outline of the suit floats up from where he stood and
 drifts right off the screen (re-run `sma4-extract` for its art). World 9 shows its "WORLD 9
 WARP ZONE!" sign and the world numbers over its pipes, and each pipe leads to its world's map (Worlds 2-8), which starts with its "WORLD n" panel;
-maps wider than the screen scroll by half a screen when Mario stands near an edge. Those
-worlds' levels are not ported: entering one leaves you on the map. After a life lost in
+maps wider than the screen scroll by half a screen when Mario stands near an edge. World
+2's levels load and can be walked through (the desert's sand floor included), but most of
+their enemies are not ported yet (see `docs/world2.md`). Worlds 3-8's levels are not
+extracted: entering one leaves you on the map. After a life lost in
 the airship, the map's airship flies to another spot; walk onto it to board it again (the
 iris closes and you are thrown up onto its deck, without the throne room). Not ported: Worlds 5 and
-8's own scrolling. Debug: `--map --map-airship 4,3` puts the waiting airship right of START. Debug: `--items
+8's own scrolling. Debug: `--map --map-airship 4,3` puts the waiting airship right of START;
+`--world 2` starts on World 2's map. Debug: `--items
 1,2,3,9,c` starts with items (hex ids; in scripts `Q` is the L button), `--form 0-6`.
 Debug: `--level c` starts World 1-3; `--level c --spawn-col 104 --spawn-row 21` on the
 white block; `--level c --spawn-col 140 --behind` starts behind the scenery near the

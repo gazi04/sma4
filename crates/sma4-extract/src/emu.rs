@@ -107,6 +107,17 @@ impl Machine {
         self.uc.reg_read(RegisterARM::R0).map(|v| v as u32).map_err(err)
     }
 
+    /// `call`, with the Thumb function at `skip` made to return at once (`bx lr`) for the
+    /// duration: runs a routine without one of the routines it calls.
+    pub fn call_skipping(&mut self, func: u32, args: &[u32], skip: u32) -> Result<()> {
+        const BX_LR: [u8; 2] = [0x70, 0x47];
+        let saved = self.read(skip, 2)?;
+        self.write(skip, &BX_LR)?;
+        let r = self.call(func, args);
+        self.write(skip, &saved)?;
+        r
+    }
+
     /// Calls a Thumb function with up to four arguments and runs it to completion.
     pub fn call(&mut self, func: u32, args: &[u32]) -> Result<()> {
         let uc = &mut self.uc;

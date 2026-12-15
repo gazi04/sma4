@@ -372,7 +372,15 @@ fn load_pending_level(
     old: Query<Entity, With<LevelTiles>>,
 ) {
     let Some(node) = game.0.pending_level.take() else { return };
-    let level = match LevelAsset::read(&dir.0, node.level) {
+    // A level entered with another enemy list than its file's (World 2's arena 0x184 with
+    // list 0xC1) takes that list's file.
+    let level = LevelAsset::read(&dir.0, node.level).and_then(|mut l| {
+        if let Some(enemies) = LevelAsset::read_enemy_list(&dir.0, node.level, node.enemies)? {
+            l.enemies = enemies;
+        }
+        Ok(l)
+    });
+    let level = match level {
         Ok(l) if node.level & 0x8000 == 0 => l,
         result => {
             if let Err(e) = result {
