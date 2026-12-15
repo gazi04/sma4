@@ -299,6 +299,12 @@ pub struct WorldMap {
 }
 
 impl WorldMap {
+    /// Mario's screen x, the position his map sounds start from (0x0801112C, 0x0800ECFC:
+    /// his x, +2 / +4 of 0x03007824, less the scroll 0x03003750).
+    fn screen_x(&self) -> i32 {
+        self.x as i32 - self.scroll_x
+    }
+
     pub fn new(
         grid: Vec<u8>,
         (cols, rows): (usize, usize),
@@ -427,7 +433,7 @@ impl WorldMap {
         self.x = along(self.fly_from.1 as i32, self.checkpoint.1 as i32) as u16;
         // 0x080131EC: every 4 frames of the flight.
         if self.frame & 3 == 0 && self.fly_from != self.checkpoint {
-            self.sounds.play(sound::MAP_FLY);
+            self.sounds.play_at(sound::MAP_FLY, self.screen_x());
         }
     }
 
@@ -524,10 +530,12 @@ impl WorldMap {
             self.flight = None;
             return true;
         }
+        let screen_x = |x: u16| x as i32 - self.scroll_x;
+        let ship_x = screen_x(self.objects.slots.get(self.flight.as_ref().map_or(0, |f| f.slot)).map_or(0, |o| o.live_x));
         let Some(f) = &mut self.flight else { return true };
-        // 0x08030978: once, as it sets off.
+        // 0x08030978: once, as it sets off, from its screen x.
         if k == FLIGHT_WAIT + 1 {
-            self.sounds.play(sound::AIRSHIP);
+            self.sounds.play_at(sound::AIRSHIP, ship_x);
         }
         if k & 3 != 0 {
             return false;
@@ -830,7 +838,7 @@ impl WorldMap {
                 self.y = along(self.return_from.0 as i32, self.checkpoint.0 as i32) as u8;
                 self.x = along(self.return_from.1 as i32, self.checkpoint.1 as i32) as u16;
                 if self.frame & 3 == 0 && self.return_from != self.checkpoint {
-                    self.sounds.play(sound::MAP_FLY);
+                    self.sounds.play_at(sound::MAP_FLY, self.screen_x());
                 }
                 self.phase = if k < RETURN_FRAMES { MapPhase::Return(k) } else { MapPhase::ObjectsMove(false) };
                 None
@@ -842,8 +850,12 @@ impl WorldMap {
                 }
                 let done = objects.step_move(&self.rand, self);
                 // 0x08031558: a walker walking, every 4 frames.
-                if !done && self.frame & 3 == 0 && objects.slots.iter().any(|o| o.count != 0 && map_objects::walker(o.kind)) {
-                    self.sounds.play(sound::MAP_WALKERS);
+                // From the screen x of the last walker that moved (the loop writes each).
+                if !done
+                    && self.frame & 3 == 0
+                    && let Some(o) = objects.slots.iter().rev().find(|o| o.count != 0 && map_objects::walker(o.kind))
+                {
+                    self.sounds.play_at(sound::MAP_WALKERS, o.live_x as i32 - self.scroll_x);
                 }
                 self.objects = objects;
                 self.phase = if done { MapPhase::BarRise(0) } else { MapPhase::ObjectsMove(true) };
@@ -1071,14 +1083,14 @@ impl WorldMap {
             // 0x0801112C: a move starting plays 0x45; one a spot not cleared undoes, 0x60.
             if !self.enterable(tile) || keys == 0 {
                 if self.try_move(held, pressed) {
-                    self.sounds.play(sound::MAP_MOVE);
+                    self.sounds.play_at(sound::MAP_MOVE, self.screen_x());
                 }
             } else {
                 // On a spot not cleared yet: only back the way Mario came.
                 let i = (1..4).rev().find(|&i| DIRS[i] == keys).unwrap_or(0);
                 if self.last_dir == OPPOSITE[i] {
                     if self.try_move(held, pressed) {
-                        self.sounds.play(sound::MAP_MOVE);
+                        self.sounds.play_at(sound::MAP_MOVE, self.screen_x());
                     }
                 } else {
                     let last = self.last_dir;
@@ -1086,11 +1098,11 @@ impl WorldMap {
                         if self.cloud {
                             // 0x0801112C: the cloud carries him on, and is used up.
                             self.cloud = false;
-                            self.sounds.play(sound::MAP_MOVE);
+                            self.sounds.play_at(sound::MAP_MOVE, self.screen_x());
                         } else {
                             self.walk = 0;
                             self.last_dir = last;
-                            self.sounds.play(sound::BUMP);
+                            self.sounds.play_at(sound::BUMP, self.screen_x());
                         }
                     } else {
                         self.last_dir = last;

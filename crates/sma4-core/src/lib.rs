@@ -65,6 +65,7 @@ pub use pipes::{AreaRequest, Pipe};
 pub use player::{Form, Player};
 pub use screens::{Dying, GameOver, GameOverMenu, MenuChoice, Screen};
 pub use status::{ScorePopup, Status};
+pub use sound::{SoundStart, SoundX};
 pub use world_map::{MapPhase, WorldMap};
 
 /// GBA frame rate: 16.78 MHz CPU clock / 280_896 cycles per frame.
@@ -253,8 +254,14 @@ pub struct Game {
     /// The airship's stormy sky (scene 2: its cloud bands, lightning and front clouds).
     pub sky: Option<sky::Sky>,
     /// Sound effects started this frame, as the ROM's sound ids (0x080E7D54's argument,
-    /// `sound`); the host plays the extracted renderings.
-    pub sounds: Vec<u8>,
+    /// `sound`), with where each one's position comes from.
+    pub sounds: sound::SoundLog,
+    /// The same starts with the positions 0x080E7D54 reads (`sound::pan` / `volume` make
+    /// them pan and volume); the host plays the extracted renderings.
+    pub sound_starts: Vec<sound::SoundStart>,
+    /// 0x03002D7C: the screen x the last positioned start wrote, read again by the starts
+    /// that write none.
+    sound_x: i16,
     /// A map object's battle: the item its chest holds (0x0300379D).
     pub battle: Option<u8>,
     pub crusher: Option<crusher::Crusher>,
@@ -635,10 +642,12 @@ impl Game {
             }
             !hit
         });
-        // 0x0808CAEC plays sound 0x7F for each slot it turns into a puff (pan from the
-        // projectile's screen x, 0x03002D7C; not ported) before 0x0808CA84.
-        let new = self.puffs.len() - before;
-        self.sounds.extend(std::iter::repeat_n(sound::KICK, new));
+        // 0x0808CAEC plays sound 0x7F for each slot it turns into a puff, from the
+        // projectile's screen x, before 0x0808CA84.
+        let cam_x = self.camera().0;
+        for p in &self.puffs[before..] {
+            self.sounds.push_at(sound::KICK, p.x - cam_x);
+        }
     }
 
     /// Projectile slots held by puffs: all of them, those of fire plants' fireballs, and
@@ -696,7 +705,7 @@ impl Game {
         if let Some(change) = self.player.splash {
             // 0x0809F4C8: the sound only with the speed upward (leaving the water).
             if self.player.vy < 0 {
-                self.sounds.push(sound::SPLASH);
+                self.sounds.push_at(sound::SPLASH, self.player.frame().0 - self.camera().0);
             }
             self.splashes.retain(|s| s.slot != 0);
             self.splashes.push(water::Splash::player(&self.player, &self.level));
@@ -735,11 +744,15 @@ impl Game {
         self.player.stomp_chain = 0;
         self.end_coin_chain = 0;
         self.status.add_card(card);
-        // 0x080684D4: the course clear's sounds; a row of three alike adds 0x21.
-        self.sounds.extend(sound::COURSE_CLEAR);
+        // 0x080684D4: the course clear's sounds; a row of three alike adds 0x21; all from
+        // the player's screen x (+0x14).
+        let player_x = self.player.frame().0 - self.camera().0;
+        for id in sound::COURSE_CLEAR {
+            self.sounds.push_at(id, player_x);
+        }
         let c = self.status.cards;
         if c[2] != 0 && c[0] == c[2] && c[1] == c[2] {
-            self.sounds.push(sound::CARDS_MATCH);
+            self.sounds.push_at(sound::CARDS_MATCH, player_x);
         }
         // 0x0806833C: every other object becomes a puff of smoke and a coin (sound 0x5F).
         let before = self.end_coins.len();
@@ -753,8 +766,9 @@ impl Game {
             let (x, y) = i.px();
             self.end_coins.push(EndCoin::new(x, y));
         }
-        if self.end_coins.len() > before {
-            self.sounds.push(sound::COIN);
+        // 0x0806833C: from the (last) coin's screen x.
+        if let Some(c) = self.end_coins[before..].last() {
+            self.sounds.push_at(sound::COIN, c.px().0 - self.camera().0);
         }
     }
 
@@ -785,10 +799,12 @@ impl Game {
         let (px, py) = self.player.px();
         let pbox = (px, py, player::HITBOX_W, self.player.height());
         let star = self.player.star != 0;
+        let cam_x = self.camera().0;
         for (i, p) in self.podoboos.iter_mut().enumerate() {
             let ev = p.step(&self.level, frame, self.rng.byte(i));
             if ev.jumped {
-                self.sounds.push(sound::PODOBOO);
+                // 0x0805548C: from its screen x.
+                self.sounds.push_at(sound::PODOBOO, p.px().0 - cam_x);
             }
             self.embers.extend(ev.ember.map(fortress::Ember::new));
             self.lava_splashes.extend(ev.splash.map(fortress::LavaSplash::new));
@@ -827,7 +843,7 @@ impl Game {
                 self.ball = Some(ball);
                 self.boom_boom = None;
                 self.clock_stopped = true;
-                self.sounds.push(sound::BOOM_BOOM_BURST);
+                self.sounds.push_at(sound::BOOM_BOOM_BURST, bx - camera_x);
                 return hurt;
             }
             let ev = b.step(&self.level, &self.player, camera_x, self.player.on_ground, stomp, frame);
@@ -842,7 +858,8 @@ impl Game {
             }
             if let Some((tx, ty)) = ev.block {
                 self.level.set(tx, ty, boom_boom::INTRO_BLOCK);
-                self.sounds.push(sound::BOOM_BOOM_BLOCK);
+                // 0x0806D280 writes 0 to 0x03002D7C first.
+                self.sounds.push_at(sound::BOOM_BOOM_BLOCK, 0);
             }
             self.puffs.extend(ev.puff.map(fortress::Puff::new));
             if ev.camera_step {
@@ -852,14 +869,14 @@ impl Game {
                 self.boss_freeze = false;
             }
             if let Some(kind) = ev.stomped {
-                self.sounds.push(sound::STOMP);
+                self.sounds.push_at(sound::STOMP, bx - camera_x);
                 self.player.vy = boom_boom::STOMP_BOUNCE;
                 self.player.on_ground = false;
                 self.status.popup(bx, by, kind);
             }
             hurt |= ev.hurt_player || (touching && !stomp && !star);
             if let Some(ball) = ev.burst {
-                self.sounds.push(sound::BOOM_BOOM_BURST);
+                self.sounds.push_at(sound::BOOM_BOOM_BURST, bx - camera_x);
                 self.clock_stopped = true;
                 self.sparks.extend(fortress::Spark::burst(b.x, b.y));
                 self.ball = Some(ball);
@@ -868,12 +885,14 @@ impl Game {
         }
         // Player fireballs: five beat him (+0x36).
         if let Some(b) = &mut self.boom_boom {
+            let bx = b.px().0;
             for f in &mut self.player_fireballs {
                 let (fx, fy) = f.px();
                 if f.live() && b.touches((fx, fy, 8, 8)) {
                     b.fireball();
                     f.hit();
-                    self.sounds.push(sound::KICK);
+                    // 0x0808B2F0: from the object's screen x.
+                    self.sounds.push_at(sound::KICK, bx - camera_x);
                 }
             }
         }
@@ -907,7 +926,16 @@ impl Game {
         if let Some(c) = &mut self.chest {
             let item = self.battle.unwrap_or(self.chest_item);
             let mut ev = c.step(&self.level, item, pbox);
-            self.sounds.extend(ev.sounds.take());
+            // The chest's appearing and opening from its screen x (0x08069DBC, 0x08069C54);
+            // its item's rise writes none (0x08069AC8).
+            let chest_x = c.px().0 - camera_x;
+            for (id, _) in ev.sounds.drain() {
+                if id == sound::CHEST_ITEM {
+                    self.sounds.push(id);
+                } else {
+                    self.sounds.push_at(id, chest_x);
+                }
+            }
             self.puffs.extend(ev.puff.map(fortress::Puff::new));
             self.clock_stopped |= ev.opened;
             if let Some(item) = ev.got {
@@ -917,9 +945,9 @@ impl Game {
             }
         }
         if let Some(c) = &mut self.crusher {
-            // 0x0809290C: the thud at the bottom.
+            // 0x0809290C: the thud at the bottom (a null position).
             if c.step(frame) {
-                self.sounds.push(sound::THUD);
+                self.sounds.push_x(sound::THUD, SoundX::Null);
             }
             self.level.shift = Some((c.split_y(), c.shift()));
             self.level.camera_y = Some(c.base());
@@ -1020,7 +1048,8 @@ impl Game {
         });
         for (x, y) in pieces {
             self.debris.push(blocks::BrickDebris::new(x.div_euclid(level::TILE_PX), y.div_euclid(level::TILE_PX)));
-            self.sounds.push(SOUND_BLOCK_BREAK);
+            // 0x080518A8: from the block's screen x.
+            self.sounds.push_at(SOUND_BLOCK_BREAK, x - camera.0);
         }
     }
 
@@ -1052,7 +1081,7 @@ impl Game {
             self.puffs.push(fortress::Puff::new((tx * level::TILE_PX, ty * level::TILE_PX)));
             self.pswitch = PSWITCH_TIME;
             self.shake = SHAKE_PSWITCH;
-            self.sounds.push(sound::P_SWITCH);
+            self.sounds.push_at(sound::P_SWITCH, fx - self.camera().0);
         }
         self.level.set_pswitch(self.pswitch != 0);
         self.step_shake();
@@ -1084,10 +1113,12 @@ impl Game {
     fn block_outcome(&mut self, tx: i32, ty: i32, outcome: HitOutcome, probe_y: Option<i32>) {
         // The block's sound: an item coming out (0x080A077C / 0x080A1634), the bump of one
         // with nothing left (0x08084EB8), the brick breaking (0x080A0024); a coin's own.
+        // All from the player's screen x (+0x14), whoever hit the block.
+        let player_x = self.player.frame().0 - self.camera().0;
         match outcome {
-            HitOutcome::Item | HitOutcome::Hidden | HitOutcome::Switch => self.sounds.push(sound::SPROUT),
-            HitOutcome::Nothing => self.sounds.push(sound::BUMP),
-            HitOutcome::Broken { .. } => self.sounds.push(SOUND_BLOCK_BREAK),
+            HitOutcome::Item | HitOutcome::Hidden | HitOutcome::Switch => self.sounds.push_at(sound::SPROUT, player_x),
+            HitOutcome::Nothing => self.sounds.push_at(sound::BUMP, player_x),
+            HitOutcome::Broken { .. } => self.sounds.push_at(SOUND_BLOCK_BREAK, player_x),
             HitOutcome::Coin => {}
         }
         let coin = match outcome {
@@ -1106,8 +1137,8 @@ impl Game {
             HitOutcome::Item | HitOutcome::Nothing | HitOutcome::Hidden => false,
         };
         if coin {
-            // 0x0808A62C.
-            self.sounds.push(sound::COIN);
+            // 0x0808A62C: from the coin's screen x (the block's column | 4).
+            self.sounds.push_at(sound::COIN, tx * level::TILE_PX + 4 - self.camera().0);
             self.status.add_coin();
             self.level_coins = self.level_coins.wrapping_add(1);
             self.coin_pops.push(match probe_y {
@@ -1139,8 +1170,8 @@ impl Game {
             alive
         });
         for (x, y) in paid {
-            // 0x0808EFD4.
-            self.sounds.push(sound::GOAL_COIN);
+            // 0x0808EFD4: from the coin's screen x.
+            self.sounds.push_at(sound::GOAL_COIN, x - self.camera().0);
             self.status.add_coin();
             let kind = (goal::COIN_POPUP + self.end_coin_chain).min(status::POPUP_1UP as u16) as u8;
             self.status.popup(x, y, kind);
@@ -1263,6 +1294,7 @@ impl Game {
     /// (0x08043434 -> 0x08048868, 100 points, chain 0). The player's flag 0x03007820 + 0
     /// follows.
     fn step_carried(&mut self, b_held: bool) {
+        let cam_x = self.camera().0;
         for e in &mut self.enemies {
             if e.woke_stuck {
                 let (x, y) = e.px();
@@ -1271,11 +1303,13 @@ impl Game {
             if matches!(e.state, EnemyState::Carried(_)) && !b_held {
                 e.release(&self.player);
                 self.player.kick = player::KICK_POSE_FRAMES;
-                self.sounds.push(sound::KICK);
+                // 0x080436A0: from the shell's screen x.
+                self.sounds.push_at(sound::KICK, e.px().0 - cam_x);
             }
         }
         if let Some((x, y)) = enemies::carried_hits(&mut self.enemies, &self.player) {
-            self.sounds.push(sound::KICK);
+            // 0x08043434: from the screen x of the one knocked out.
+            self.sounds.push_at(sound::KICK, x - cam_x);
             self.status.chain_popup(x, y, 0);
         }
         self.player.carrying = self.enemies.iter().any(|e| matches!(e.state, EnemyState::Carried(_)));
@@ -1294,7 +1328,8 @@ impl Game {
         let camera_y = self.camera().1;
         let hits = self.ship.step_balls(&view, autoscroll, &self.player, camera_y);
         for (x, y) in &hits.stomped {
-            self.sounds.push(ship::SOUND_STOMP);
+            // 0x0808E05C: from the ball's screen x.
+            self.sounds.push_at(ship::SOUND_STOMP, x - view.camera.0);
             self.player.vy = ship::BALL_BOUNCE;
             self.player.on_ground = false;
             // 0x0808C8E0 -> 0x0808C850(5, 0x0809347C): the stomp chain's popup.
@@ -1314,8 +1349,8 @@ impl Game {
         self.obj_sprites = self.ship.sprites(&view, &self.enemies);
         let rand = self.rng.bytes();
         self.ship.step_guns(&view, &rand, &self.player, &mut self.enemies);
-        if self.ship.fired {
-            self.sounds.push(ship::SOUND_SHOT);
+        if let Some(x) = self.ship.fired {
+            self.sounds.push_at(ship::SOUND_SHOT, x);
         }
         // 0x08028478 after the generators: the rotating cannon's barrel turns.
         self.ship.turn_barrel(&mut self.level);
@@ -1341,8 +1376,10 @@ impl Game {
         let held = self.player.transforming();
         let ev = l.step(&self.level, &view, camera, counter, held);
         let mut hurt = ev.hurt_player;
+        let larry_x = l.px().0 - camera.0;
         if ev.stomped {
-            self.sounds.push(sound::STOMP);
+            // 0x08048B3C: from his screen x.
+            self.sounds.push_at(sound::STOMP, larry_x);
         }
         if ev.bounce {
             self.player.vy = larry::STOMP_BOUNCE;
@@ -1361,7 +1398,8 @@ impl Game {
         for f in &mut self.player_fireballs {
             if f.live() && l.fireball(f.px()) {
                 f.hit();
-                self.sounds.push(sound::KICK);
+                // 0x0808B2F0: from his screen x.
+                self.sounds.push_at(sound::KICK, larry_x);
             }
         }
         // 0x0808CC9C -> 0x0808CAEC: a ring hurts; with the star it becomes a puff.
@@ -1848,7 +1886,7 @@ impl Game {
         for c in &mut self.advance_coins {
             let s = c.step(&cx, &mut self.player);
             if let Some(id) = s.sound {
-                self.sounds.push(id);
+                self.sounds.push_at(id, c.sound_x());
             }
             // 0x03007848 + 0xE00: the lives, paid as a 1-UP popup's.
             if s.lives != 0 {
@@ -1968,56 +2006,80 @@ impl Game {
         self.sounds.clear();
         self.step_frame(held);
         // The sounds the player and the map started this frame (`sound::Sounds`).
-        let mut started = self.player.sounds.take();
-        started.extend(self.status.sounds.take());
+        // The status bar's: the coins passing 99 from the low byte of the player's screen
+        // x (0x08003E84: +0x14 as a byte).
+        let camera_x = self.camera().0;
+        let player_x = self.player.frame().0 - camera_x;
+        let mut started: Vec<(u8, SoundX)> = self
+            .status
+            .sounds
+            .drain()
+            .into_iter()
+            .map(|(id, x)| (id, if sound::COINS_100.contains(&id) { SoundX::at(player_x & 0xFF) } else { x }))
+            .collect();
         if let Some(map) = &mut self.world_map {
-            started.extend(map.sounds.take());
+            started.extend(map.sounds.drain());
         }
         // The scenes' own.
         if let Screen::GameOverMenu(m) = &mut self.screen {
-            started.extend(m.sounds.take());
+            started.extend(m.sounds.drain());
         }
         if let Some(t) = &mut self.title {
-            started.extend(t.sounds.take());
+            started.extend(t.sounds.drain());
         }
         if let Some(g) = &mut self.goal {
-            started.extend(g.sounds.take());
+            started.extend(g.sounds.drain());
         }
         if let Some(t) = &mut self.fortress_clear {
-            started.extend(t.sounds.take());
+            started.extend(t.sounds.drain());
         }
+        // The wand's bounces (0x0808E930, 0x0808D108) and Larry's (0x08072268 the ring,
+        // 0x08072954 the spin, 0x08073124 the flight) from their screen x; his landing's
+        // thud (0x0807244C) writes none.
         if let Some(w) = &mut self.wand {
-            started.extend(w.sounds.take());
+            let x = (w.x >> 8) - camera_x;
+            started.extend(w.sounds.drain().into_iter().map(|(id, _)| (id, SoundX::at(x))));
         }
         if let Some(l) = &mut self.larry {
-            started.extend(l.sounds.take());
+            let x = l.px().0 - camera_x;
+            started.extend(l.sounds.drain().into_iter().map(|(id, sx)| (id, if id == sound::THUD { sx } else { SoundX::at(x) })));
         }
         if let Some(c) = &mut self.wand_clear {
-            started.extend(c.sounds.take());
+            started.extend(c.sounds.drain());
         }
         if let Some(t) = &mut self.throne {
-            started.extend(t.sounds.take());
+            started.extend(t.sounds.drain());
         }
         if let Some(h) = &mut self.house {
-            started.extend(h.sounds.take());
+            started.extend(h.sounds.drain());
         }
         if let Some(sp) = &mut self.spade {
-            started.extend(sp.sounds.take());
+            started.extend(sp.sounds.drain());
             if let Some(sl) = &mut sp.slots {
-                started.extend(sl.sounds.take());
+                started.extend(sl.sounds.drain());
             }
         }
         match &mut self.ending {
-            Some(ending::Ending::Throne(r)) => started.extend(r.sounds.take()),
-            Some(ending::Ending::Letter(l)) => started.extend(l.sounds.take()),
-            Some(ending::Ending::Clear(c)) => started.extend(c.sounds.take()),
+            Some(ending::Ending::Throne(r)) => started.extend(r.sounds.drain()),
+            Some(ending::Ending::Letter(l)) => started.extend(l.sounds.drain()),
+            Some(ending::Ending::Clear(c)) => started.extend(c.sounds.drain()),
             _ => {}
         }
-        for id in started {
+        // Every player routine writes his screen x (+0x14) first; the swim strokes
+        // (0x08096588, 0x080974C8) its low byte only.
+        let player: Vec<_> = self
+            .player
+            .sounds
+            .take()
+            .into_iter()
+            .map(|id| (id, SoundX::at(if id == sound::SWIM { player_x & 0xFF } else { player_x })))
+            .collect();
+        for (id, x) in player.into_iter().chain(started) {
             if !self.sounds.contains(&id) {
-                self.sounds.push(id);
+                self.sounds.push_x(id, x);
             }
         }
+        self.sound_starts = self.sounds.resolve(&mut self.sound_x);
     }
 
     fn step_frame(&mut self, held: Buttons) {
@@ -2259,7 +2321,8 @@ impl Game {
                 fire::PlayerFireball::thrown(&self.player)
             });
             self.player.throw = player::THROW_TIME;
-            self.sounds.push(sound::FIREBALL);
+            // 0x0808BFEC: from the player's screen x.
+            self.sounds.push_at(sound::FIREBALL, self.player.frame().0 - self.camera().0);
         }
         // Doors (0x0809588C).
         if !self.player.transforming()
@@ -2274,7 +2337,8 @@ impl Game {
             if self.pending_area.is_some() {
                 self.pipe = Some(Pipe::Switching);
                 self.player.vx = 0;
-                self.sounds.push(sound::DOOR);
+                // 0x0809588C: from the player's screen x (+0x14).
+                self.sounds.push_at(sound::DOOR, self.player.frame().0 - self.camera().0);
                 return;
             }
         }
@@ -2283,7 +2347,8 @@ impl Game {
         {
             self.pipe = Some(Pipe::enter(dir));
             self.pipe_to_end = to_end;
-            self.sounds.push(sound::PIPE);
+            // 0x0809BCB8: from the player's screen x (+0x14).
+            self.sounds.push_at(sound::PIPE, self.player.frame().0 - self.camera().0);
             return;
         }
         if self.player.p_meter & 0x40 != 0 {
@@ -2307,9 +2372,10 @@ impl Game {
             if self.bumps.len() < MAX_BUMPS
                 && let Some((bump, outcome)) = blocks::hit_block(&mut self.level, &self.player, tx, ty, from)
                 .or_else(|| {
-                    // A head against a plain ceiling (0x0809A7E8): the bump's sound only.
+                    // A head against a plain ceiling (0x0809A7E8): the bump's sound only,
+                    // from the player's screen x (+0x14).
                     if head {
-                        self.sounds.push(sound::BUMP);
+                        self.sounds.push_at(sound::BUMP, self.player.frame().0 - self.camera().0);
                     }
                     None
                 })
@@ -2327,9 +2393,10 @@ impl Game {
             }
         }
         // Level coins: one coin and 50 points each (0x08094780).
+        let player_x = self.player.frame().0 - self.camera().0;
         for (tx, ty) in coins::collect(&mut self.level, &self.player, self.frame) {
-            // 0x0809A450.
-            self.sounds.push(sound::COIN);
+            // 0x0809A450: from the player's screen x (+0x14).
+            self.sounds.push_at(sound::COIN, player_x);
             self.status.add_coin();
             self.level_coins = self.level_coins.wrapping_add(1);
             self.status.add_score(5);
@@ -2567,28 +2634,30 @@ impl Game {
         self.boomerangs.retain_mut(|b| {
             let owner = enemies.iter().find(|e| e.id == b.owner);
             let alive = b.step(owner, player, camera, frame);
-            thrown.extend(b.sounds.take());
+            thrown.extend(b.sounds.drain());
             alive
         });
         self.hammers.retain_mut(|h| {
             let owner = enemies.iter().find(|e| e.id == h.owner);
             let alive = h.step(owner, camera);
-            thrown.extend(h.sounds.take());
+            thrown.extend(h.sounds.drain());
             alive
         });
-        for id in thrown {
+        for (id, x) in thrown {
             if !self.sounds.contains(&id) {
-                self.sounds.push(id);
+                self.sounds.push_x(id, x);
             }
         }
         // Fire Mario's fireballs: move and bounce, then knock out what they touch
         // (0x0808B648; a fireball bursting this frame still hits everything it touches).
         let level = &self.level;
-        let mut burst = false;
+        let mut burst = None;
         let mut smashed = Vec::new();
         self.player_fireballs.retain_mut(|f| {
             let st = f.step(level, camera);
-            burst |= st == fire::FireStep::Burst;
+            if st == fire::FireStep::Burst {
+                burst = Some(f.px().0 + 6 - camera.0);
+            }
             if let fire::FireStep::Smashed(x, y) = st {
                 smashed.push((x, y));
             }
@@ -2599,9 +2668,9 @@ impl Game {
             self.level.set(x.div_euclid(level::TILE_PX), y.div_euclid(level::TILE_PX), fire::HAMMER_BRICK_BROKEN);
             self.debris.push(blocks::BrickDebris::hammer(x, y));
         }
-        // 0x0808E9B0: a fireball bursting against a wall.
-        if burst {
-            self.sounds.push(sound::BUMP);
+        // 0x0808E9B0: a fireball bursting against a wall, from its screen x + 6.
+        if let Some(x) = burst {
+            self.sounds.push_at(sound::BUMP, x);
         }
         for f in &mut self.player_fireballs {
             if !f.can_hit() {
@@ -2618,13 +2687,13 @@ impl Game {
                         hit = true;
                         let (x, y) = e.px();
                         self.status.popup(x, y, FIRE_POPUP);
-                        // 0x0808B2F0: the knock-out.
-                        self.sounds.push(sound::KICK);
+                        // 0x0808B2F0: the knock-out, from the enemy's screen x.
+                        self.sounds.push_at(sound::KICK, x - camera.0);
                     }
                     // Fire-proof (Buzzy Beetle): the fireball just bursts (sound 0x60).
                     Some(false) => {
                         hit = true;
-                        self.sounds.push(sound::BUMP);
+                        self.sounds.push_at(sound::BUMP, e.px().0 - camera.0);
                     }
                     None => {}
                 }
@@ -2681,11 +2750,13 @@ impl Game {
         self.player.grab = held.contains(Buttons::B) && !self.player.carrying && !self.player.in_water;
         // 0x08048960 / 0x0808CAEC: nothing touches a player hidden behind the scenery.
         let hidden = self.player.hidden;
+        // Each from the enemy's screen x.
         for e in self.enemies.iter_mut().filter(|_| !hidden) {
+            let ex = e.px().0 - camera.0;
             match e.contact(&self.player) {
                 // Stomps (0x08048B3C) and kicks from above (0x08048E58) score the chain.
                 Contact::Stomped => {
-                    self.sounds.push(sound::STOMP);
+                    self.sounds.push_at(sound::STOMP, ex);
                     self.player.vy = enemies::STOMP_BOUNCE;
                     self.player.on_ground = false;
                     let (x, y) = e.px();
@@ -2694,13 +2765,13 @@ impl Game {
                 }
                 // 0x08048B3C scores a slide's stomp too (the slide cancels the bounce).
                 Contact::SlideKill => {
-                    self.sounds.push(sound::STOMP);
+                    self.sounds.push_at(sound::STOMP, ex);
                     let (x, y) = e.px();
                     self.status.chain_popup(x, y, self.player.stomp_chain + e.stomp_bonus());
                     self.player.stomp_chain += 1;
                 }
                 Contact::KickedFromAbove => {
-                    self.sounds.push(sound::KICK);
+                    self.sounds.push_at(sound::KICK, ex);
                     self.player.kick = player::KICK_POSE_FRAMES;
                     let (x, y) = e.px();
                     self.status.chain_popup(x, y, self.player.stomp_chain);
@@ -2709,7 +2780,7 @@ impl Game {
                 Contact::HurtPlayer => hurt = true,
                 // 0x080488E4: the star's own chain (+0x107), 100 points up to a 1-UP.
                 Contact::StarKill => {
-                    self.sounds.push(sound::KICK);
+                    self.sounds.push_at(sound::KICK, ex);
                     let (x, y) = e.px();
                     self.status.chain_popup(x, y, self.player.star_chain.min(STAR_CHAIN_MAX));
                     self.player.star_chain += 1;
@@ -2717,7 +2788,7 @@ impl Game {
                 // 0x080436A0: the kick pose (+0x41 = 0x0C).
                 Contact::Kicked => {
                     self.player.kick = player::KICK_POSE_FRAMES;
-                    self.sounds.push(sound::KICK);
+                    self.sounds.push_at(sound::KICK, ex);
                 }
                 Contact::Grabbed => self.player.carrying = true,
                 Contact::None => {}
@@ -4437,6 +4508,27 @@ mod tests {
         g.player.set_form(Form::Raccoon);
         g.hurt();
         assert!(g.suit_losses.is_empty());
+    }
+
+    /// A player's sound starts from his screen x (+0x14, mGBA: frame x - camera x
+    /// 0x03003750); a start that writes none (the death, 0x0804A474) reads it again, also a
+    /// frame later (0x03002D7C keeps it).
+    #[test]
+    fn sounds_start_from_the_screen_x_their_routine_writes() {
+        let mut g = Game::new();
+        let ground = 9 * TILE_PX - 16;
+        g.enter_level(block_level((20, 2)), (8 * TILE_PX, ground), &[]);
+        for _ in 0..5 {
+            g.step(Buttons::empty());
+        }
+        g.step(Buttons::A);
+        let x = g.player.frame().0 - g.camera().0;
+        let jump = g.sound_starts.iter().find(|s| s.id == sound::JUMP).copied();
+        assert_eq!(jump, Some(SoundStart { id: sound::JUMP, x: Some(x as i16) }));
+        assert_eq!(sound::volume(Some(x as i16)), 0x80, "on the screen: full volume");
+        g.step(Buttons::empty());
+        g.sounds.push(sound::DEATH);
+        assert_eq!(g.sounds.resolve(&mut g.sound_x), vec![SoundStart { id: sound::DEATH, x: Some(x as i16) }]);
     }
 
     /// Stomping two enemies without landing scores 100 then 200 (0x08093654 chain).

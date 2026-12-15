@@ -114,7 +114,7 @@ fn step_game(
         // Script over: freeze so the screenshot shows the final frame.
         if let Some(held) = s.next() {
             game.0.step(held);
-            sounds.0.extend_from_slice(&game.0.sounds);
+            sounds.0.extend_from_slice(&game.0.sound_starts);
         }
         return;
     }
@@ -127,7 +127,7 @@ fn step_game(
     }
     for _ in 0..n {
         game.0.step(held);
-        sounds.0.extend_from_slice(&game.0.sounds);
+        sounds.0.extend_from_slice(&game.0.sound_starts);
     }
 }
 

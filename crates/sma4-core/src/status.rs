@@ -141,9 +141,10 @@ impl Status {
             *d = 9;
         }
         self.bar_clock = self.clock;
-        // The clock at 100: hurry (the music speeds up, 0x080E7B18(1)).
+        // The clock at 100: hurry (the music speeds up, 0x080E7B18(1)); 0x080044B8 writes
+        // 0x80 to 0x03002D7C first.
         if self.clock == [1, 0, 0] {
-            self.sounds.play(sound::HURRY);
+            self.sounds.play_at(sound::HURRY, 0x80);
         }
         self.seconds() == 0
     }

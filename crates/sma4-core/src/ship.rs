@@ -77,7 +77,8 @@ pub struct ShellHits {
     pub popups: Vec<((i32, i32), u16)>,
     /// The hit star's place (level px), the ball's.
     pub star: Option<(i32, i32)>,
-    pub sounds: Vec<u8>,
+    /// From the ball's screen x (0x0808E228 writes it to 0x03002D7C).
+    pub sounds: Vec<(u8, crate::sound::SoundX)>,
 }
 /// Tile change 0x15 (0x08028174): the barrel's 2x2 metatiles at the generator's cell, the
 /// low bytes from 0x0813ABFE (rows top, bottom). A top-left of 0x96 turns to the first look,
@@ -223,8 +224,9 @@ pub struct Ship {
     pub balls: [Option<Cannonball>; BALL_SLOTS],
     pub smoke: [Option<Smoke>; SMOKE_SLOTS],
     pub propellers: Vec<Propeller>,
-    /// Sound 0x8A (a shot) was started this frame.
-    pub fired: bool,
+    /// Sound 0x8A (a shot) was started this frame, from the generator's screen x
+    /// (0x0808FC30).
+    pub fired: Option<i32>,
     /// A barrel turn waiting for `turn_barrel` (0x03003CF5 = 0x15): the generator's x, y.
     pub turn: Option<(i32, i32)>,
 }
@@ -348,10 +350,10 @@ impl Ship {
                     e.vy = BALL_KNOCKOUT;
                     e.vx = 0;
                     out.popups.push(((ex, ey), 0));
-                    out.sounds.push(SOUND_SHELL_HIT);
+                    out.sounds.push((SOUND_SHELL_HIT, crate::sound::SoundX::at(bx - cx)));
                 } else {
                     out.popups.push(((ex, ey), e.knockouts));
-                    out.sounds.push(SOUND_SHELL_HIT + (e.knockouts + 1).min(7) as u8);
+                    out.sounds.push((SOUND_SHELL_HIT + (e.knockouts + 1).min(7) as u8, crate::sound::SoundX::at(bx - cx)));
                     e.knockouts += 1;
                     out.star = Some((bx, by));
                 }
@@ -367,7 +369,7 @@ impl Ship {
     /// 0x08090448: the generators, oldest first. `rand` is 0x03003879 (one byte per
     /// slot); Bullet Bills go into `enemies`.
     pub fn step_guns(&mut self, view: &View, rand: &[u8; 18], player: &Player, enemies: &mut Vec<Enemy>) {
-        self.fired = false;
+        self.fired = None;
         let (cx, cy) = view.camera;
         for i in (0..self.guns.len()).rev() {
             let g = &mut self.guns[i];
@@ -467,7 +469,7 @@ impl Ship {
         if !(0..0x100).contains(&((g.y - cy + 0x30) as u16 as i32)) {
             return;
         }
-        self.fired = true;
+        self.fired = Some(g.x - cx);
         let slot = (0..SMOKE_SLOTS).rev().find(|&s| self.smoke[s].is_none()).unwrap_or(0);
         self.smoke[slot] = Some(Smoke {
             x: ((g.x + MOUTH_X[dir] as i32 - cx) as i16 as i32) * SUB,
@@ -601,7 +603,7 @@ mod tests {
             ship.step_smoke(&v, 0, true);
             ship.step_balls(&v, true, &player, 0x70);
             ship.step_guns(&v, &rand, &player, &mut enemies);
-            if ship.fired {
+            if ship.fired.is_some() {
                 shots.push(f);
             }
         }
@@ -692,7 +694,8 @@ mod tests {
             ship.balls[4] = Some(Cannonball { x: 0x16000, y: 0xC000, vx: 0x10, vy: 0, stomped: false });
             let hits = ship.hit_shells(&mut enemies, &v);
             assert_eq!(hits.popups, [((0x120, 0xC0), if carried { 0 } else { 2 })]);
-            assert_eq!(hits.sounds, [if carried { 0x7F } else { 0x82 }]);
+            // From the ball's screen x: 0x11C - 0x80.
+            assert_eq!(hits.sounds, [(if carried { 0x7F } else { 0x82 }, crate::sound::SoundX::At(0x9C))]);
             assert_eq!(hits.star, (!carried).then_some((0x11C, 0xC0)));
             let b = ship.balls[5].unwrap();
             assert!(b.stomped && b.vx == 0 && b.vy == 0);

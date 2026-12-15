@@ -303,7 +303,8 @@ impl Restored {
         let y = self.wand_y >> 8;
         if st == 0 {
             if y > 0x71 {
-                self.sounds.play(crate::sound::WAND_BOUNCE);
+                // 0x0802A404: from the wand's x byte (0x03007848 + 0xBB1) less 0x10.
+                self.sounds.play_at(crate::sound::WAND_BOUNCE, ((self.wand_x >> 8) & 0xFF) - 0x10);
                 self.wand_vx = 0x10;
                 self.wand_vy = -0x50;
                 self.wand_state = 1;

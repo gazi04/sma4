@@ -49,6 +49,7 @@ be re-run (the level magic is now `SMA4LV1A`).
 | 40 | The P-switch shakes the screen, pressed by the ROM's foot probes | committed, `1ac60cf` |
 | 41 | The map card's flip: its priority checked | committed, `869e532` |
 | 42 | A shaken-off Micro-Goomba flies off to a random side | committed, `e466141` |
+| 43 | Sound pan and volume by position | not committed |
 
 `fbf9330` referenced code that was not committed (`spade`, `title`, `FortressSheet` /
 `CHEST_SHEET`); groups 1-3 supplied it, so `HEAD` builds again.
@@ -728,6 +729,37 @@ projectile slot.
   from `Rng::byte(slot)` each frame.
 - Checked in mGBA: 23 shake-offs in four slots, the side always from that slot's byte.
 
+### 43. Sound pan and volume by position
+Effects played centred at full volume; the ROM pans and fades each positioned one from
+the screen x its routine writes to 0x03002D7C (`docs/re-notes.md`, "Sound pan and volume by
+position").
+
+- `sma4-core/src/sound.rs`: `pan` (0x080E7C80), `volume` (0x080E7CDC), `SoundX` (`At`,
+  `Inherit`, `Null`), `SoundStart`, `MENU_X`; `Sounds` keeps call order and positions in a
+  fixed array (the parts holding one stay `Copy`), `SoundLog` for `Game::sounds` (derefs to
+  the ids). Tests for the bounds, a second start, inheriting.
+- `sma4-core/src/lib.rs`: `Game::sound_starts`, `sound_x` (0x03002D7C, kept across
+  frames); the player's sounds from his screen x; each level, fortress, Larry, wand and
+  airship site from the x its routine writes. Test
+  `sounds_start_from_the_screen_x_their_routine_writes`.
+- `sma4-core/src/world_map.rs`, `title.rs`, `status.rs`, `ending.rs`, `enemies.rs`,
+  `ship.rs` (`ShellHits::sounds`, `Ship::fired` now carry x), `advance_coin.rs`
+  (`sound_x`): their sites.
+- `sma4-assets/src/sound.rs`: `SMA4SE04` (flags, PCM / PSG apart, the PCM at pan 0x2A,
+  the off-screen gains), `SoundAsset::mix` / `gain`. Re-run `sma4-extract`.
+- `sma4-extract/src/sound.rs`: two renderings per effect (`render_at`); a positioned one is
+  started again off the screen at volumes 0x10..0x70 on either side and its gain per
+  speaker measured against the full-volume rendering (`measure_gain`, pan and volume from
+  the ROM's 0x080E7C80 / 0x080E7CDC); the effects render on all cores.
+- `sma4-bevy/src/audio.rs`, `input.rs`: plays `Game::sound_starts` through `mix`; a silent
+  start still stops its slot's sound.
+- Checked in Unicorn (a temporary test, removed): `pan` / `volume` against the ROM's for
+  every x in -0x400..0x400; `mix` against the driver at ten positions for all 96
+  positioned effects; off the screen, between the knots (volumes 0x08, 0x28, 0x48, 0x68 on
+  both sides, 768 starts), the loudness against the driver's went from median 1.02 / 90th
+  percentile 1.26 / worst 6.4 with the linear scale to 0.99 / 1.07 / 1.75, the error
+  from 0.07 / 0.43 / 6.3 to 0.06 / 0.29 / 1.4.
+
 ## Documentation
 
 ### 9. Docs
@@ -746,8 +778,9 @@ projectile slot.
 - Frog: out of a pool to the left the position is 1 px off for a frame or two at three
   spots, and hopping down a dry slope the ROM's speed reads -0x19 for two frames where the
   port's stays -0x18 (`docs/re-notes.md`, frog in water).
-- Audio: no music; every effect plays centred at full volume (no pan / volume by
-  position).
+- Audio: no music. Off the screen a positioned effect follows the driver's measured gain
+  but not its per-sample rounding (error 0.06 median, ~0.3 at volume 0x08, below the
+  first measured volume).
 - Maps: Worlds 2-8's levels are not extracted; Worlds 5 and 8 don't scroll (their own
   vertical scheme), nor does any map vertically.
 

@@ -232,6 +232,12 @@ impl AdvanceCoin {
     }
 
     /// Position on the level in px while idle, on the screen once it has been hit.
+    /// The x its sounds start from (0x080770CC / 0x08077160 / 0x080772A4: +0 >> 8, a
+    /// screen x once it is hit).
+    pub fn sound_x(&self) -> i32 {
+        self.x >> 8
+    }
+
     pub fn px(&self) -> (i32, i32) {
         (self.x >> 8, self.y >> 8)
     }

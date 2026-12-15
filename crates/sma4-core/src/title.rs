@@ -1887,7 +1887,7 @@ impl Title {
             self.row_colour(self.cursor, 9);
             self.row_colour(u, 8);
             self.cursor = u;
-            self.sounds.play(crate::sound::CURSOR);
+            self.sounds.play_at(crate::sound::CURSOR, crate::sound::MENU_X);
         }
         self.hand(u);
     }
@@ -2007,7 +2007,7 @@ impl Title {
             self.row_colour(u, 8);
             self.cursor = u;
             self.msg_t = 0;
-            self.sounds.play(crate::sound::CURSOR);
+            self.sounds.play_at(crate::sound::CURSOR, crate::sound::MENU_X);
         }
         // 0x0802CD34: the eraser hand (0x0813F9F0) blinks (+0xFA bit 3).
         if self.msg_t & 8 == 0 {
@@ -2043,15 +2043,15 @@ impl Title {
     fn modes_input(&mut self, keys: u16) {
         if keys & KEY_B != 0 {
             self.phase = 15;
-            self.sounds.play(crate::sound::NO);
+            self.sounds.play_at(crate::sound::NO, crate::sound::MENU_X);
         } else if keys & (KEY_START | KEY_A) != 0 {
             self.phase = 4;
-            self.sounds.play(crate::sound::CONFIRM);
+            self.sounds.play_at(crate::sound::CONFIRM, crate::sound::MENU_X);
         } else {
             let m = self.mode;
             let next = if (keys & KEY_UP != 0 && m != 0) || (keys & KEY_DOWN != 0 && m == 0) { m ^ 1 } else { m };
             if next != m {
-                self.sounds.play(crate::sound::CURSOR);
+                self.sounds.play_at(crate::sound::CURSOR, crate::sound::MENU_X);
                 self.mode = next;
                 self.mode_colour(next, 8);
                 self.mode_colour(next ^ 1, 9);

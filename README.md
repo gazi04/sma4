@@ -591,6 +591,10 @@ title screen's and the menus' sounds, the spade game, the fortress (Podoboos, Bo
 the chest), Larry and his wand, the airship's guns and its thunder. All 134 effects are
 rendered from your ROM by its own sound driver, its PCM output mixed with the four PSG
 channels (squares, wave, noise) synthesized from the registers the driver writes (the
-jump's rendering checked against mGBA's audio). Re-run `sma4-extract`. Not ported: the
-music, and the pan and volume by position (every effect plays centred at full volume).
+jump's rendering checked against mGBA's audio). Re-run `sma4-extract`. Effects play from
+where they happen, as in the ROM: a stomp on the left of the screen comes from the left
+speaker, one on the right from the right, and things just off the screen fade out over
+0x80 px, as quietly as the ROM's driver plays them (the menus' sounds stay in the middle);
+checked against the ROM's own driver.
+Not ported: the music.
 

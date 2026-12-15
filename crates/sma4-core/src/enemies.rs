@@ -2209,9 +2209,9 @@ impl Boomerang {
             // 0x0808C9AC: in the hand, the speed's sign following the Bro's facing.
             let Some(bro) = owner.filter(|b| b.state == EnemyState::Walking) else { return false };
             self.held -= 1;
-            // 0x0808C9AC: let go.
+            // 0x0808C9AC: let go, from its screen x.
             if self.held == 0 {
-                self.sounds.play(crate::sound::BRO_THROW);
+                self.sounds.play_at(crate::sound::BRO_THROW, self.px().0 - camera.0);
             }
             self.x = bro.x + if bro.facing_right { -HAND_DX } else { HAND_DX } * SUB;
             self.y = bro.y + HAND_DY * SUB;
@@ -2224,7 +2224,7 @@ impl Boomerang {
         self.spin = self.spin.wrapping_add(1);
         // 0x0808D378: its whirr on frames with bits 1 and 3 clear.
         if frame & 10 == 0 {
-            self.sounds.play(crate::sound::LARRY_SPIN);
+            self.sounds.play_at(crate::sound::LARRY_SPIN, self.px().0 - camera.0);
         }
         let d = (self.dir & 1) as usize;
         if self.dir & 0x80 == 0 && self.hold == 0 {
@@ -2331,7 +2331,8 @@ impl Hammer {
             let Some(bro) = owner.filter(|b| b.state == EnemyState::Walking) else { return false };
             self.held -= 1;
             if self.held == 0 {
-                self.sounds.play(crate::sound::BRO_THROW);
+                // 0x0808C9AC: from its screen x.
+                self.sounds.play_at(crate::sound::BRO_THROW, x - camera.0);
             }
             self.x = bro.x + if bro.facing_right { -HAND_DX } else { HAND_DX } * SUB;
             self.y = bro.y + HAND_DY * SUB;

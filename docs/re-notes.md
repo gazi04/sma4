@@ -3028,8 +3028,62 @@ waits out the text and leaves for the airship.
   falls silent; `sounds/se_XX.bin` (`sma4_assets::sound`). The airship's effects (0x18
   thunder, 0x7E ball stomp, 0x7F-0x86 ball on a shell, 0x8A shot) are PCM only (the PSG
   registers never change), 9-157 frames. `Game::sounds` reports the ids started each frame;
-  `sma4-bevy/src/audio.rs` plays them, a new one in a slot stopping the old. Not done: the
-  pan and volume by position (all play centred at full volume), music.
+  `sma4-bevy/src/audio.rs` plays them, a new one in a slot stopping the old. Not done:
+  music.
+
+## Sound pan and volume by position
+* 0x080E7D54(id, pos): pos is `&0x03002D7C` (s16 screen x; +4 = 0x03002D80, the player's
+  variant 0x03002D77, for the bit-27 ids' data offset) or null. With 0x08308564[id] bit 24
+  it queues pan 0x080E7C80(pos) (command 0x101, 0x080EA44C) and volume 0x080E7CDC(pos)
+  (command 0x102, 0x080EA3F4), else volume 0x80 only. Bit 29 (a y volume, 0x080E7D18 from
+  +2: 0x80 for y 0..0xA0, fading 0x80 px above / below) is set on no id. 0x030000DC == 1
+  forces volume 0x20: set only by 0x08074958 (with music 0x2B), not in the port.
+* 0x080E7C80: null 0x40; x < -0x150: 0; < 0x3C: (x >> 3) + 0x2A; < 0xB4: ((x - 0x3C) >> 2)
+  + 0x31; > 0x233: 0x7F; else ((x - 0xB4) >> 3) + 0x4F. 0x080E7CDC: null or x 0..0xF0:
+  0x80; x -0x80..-1: x + 0x80; 0xF1..0x170: 0x170 - x; else 0. `sma4_core::sound::pan` /
+  `volume` equal them for every x in -0x400..0x400 (run in Unicorn).
+* The positioned ids: 0x14, 0x17, 0x29-0x31, 0x34, 0x35, 0x37-0x3B, 0x3E, 0x40-0x49,
+  0x4A-0x4F, 0x51-0x66 but 0x5E / 0x67, 0x68-0x90 but 0x6B: all 96 are PCM only.
+* The mix: the PCM mixer 0x080E849C weighs a channel's left by vol * (0x7F - pan) >> 8 and
+  its right by vol * pan >> 8, the pan its own (+0x1C, when +0x1B is set) or the track's
+  (+0x4B, set by command 0x101): 0x6A, 0x4C and 0x77 keep their own whatever the start's.
+  The PSG (0x080E9070) plays a channel on both sides at pan 0x40, on the left below, the
+  right above, with its volume doubled off the middle (0x080E8BBC) before the 4-bit clamp.
+* Where callers take x (621 calls; the decompiled C names 0x03002D7C's last write before
+  each): the player's +0x14 (frame x - camera x 0x03003750, checked in mGBA; its low
+  byte only for the swim strokes 0x08096588 / 0x080974C8 and the 100th coin 0x08003E84),
+  an object's x >> 8 - 0x03003750 (enemies, projectiles, the fortress, Larry, the wand, the
+  airship's balls 0x0808E05C / 0x0808E228 and generators 0x0808FC30), the block coin's
+  (probe x | 4) - camera (0x0808A62C), map Mario's x (0x03007824 +2 / +4) - scroll
+  (0x0801112C, 0x0800ECFC, 0x080131EC) and the map objects' (0x08030978, 0x08031558),
+  constants (0x78 in the title's menus 0x0802CB90 / 0x0802D1D4 / 0x0802DDEC, 0x80 for the
+  clock 0x080044B8, 0 for Boom Boom's block 0x0806D280, the throne wand's x byte - 0x10
+  0x0802A404), null (the crusher's thud 0x0809290C, 0x0806853C, 0x08011348). 240 calls
+  write none and read the last value (the death 0x0804A474, most menus, the map's panel,
+  Larry's thud 0x0807244C, the thunder): the port keeps it as `Game::sound_x`.
+* Port: `SoundLog` / `Sounds` carry `SoundX::{At, Inherit, Null}` per start;
+  `Game::sound_starts` resolves them in call order. The extractor renders each effect twice
+  (null, and x 0 = pan 0x2A at full volume) and keeps PCM and PSG apart (`SMA4SE04`);
+  `SoundAsset::mix` puts the PCM on the line through the two renderings (exact for both
+  kinds of channel, the output being linear in the pan) and scales it by a gain.
+  Checked in Unicorn against the driver started at x -0x70..0x150 for all 96: on the
+  screen the median error is 2-4 % (0 in the middle and at x 0), at most 23 % for the
+  quiet 0x2C / 0x48 (the driver's integer gains); off the screen a linear volume / 0x80
+  is too loud (volume 0x40 plays at 0.41-0.49 of full, 0x10 at 0.03-0.11).
+* Why: the start's volume (command 0x102) lands in the track (one of +0x4D / +0x4E, both
+  0x80 from 0x080E98C4; which one not checked) and 0x080E8B54 makes a PCM channel's gain as env * (+0x4E * (+0x4D *
+  (b3 * (b2 * (u6 * vel * 0x80 >> 8) >> 7) >> 8) >> 8) >> 15) >> 11 >> 8 (song, track,
+  note velocity and the envelope 0x080E8A24 in between), and the mixer 0x080E849C takes
+  ((g * (0x7F - pan)) & 0xFFFF) >> 8 per side before the per-sample products (IWRAM
+  0x080EB358, not decompiled): each step truncates, so the ratio to full depends on the
+  effect's own velocity and envelope, not on the volume alone. The extractor therefore
+  measures it: each positioned effect is started at x volume - 0x80 and 0x170 - volume
+  for volumes 0x10..0x70 (pan / volume from 0x080E7C80 / 0x080E7CDC called in Unicorn),
+  and the least-squares gain per speaker against the full-volume rendering at that pan is
+  stored (`SoundAsset::gains`, 0x4000 = 1); `gain` interpolates between them (0 at volume
+  0, 1 at 0x80). Checked between the knots (0x08 / 0x28 / 0x48 / 0x68, both sides, all
+  96): loudness median 0.99, 90th percentile 1.07, worst 1.75 (linear: 1.02 / 1.26 /
+  6.4); what remains is the per-sample rounding, largest at volume 0x08.
 * The effects are the ids the game passes to 0x080E7D54 (0x0B-0x90; 0x08308564[id] bits
   16-23 the slot: 0 also holds the music, 1-2 jingles, 3-9 effects). Most use the PSG:
   the extractor now synthesizes it (`sma4-extract/src/psg.rs`) from the registers after

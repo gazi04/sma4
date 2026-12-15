@@ -132,14 +132,104 @@ pub const SPADE_PRIZE: u8 = 0x36;
 /// `LARRY_SPIN` (0x0808D378).
 pub const BRO_THROW: u8 = 0x8D;
 
-/// The ids started in a frame, as a set (a second start of an id in the same frame is the
-/// same sound).
+/// Where a sound's position comes from: 0x080E7D54's second argument, `&0x03002D7C` (the
+/// caller's screen x there, s16) or null.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SoundX {
+    /// The caller leaves 0x03002D7C as the last one set it (most menus, the map's panel,
+    /// the death).
+    #[default]
+    Inherit,
+    /// The caller writes this screen x first: the player's +0x14 (frame x - camera x
+    /// 0x03003750), an object's x >> 8 - camera x, 0x78 (the screen's middle) in menus.
+    At(i16),
+    /// A null position (0x0806853C, 0x08011348, ...): the middle, full volume.
+    Null,
+}
+
+impl SoundX {
+    /// A screen x as the ROM stores it (a halfword).
+    pub fn at(x: i32) -> Self {
+        Self::At(x as i16)
+    }
+}
+
+/// The screen x menus write before their sounds (0x0802CB90, 0x0802D1D4, 0x0802DDEC):
+/// the middle, pan 0x40.
+pub const MENU_X: i32 = 0x78;
+
+/// A sound as the ROM starts it: its id and the position 0x080E7D54 reads (None: null).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SoundStart {
+    pub id: u8,
+    pub x: Option<i16>,
+}
+
+/// 0x080E7C80: the pan a positioned sound starts with (driver command 0x101), 0 (left)
+/// to 0x7F (right) from the position's screen x; 0x40 (the middle) with none. The PCM
+/// mixer (0x080E849C) weighs left by 0x7F - pan and right by pan; the PSG (0x080E9070)
+/// plays on both sides at 0x40, else on the left below it or the right above it.
+pub fn pan(x: Option<i16>) -> u8 {
+    let Some(x) = x else { return 0x40 };
+    let x = x as i32;
+    if x < -0x150 {
+        0
+    } else if x < 0x3C {
+        ((x >> 3) + 0x2A) as u8
+    } else if x < 0xB4 {
+        (((x - 0x3C) >> 2) + 0x31) as u8
+    } else if x > 0x233 {
+        0x7F
+    } else {
+        (((x - 0xB4) >> 3) + 0x4F) as u8
+    }
+}
+
+/// 0x080E7CDC: the volume a positioned sound starts with (driver command 0x102), 0x80
+/// (full) on the screen (x 0..0xF0), fading to 0 over 0x80 px beyond either edge; 0x80
+/// with no position.
+pub fn volume(x: Option<i16>) -> u8 {
+    let Some(x) = x else { return 0x80 };
+    let x = x as i32;
+    if !(-0x80..=0x170).contains(&x) {
+        0
+    } else if x < 0 {
+        (x + 0x80) as u8
+    } else if x < 0xF1 {
+        0x80
+    } else {
+        (0x170 - x) as u8
+    }
+}
+
+/// The sounds a part of the game (the player, the map, a scene) starts in a frame, in
+/// call order; a second start of an id in the same frame is the same sound (the first
+/// one's position kept). A fixed array, so the parts that hold one stay `Copy`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Sounds([u64; 4]);
+pub struct Sounds {
+    started: [(u8, SoundX); SOUNDS_MAX],
+    len: u8,
+}
+
+/// More than any part starts in one frame (the driver has 20 slots, 0x030000A0).
+const SOUNDS_MAX: usize = 16;
 
 impl Sounds {
     pub fn play(&mut self, id: u8) {
-        self.0[id as usize >> 6] |= 1 << (id & 63);
+        self.play_x(id, SoundX::Inherit);
+    }
+
+    /// Started with the screen x `x` written to 0x03002D7C.
+    pub fn play_at(&mut self, id: u8, x: i32) {
+        self.play_x(id, SoundX::at(x));
+    }
+
+    pub fn play_x(&mut self, id: u8, x: SoundX) {
+        let n = self.len as usize;
+        if n < SOUNDS_MAX && !self.started[..n].iter().any(|&(i, _)| i == id) {
+            self.started[n] = (id, x);
+            self.len += 1;
+        }
     }
 
     pub fn play_all(&mut self, ids: &[u8]) {
@@ -148,11 +238,87 @@ impl Sounds {
         }
     }
 
-    /// The ids, lowest first, and the set emptied.
+    /// The ids, in call order, and the set emptied.
     pub fn take(&mut self) -> Vec<u8> {
-        let out = (0..=255u8).filter(|&id| self.0[id as usize >> 6] >> (id & 63) & 1 != 0).collect();
+        self.drain().into_iter().map(|(id, _)| id).collect()
+    }
+
+    /// The ids with their positions, and the set emptied.
+    pub fn drain(&mut self) -> Vec<(u8, SoundX)> {
+        let out = self.started[..self.len as usize].to_vec();
         *self = Self::default();
         out
+    }
+}
+
+/// `Game::sounds`: the ids started this frame (it derefs to them) with their positions.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SoundLog {
+    ids: Vec<u8>,
+    xs: Vec<SoundX>,
+}
+
+impl std::ops::Deref for SoundLog {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        &self.ids
+    }
+}
+
+impl SoundLog {
+    pub fn push(&mut self, id: u8) {
+        self.push_x(id, SoundX::Inherit);
+    }
+
+    /// Started with the screen x `x` written to 0x03002D7C.
+    pub fn push_at(&mut self, id: u8, x: i32) {
+        self.push_x(id, SoundX::at(x));
+    }
+
+    pub fn push_x(&mut self, id: u8, x: SoundX) {
+        self.ids.push(id);
+        self.xs.push(x);
+    }
+
+    pub fn clear(&mut self) {
+        self.ids.clear();
+        self.xs.clear();
+    }
+
+    /// The starts in call order, each with the position 0x080E7D54 reads: `x` (0x03002D7C)
+    /// takes every written one in turn and keeps the last for the next frame.
+    pub fn resolve(&self, x: &mut i16) -> Vec<SoundStart> {
+        self.ids
+            .iter()
+            .zip(&self.xs)
+            .map(|(&id, &sx)| {
+                let pos = match sx {
+                    SoundX::Inherit => Some(*x),
+                    SoundX::At(v) => {
+                        *x = v;
+                        Some(v)
+                    }
+                    SoundX::Null => None,
+                };
+                SoundStart { id, x: pos }
+            })
+            .collect()
+    }
+}
+
+impl Extend<u8> for SoundLog {
+    fn extend<I: IntoIterator<Item = u8>>(&mut self, iter: I) {
+        for id in iter {
+            self.push(id);
+        }
+    }
+}
+
+impl Extend<(u8, SoundX)> for SoundLog {
+    fn extend<I: IntoIterator<Item = (u8, SoundX)>>(&mut self, iter: I) {
+        for (id, x) in iter {
+            self.push_x(id, x);
+        }
     }
 }
 
@@ -166,7 +332,49 @@ mod tests {
         s.play(JUMP);
         s.play_all(&HURT);
         s.play(JUMP);
-        assert_eq!(s.take(), vec![0x3E, 0x49, 0x4C]);
+        assert_eq!(s.take(), vec![0x49, 0x3E, 0x4C]);
         assert!(s.take().is_empty());
+    }
+
+    #[test]
+    fn a_second_start_keeps_the_first_position() {
+        let mut s = Sounds::default();
+        s.play_at(JUMP, 0x30);
+        s.play_at(JUMP, 0x90);
+        s.play(COIN);
+        assert_eq!(s.drain(), vec![(JUMP, SoundX::At(0x30)), (COIN, SoundX::Inherit)]);
+    }
+
+    /// 0x080E7C80 / 0x080E7CDC at their edges (the decompiled bounds).
+    #[test]
+    fn pan_and_volume_follow_the_screen_x() {
+        let p = |x: i16| pan(Some(x));
+        let v = |x: i16| volume(Some(x));
+        assert_eq!((pan(None), volume(None)), (0x40, 0x80));
+        assert_eq!((p(-0x151), p(-0x150), p(-1), p(0), p(0x3B)), (0, 0, 0x29, 0x2A, 0x31));
+        assert_eq!((p(0x3C), p(0x78), p(0xB3), p(0xB4)), (0x31, 0x40, 0x4E, 0x4F));
+        assert_eq!((p(0x233), p(0x234), p(i16::MAX)), (0x7E, 0x7F, 0x7F));
+        assert_eq!((v(-0x81), v(-0x80), v(-1), v(0), v(0xF0)), (0, 0, 0x7F, 0x80, 0x80));
+        assert_eq!((v(0xF1), v(0x16F), v(0x170), v(0x171)), (0x7F, 1, 0, 0));
+    }
+
+    /// 0x03002D7C keeps the last position written, across frames; a null one is the
+    /// middle and does not change it.
+    #[test]
+    fn an_inherited_position_is_the_last_one_written() {
+        let mut x = 0x50;
+        let mut log = SoundLog::default();
+        log.push(COIN);
+        log.push_at(JUMP, 0x20);
+        log.push_x(DEATH, SoundX::Null);
+        log.push(BUMP);
+        let s = log.resolve(&mut x);
+        let xs: Vec<_> = s.iter().map(|s| s.x).collect();
+        assert_eq!(xs, vec![Some(0x50), Some(0x20), None, Some(0x20)]);
+        assert_eq!(x, 0x20);
+        assert_eq!(&*log, &[COIN, JUMP, DEATH, BUMP]);
+        log.clear();
+        log.push(KICK);
+        assert_eq!(log.resolve(&mut x)[0].x, Some(0x20), "next frame");
     }
 }
