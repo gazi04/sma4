@@ -189,6 +189,12 @@ pub struct Game {
     pub item_puff: Option<(u32, u8, u16)>,
     /// The anchors used, a bit per world (0x03002D4C).
     pub anchors: u16,
+    /// The music box, two bits per world (0x03002D50): 2 when used, one less at each way
+    /// back from a level (0x080270B8); the world's walkers sleep while not 0.
+    pub music_box: u16,
+    /// Player +0x105 & 0xC0 as the level loader leaves it (0x08014F20, `level_exit_kind`):
+    /// a way back from a level counts the music box down only with 0 or 0xC0.
+    exit_kind: u8,
     /// Where the item's puff goes (map +0x63 / +0x64).
     puff_spot: (u8, u16),
     /// Autoscroll scripts from the ROM (`sma4_assets::AutoscrollScripts`); without them a
@@ -326,6 +332,19 @@ pub struct Game {
 /// Autoscroll kind of the crushing ceiling (row >> 4).
 const CRUSHER_KIND: u8 = 3;
 
+/// Player +0x105 & 0xC0 as the level loader 0x08014F20 sets it, by the level's object
+/// stream: 0x40 for 0x0815B574 (level 0x102, the map's Toad Houses), 0xC0 for 0x0815BA83
+/// (0x106, the hidden and the white Toad House), 0x80 for 0x081628A0 (0x240, Toad's spade
+/// room), 0 for the rest.
+fn level_exit_kind(level: u16) -> u8 {
+    match level {
+        0x102 => 0x40,
+        0x106 => 0xC0,
+        0x240 => 0x80,
+        _ => 0,
+    }
+}
+
 // TODO(re): the ROM's post-hit invulnerability length (player flashing) is not decoded yet.
 const INVULNERABLE_FRAMES: u16 = 120;
 
@@ -357,6 +376,7 @@ impl Game {
         let form = self.player.form.id();
         self.start = Some((level.clone(), enemies.to_vec()));
         self.dying = None;
+        self.exit_kind = level_exit_kind(level.id);
         self.level = level;
         // The deck's scene 2 (0x080247C4 -> 0x08024650) starts its sky.
         self.sky = (self.level.start_kind == airship::LANDING_KIND).then(sky::Sky::default);
@@ -976,6 +996,7 @@ impl Game {
                 {
                     map.battle_won();
                 }
+                self.music_box_countdown();
                 self.to_map(world_map::Arrival::Walk);
                 return true;
             }
@@ -1234,6 +1255,7 @@ impl Game {
                     map.clear_here_later();
                 }
             }
+            self.music_box_countdown();
             self.to_map(world_map::Arrival::Walk);
             return true;
         }
@@ -1757,6 +1779,7 @@ impl Game {
             // Map sub-state 0x0A (0x080108A4): enough coins for the quota leave its reward.
             map.coin_reward(self.coin_reward, self.level_coins, self.coin_quota);
         }
+        self.music_box_countdown();
         self.to_map(world_map::Arrival::Walk);
     }
 
@@ -1766,6 +1789,7 @@ impl Game {
         self.dying = None;
         self.battle = None;
         self.player.set_form(Form::Small);
+        self.music_box_countdown();
         // Lives go below zero (0xFFFF: the bars show 0) on game over.
         self.status.lives = self.status.lives.wrapping_sub(1);
         if self.status.lives == status::NO_LIVES {
@@ -1792,6 +1816,8 @@ impl Game {
         self.status = Status::default();
         self.spade_streak = spade::Streak::default();
         self.inventory.clear();
+        // A new file's save block (0x03002A60..) starts with no music box used.
+        self.music_box = 0;
         self.player.set_form(Form::Small);
         if let Some(map) = &mut self.world_map {
             map.reset();
@@ -1853,7 +1879,9 @@ impl Game {
 
     /// Back to the map.
     fn to_map(&mut self, arrival: world_map::Arrival) {
+        let asleep = self.world_map.as_ref().is_some_and(|m| self.asleep(m.world));
         if let Some(map) = &mut self.world_map {
+            map.objects.asleep = asleep;
             map.show(arrival);
         }
         self.screen = Screen::Map;
@@ -1953,6 +1981,25 @@ impl Game {
                 && self.anchors >> world & 1 == 0
                 && map.objects.slots.iter().any(|o| o.kind == castle::MAP_AIRSHIP),
             rock: map.rock_next().is_some(),
+            // 0x08006DC4: Worlds 1-8, this world's walkers awake.
+            music_box: world < 8 && self.music_box >> (world * 2) & 3 == 0,
+        }
+    }
+
+    /// The world's walkers sleep (0x03002D50's two bits for it).
+    fn asleep(&self, world: u8) -> bool {
+        self.music_box >> (world as u16 * 2) & 3 != 0
+    }
+
+    /// 0x080270B8 on a way back from a level (0x080277EC, sub-state 0x1C; a lost life
+    /// too): this world's music box bits one less, unless the level was a map Toad House or
+    /// Toad's spade room (player +0x105 & 0xC0 = 0x40 / 0x80). The King's room after the
+    /// castle (0x0300386B) and e-Reader levels skip it.
+    fn music_box_countdown(&mut self) {
+        let world = self.status.world.saturating_sub(1) as u16 * 2;
+        let bits = self.music_box >> world & 3;
+        if bits != 0 && matches!(self.exit_kind, 0 | 0xC0) {
+            self.music_box = self.music_box & !(3 << world) | (bits - 1) << world;
         }
     }
 
@@ -1984,6 +2031,11 @@ impl Game {
                 }
             }
             inventory::Used::WarpWhistle => self.warp = Some(warp::Warp::start(map.sprite_pos().0, map.y)),
+            // 0x08006944: this world's two bits = 2 (music 0x0F, not ported).
+            inventory::Used::MusicBox => {
+                self.music_box |= 2 << (self.status.world.saturating_sub(1) * 2);
+                map.objects.asleep = true;
+            }
         }
     }
 
@@ -1992,6 +2044,7 @@ impl Game {
     /// sub-state 0: the "WORLD n" panel and the stars, Mario at its start; mGBA).
     pub fn enter_world(&mut self, mut map: world_map::WorldMap) {
         map.anchored = self.anchors >> map.world & 1 != 0;
+        map.objects.asleep = self.asleep(map.world);
         if self.warp.is_some() {
             map.show(world_map::Arrival::Landed);
             (map.y, map.x) = warp::LANDING;
@@ -2177,6 +2230,8 @@ impl Game {
                     if let Some(map) = &mut self.world_map {
                         map.clear_here_later();
                     }
+                    // Sub-state 0x1C (0x080277EC) with the last level's +0x105.
+                    self.music_box_countdown();
                     self.to_map(world_map::Arrival::Walk);
                 }
                 return;
@@ -3588,6 +3643,46 @@ mod tests {
         }
         let map = g.world_map.as_ref().unwrap();
         assert_eq!((map.y, map.x), warp::LANDING);
+    }
+
+    /// The music box (recorded in mGBA, World 1): 0x03002D50 = 2 once used, the walkers
+    /// asleep; a lost life counts it to 1 (still asleep), a second to 0. A second box is
+    /// refused while they sleep. A map Toad House's way back does not count.
+    #[test]
+    fn the_music_box_puts_the_walkers_to_sleep_for_two_ways_back() {
+        let mut g = Game::new();
+        let mut map = world_map::tests::world1();
+        map.show_idle();
+        g.world_map = Some(map);
+        g.screen = Screen::Map;
+        g.inventory = vec![inventory::MUSIC_BOX, inventory::MUSIC_BOX];
+        let use_first = |g: &mut Game| {
+            g.step(Buttons::empty());
+            g.step(Buttons::L);
+            for _ in 0..30 {
+                g.step(Buttons::empty());
+            }
+            g.step(Buttons::A);
+            for _ in 0..30 {
+                g.step(Buttons::empty());
+            }
+        };
+        use_first(&mut g);
+        assert_eq!(g.music_box, 2);
+        assert!(g.world_map.as_ref().unwrap().objects.asleep);
+        assert_eq!(g.inventory, vec![inventory::MUSIC_BOX]);
+        assert!(!g.item_checks().music_box, "refused while they sleep");
+        g.exit_kind = level_exit_kind(0x102);
+        g.lose_life();
+        assert_eq!(g.music_box, 2, "a map Toad House does not count");
+        g.exit_kind = level_exit_kind(0x22);
+        g.lose_life();
+        assert_eq!(g.music_box, 1);
+        assert!(g.world_map.as_ref().unwrap().objects.asleep);
+        g.lose_life();
+        assert_eq!(g.music_box, 0);
+        assert!(!g.world_map.as_ref().unwrap().objects.asleep);
+        assert!(g.item_checks().music_box);
     }
 
     #[test]

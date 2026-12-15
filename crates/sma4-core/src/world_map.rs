@@ -849,9 +849,10 @@ impl WorldMap {
                     objects.start_move();
                 }
                 let done = objects.step_move(&self.rand, self);
-                // 0x08031558: a walker walking, every 4 frames.
+                // 0x08031558: a walker walking, every 4 frames (none asleep).
                 // From the screen x of the last walker that moved (the loop writes each).
                 if !done
+                    && !objects.asleep
                     && self.frame & 3 == 0
                     && let Some(o) = objects.slots.iter().rev().find(|o| o.count != 0 && map_objects::walker(o.kind))
                 {

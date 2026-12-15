@@ -51,6 +51,7 @@ be re-run (the level magic is now `SMA4LV1A`).
 | 42 | A shaken-off Micro-Goomba flies off to a random side | committed, `e466141` |
 | 43 | Sound pan and volume by position | not committed |
 | 44 | The item's palette checked: nothing to port | not committed |
+| 45 | The music box | not committed |
 
 `fbf9330` referenced code that was not committed (`spade`, `title`, `FortressSheet` /
 `CHEST_SHEET`); groups 1-3 supplied it, so `HEAD` builds again.
@@ -773,6 +774,31 @@ changes. Mario's map sprite already shows it, so there is no code to add.
 - Checked: the ROM's table and palettes read directly, the `ldrh` indexing in the
   disassembly of 0x080062BC.
 
+### 45. The music box
+The music box (item 13) can be used from the item panel: the world's Hammer Bros lie down
+where they stand, stop swaying, stay put after a lost life and can't be met, until Mario
+has come back from two levels (a map Toad House's visit doesn't count). It is refused
+while they sleep and in World 9. Its music is not played. World 1 gives no music box
+(`--items d` to try it). Items 14 and 15 stay refused: only the e-Reader gives them.
+
+- `sma4-core/src/inventory.rs`: `MUSIC_BOX`, `Used::MusicBox`, `Checks::music_box`
+  (0x08006DC4). Test `the_music_box_is_refused_while_the_walkers_sleep`.
+- `sma4-core/src/map_objects.rs`: `MapObjects::asleep` (0x08031558: no sway but kinds
+  9-12, no step in sub-state 0x0C; 0x08031DDC: frame 0, no meeting but kinds 2 / 9-15).
+  Tests `asleep_a_walker_neither_sways_nor_meets_mario`,
+  `asleep_a_walker_does_not_move_after_a_lost_life`.
+- `sma4-core/src/world_map.rs`: no walking sound while asleep.
+- `sma4-core/src/lib.rs`: `Game::music_box` (0x03002D50), `exit_kind` /
+  `level_exit_kind` (player +0x105 & 0xC0 from 0x08014F20), `music_box_countdown`
+  (0x080270B8) at each way back (cleared level, lost life, fortress / battle, Toad House,
+  spade game), synced to the map in `to_map` / `enter_world`; cleared by a new game. Test
+  `the_music_box_puts_the_walkers_to_sleep_for_two_ways_back`.
+- `docs/re-notes.md` (item panel), `README.md` (item panel).
+- Checked in mGBA: the box used on World 1's map (the Bro frozen at x 0xA1 in its lying
+  pose, 0x03002D50 = 2), then two lives lost in 1-1 (2 -> 1 with no move, 1 -> 0 and the
+  Bro walks); the port's screenshot shows the same pose. Not checked: the Toad House and
+  spade exits (from the decompile).
+
 ## Documentation
 
 ### 9. Docs
@@ -786,7 +812,7 @@ changes. Mario's map sprite already shows it, so there is no code to add.
 
 ## Known gaps
 - The coin ship (quota kind 2) is not ported (`docs/re-notes.md`).
-- Items: the music box (13) and items 14 / 15 are refused.
+- Items: 14 and 15 are refused (e-Reader only). The music box's music is not played.
 - Frog: out of a pool to the left the position is 1 px off for a frame or two at three
   spots, and hopping down a dry slope the ROM's speed reads -0x19 for two frames where the
   port's stays -0x18 (`docs/re-notes.md`, frog in water).

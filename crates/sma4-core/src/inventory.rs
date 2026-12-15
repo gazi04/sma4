@@ -20,15 +20,18 @@
 //! is set (0x08006C80; never in the port), the Starman while the next level already has one
 //! (0x08006CA8), the anchor unless an airship (map object kind 2) is on the map and this
 //! world's anchor (0x03002D4C bit) is unused, in Worlds 1-8 (0x08006CC8), the hammer unless
-//! a rock (tile 0x51 / 0x52) is next to Mario (0x08006D20). The music box (13) and items 14
-//! and 15 are not ported (refused).
+//! a rock (tile 0x51 / 0x52) is next to Mario (0x08006D20), the music box once this world's
+//! walkers are asleep, or in World 9 (0x08006DC4). Items 14 and 15 are not ported
+//! (refused): no source in the game gives them but the e-Reader's.
 //!
 //! Effects: items 1-8 (0x080062BC) set the map form 0x03003CB6 = 0x0813ACF0[item] (7 the
 //! cloud, 8 the P-Wing) and, but for the cloud, the level form 0x03002CE2 (the P-Wing's is
-//! the raccoon's), flash his palette and play 0x0813ACD0[item]; the Starman (9,
+//! the raccoon's), load the new form's palette and play 0x0813ACD0[item]; the Starman (9,
 //! 0x08006454) gives the next level a star; the anchor (10, 0x080064C4) sets this world's
 //! bit; the hammer (11, 0x08006610) breaks the rock (`WorldMap::break_rock`); the Warp
-//! Whistle (12, 0x08006850) calls the whirlwind (`crate::warp`). The forms and the hammer
+//! Whistle (12, 0x08006850) calls the whirlwind (`crate::warp`); the music box (13,
+//! 0x08006944) puts this world's walkers to sleep (`crate::map_objects`, 0x03002D50) and
+//! starts music 0x0F (not ported). The forms and the hammer
 //! set 0x03003CB1 = 0x14: a puff (0x08005E10) at the map spot +0x63 / +0x64 (Mario, or the
 //! rock) for that many frames, the map held meanwhile. The used item leaves the list
 //! (0x080061E8).
@@ -52,6 +55,7 @@ pub const STARMAN: u8 = 9;
 pub const ANCHOR: u8 = 0x0A;
 pub const HAMMER: u8 = 0x0B;
 pub const WARP_WHISTLE: u8 = 0x0C;
+pub const MUSIC_BOX: u8 = 0x0D;
 /// Map forms (0x03003CB6) of items 0-8 (0x0813ACF0): the form number, 7 the cloud, 8 the
 /// P-Wing.
 pub const MAP_FORMS: [u8; 9] = [0, 1, 2, 3, 4, 5, 6, 7, 8];
@@ -104,6 +108,7 @@ pub enum Used {
     Anchor,
     Hammer,
     WarpWhistle,
+    MusicBox,
 }
 
 /// What the item checks (0x081324F4) see on the map.
@@ -115,6 +120,8 @@ pub struct Checks {
     pub anchor: bool,
     /// A rock is next to Mario (0x08006D20).
     pub rock: bool,
+    /// Worlds 1-8 and this world's walkers awake (0x08006DC4: 0x03002D50's two bits).
+    pub music_box: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -166,6 +173,7 @@ pub fn effect(item: u8, checks: &Checks) -> Option<Used> {
         ANCHOR if checks.anchor => Some(Used::Anchor),
         HAMMER if checks.rock => Some(Used::Hammer),
         WARP_WHISTLE => Some(Used::WarpWhistle),
+        MUSIC_BOX if checks.music_box => Some(Used::MusicBox),
         _ => None,
     }
 }
@@ -329,5 +337,27 @@ mod tests {
         assert_eq!(n, 13 + 6);
         assert_eq!(last.used, Some(Used::WarpWhistle));
         assert_eq!(items, [MUSHROOM, 0x0A]);
+    }
+
+    /// 0x08006DC4: refused while this world's walkers sleep (or in World 9); used, it
+    /// leaves the list with no sound of its own (it starts music 0x0F) and no puff.
+    #[test]
+    fn the_music_box_is_refused_while_the_walkers_sleep() {
+        assert_eq!(effect(MUSIC_BOX, &Checks::default()), None);
+        let checks = Checks { music_box: true, ..Checks::default() };
+        assert_eq!(effect(MUSIC_BOX, &checks), Some(Used::MusicBox));
+        let mut items = vec![MUSIC_BOX];
+        let mut inv = Inventory { state: State::Menu, panel_map: true, vofs: PANEL_OPEN, checks, ..Inventory::open() };
+        run(&mut inv, &mut items, Buttons::A);
+        let last = loop {
+            let s = run(&mut inv, &mut items, Buttons::empty());
+            if s.done {
+                break s;
+            }
+        };
+        let mut last = last;
+        assert_eq!(last.used, Some(Used::MusicBox));
+        assert!(last.sounds.take().is_empty());
+        assert!(items.is_empty());
     }
 }

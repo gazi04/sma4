@@ -21,6 +21,12 @@
 //! * Mario idle on a walker's cell, on a junction tile (0x081426EC), starts its battle
 //!   (0x08031DDC): map sub-state 0x16, 0x03003AF7 = kind, 0x0300379D = its item; the level is
 //!   the level table's entry for Mario's cell (0x08009A3C).
+//! * The music box (0x08006944) puts a world's walkers to sleep: 0x03002D50's two bits for
+//!   the world (`Game::music_box`) set to 2, counted down by each way back from a level
+//!   (0x080270B8). While they are not 0 (`MapObjects::asleep`) a walker stays where it is
+//!   (0x08031558: no sway but for kinds 9-12, no step in sub-state 0x0C, where its counter
+//!   still runs down, 0x08031264), lies in frame 0 (0x08031DDC: the frame counter not
+//!   added, but for kinds 1, 2 and 13-16) and meets nobody (only kinds 2 and 9-15 do).
 
 /// Map object kinds.
 pub const HAMMER_BRO: u8 = 3;
@@ -89,6 +95,8 @@ pub struct MapObject {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MapObjects {
     pub slots: [MapObject; SLOTS],
+    /// This world's walkers sleep (0x03002D50 & 3 << world * 2, the music box).
+    pub asleep: bool,
     /// A new game's objects.
     spawns: [MapObject; SLOTS],
 }
@@ -133,7 +141,7 @@ impl MapObjects {
             s[o.slot as usize] =
                 MapObject { kind: o.kind, item: o.item, y: o.y, x: o.x, live_y: o.y, live_x: o.x, dir: 0, count: 0 };
         }
-        Self { slots: s, spawns: s }
+        Self { slots: s, spawns: s, asleep: false }
     }
 
     /// A new game (0x08039AC8).
@@ -171,10 +179,10 @@ impl MapObjects {
     pub fn sway(&mut self) {
         let t = self.timer();
         for (i, o) in self.slots.iter_mut().enumerate().rev() {
-            if !walker(o.kind) {
+            // 0x08031558 outside sub-state 0x0C; asleep, only kinds 9-12 sway.
+            if !walker(o.kind) || self.asleep && !(9..=12).contains(&o.kind) {
                 continue;
             }
-            // 0x08031558 outside sub-state 0x0C.
             let parity = (i & 1) as u8;
             o.dir = (t >> 4 & 1) ^ parity;
             let idx = ((parity << 4) ^ (t & 0x1F)) as usize;
@@ -208,7 +216,14 @@ impl MapObjects {
             if o.kind == 0 || (o.kind < 0x10 && o.count == 0) || !walker(o.kind) {
                 continue;
             }
-            // 0x08031558, sub-state 0x0C.
+            // 0x08031558, sub-state 0x0C: asleep, no step; 0x08031264 still copies the
+            // position to the slot and runs the counter down, and none meets another.
+            if self.asleep {
+                let o = &mut self.slots[i];
+                o.x = o.live_x;
+                o.count -= 1;
+                continue;
+            }
             if o.count & 0x1F == 0 && !self.pick_direction(i, rand[i], grid) {
                 continue;
             }
@@ -304,7 +319,9 @@ impl MapObjects {
         (0..SLOTS).rev().find(|&i| {
             let o = &self.slots[i];
             let tile_ok = o.kind == WHITE_HOUSE || MEETING_TILES.contains(&tile);
-            walker(o.kind) && tile_ok && o.y == y && o.x == x
+            // Asleep, only kinds 2 and 9-15 meet him.
+            let awake = !self.asleep || (9..=15).contains(&o.kind);
+            walker(o.kind) && awake && tile_ok && o.y == y && o.x == x
         })
     }
 
@@ -336,7 +353,8 @@ impl MapObjects {
     }
 
     /// The walkers as drawn (0x08031DDC): frame 1 / 2 by the frame counter's bit 3 (bit 2
-    /// while moving), flipped facing right (the art faces left; not the houses).
+    /// while moving), asleep frame 0 (but kinds 1, 2 and 13-16), flipped facing right (the
+    /// art faces left; not the houses).
     /// `hidden`: a slot not drawn (one puffing away).
     pub fn sprites(&self, frame: u32, moving: bool, hidden: Option<usize>) -> Vec<MapObjectSprite> {
         self.slots
@@ -346,11 +364,12 @@ impl MapObjects {
             .map(|(_, o)| o)
             .map(|o| {
                 let mask = if moving && o.count != 0 { 4 } else { 8 };
+                let sleeps = self.asleep && o.kind > AIRSHIP && !(13..=16).contains(&o.kind);
                 MapObjectSprite {
                     kind: o.kind,
                     y: o.live_y as i32,
                     x: o.live_x as i32,
-                    frame: 1 + (frame & mask != 0) as u32,
+                    frame: if sleeps { 0 } else { 1 + (frame & mask != 0) as u32 },
                     // 0x08031DDC: kinds 7 and 9-12 are never flipped.
                     flip: o.dir == 0 && o.kind != 7 && !(9..=12).contains(&o.kind),
                 }
@@ -442,5 +461,43 @@ mod tests {
         assert_eq!(m.meeting(0x80, 0xA0, 0x47), Some(2));
         assert_eq!(m.meeting(0x80, 0xA0, 0x45), None, "not a junction tile");
         assert_eq!(m.meeting(0x70, 0xD0, 0x47), None, "kind 1 does not walk");
+    }
+
+    /// Recorded in mGBA (World 1, the music box used at sway timer 0xB7): the Hammer Bro
+    /// stays at x 0xA1, lying down; it meets nobody.
+    #[test]
+    fn asleep_a_walker_neither_sways_nor_meets_mario() {
+        let mut m = world_1();
+        m.slots[0].count = 0xB7;
+        m.step_idle(1);
+        assert_eq!(m.slots[2].live_x, 0xA1);
+        m.asleep = true;
+        for f in 0..64 {
+            m.step_idle(f);
+            assert_eq!(m.slots[2].live_x, 0xA1);
+        }
+        let bro = m.sprites(8, false, None).into_iter().find(|s| s.kind == HAMMER_BRO).unwrap();
+        assert_eq!(bro.frame, 0, "the sleeping frame");
+        m.slots[2].live_x = 0xA0;
+        assert_eq!(m.meeting(0x80, 0xA0, 0x47), None);
+        m.asleep = false;
+        assert_eq!(m.meeting(0x80, 0xA0, 0x47), Some(2));
+    }
+
+    /// mGBA, a life lost with the walkers asleep: sub-state 0x0C lasts its 0x20 frames,
+    /// the Hammer Bro stays on its cell.
+    #[test]
+    fn asleep_a_walker_does_not_move_after_a_lost_life() {
+        let mut m = world_1();
+        m.asleep = true;
+        m.start_move();
+        let grid = W1Grid::new();
+        let mut frames = 0;
+        while !m.step_move(&[0x9D; 18], &grid) {
+            frames += 1;
+            assert_eq!(m.slots[2].live_x, 0xA0);
+        }
+        assert_eq!(frames, 0x1F);
+        assert_eq!((m.slots[2].y, m.slots[2].x), (0x80, 0xA0));
     }
 }

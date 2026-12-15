@@ -1351,7 +1351,33 @@ Checked in mGBA (items poked into 0x03002C2E). See `sma4-core/src/inventory.rs`.
 * Anchor 0x080064C4: 0x03002D4C |= 1 << world, sound 0x4B. An anchored airship shows an
   anchor (0x08031C74): OBJ tile 0x8C, palette 0, priority 2, 10 px right of it and 7 px
   above, while frame counter bits 4-5 are not both 0, not in sub-state 2.
-* Port: all of items 1-12 (checks and effects; the music box and items 14 / 15 refused).
+* Port: all of items 1-13 (checks and effects; items 14 / 15 refused: only the e-Reader
+  gives them; 14 is map form 9, whose map init loads player form 7's palette, and 15 sets
+  0x03003A74 bit 4, read by some 40 routines).
+* Music box (13): 0x08006944 sets 0x03002D50 |= 2 << world * 2 (world = 0x03002A69 &
+  0x7F), music 0x0F (0x080E7A8C, 0x0300392E = 0x0F; the map music 0x0800B57C /
+  0x0800D5B4 picks 0x0F while the bits are set), no sound, no puff; checked by 0x08006DC4
+  (refused with the two bits set or world >= 8). The bits are counted down by 0x080270B8,
+  run by the level exit 0x080277EC (sub-state 0x1C, also the spade game's end, and after a
+  lost life) unless player +0x105 & 0xC0 is 0x40 or 0x80 (0x08014F20 sets it at level
+  load: 0x40 for stream 0x0815B574, level 0x102, the map's Toad Houses; 0xC0 for 0x0815BA83,
+  level 0x106; 0x80 for 0x081628A0, level 0x240) or an e-Reader level runs ((0x03007616 |
+  0x0300761A) & 7). 0x080277EC skips 0x080270B8 for the King's room after the castle
+  (0x0300386B) and object 0x120's exit (0x0300388E, not in World 1); with 0x03003A53 & 6
+  (e-Reader) 0x080270B8 restores the bits saved at level entry (0x08026DA8: 0x0300760A).
+  The save block 0x03002A60..+0x31C holds them (a new file: 0).
+* While a world's bits are not 0: 0x08031558 returns for walkers not of kinds 9-12 (no
+  sway; frozen where they are), and in sub-state 0x0C skips the direction and the step;
+  0x08031264 still copies the position and counts down, but no meeting (0x08031190) and
+  no walking sound 0x7D. 0x08031DDC: frame index (kind - 1) * 3 without the frame
+  counter's + 1 / + 2 (the lying pose, frame 0) but for kinds 1, 2 and 13-16; kind 5 loses
+  its 16x32 shape (attr0 0x9000 / attr1 0x8000, tile | 0x200, y - 0x10) for 16x16; contact
+  only for kinds 2 and 9-15.
+* mGBA (World 1, the box poked into inventory slot 0): used at sway timer 0xB7, the
+  Hammer Bro stays at x 0xA1 lying down; a life lost in 1-1: bits 2 -> 1, sub-state 0x0C
+  lasts 0x20 frames with no step, the Bro snaps to its cell 0xA0; a second: 1 -> 0 at the
+  exit, so the Bro walks on that same way back (0xA0 -> 0x80). Port: `Game::music_box`,
+  `MapObjects::asleep`, `level_exit_kind`.
   Art: `map/item_panel.png` (BG0's panel map), `map/item_items.png` (icons, cursor items,
   the whirlwind), `map/puff.png` (row 1: the item puff), `map/anchor.png`, the map forms'
   sprites `map/world{n}_mario.png` (map forms 0-9; 0x0800B4F0 loads each form's palette,

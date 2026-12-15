@@ -284,6 +284,11 @@ as in the ROM, and one that can't be used now is refused:
 - The Warp Whistle calls the whirlwind: it flies across the map and takes Mario away, the
   map waves and World 9, the Warp Zone, comes in, waving, until the whirlwind drops Mario
   there (timings recorded in mGBA).
+- The music box puts the world's Hammer Bros to sleep: they lie down where they stand,
+  don't sway, don't walk after a lost life and can't be met, until Mario has come back
+  from two levels (a map Toad House doesn't count); refused while they sleep and in World
+  9 (checked in mGBA). Its music is not played. World 1 has no music box to find: try it
+  with `--map --items d`.
 
 The new forms play as in the ROM (checked frame by frame in mGBA): the Frog Suit hops on
 land and swims freely in water (Up / Down / Left / Right, faster with A held), and hops
