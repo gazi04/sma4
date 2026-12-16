@@ -1042,7 +1042,11 @@ impl Game {
                 self.exit_timer = fortress::CHEST_EXIT_FRAMES;
             }
         }
-        if let Some(c) = &mut self.crusher {
+        // 0x08092BF0: nothing runs while the player is busy (+0x3E / +0x3B: a hit's shrink,
+        // a power-up), the spike test included (checked in mGBA, 0x18F).
+        if let Some(c) = &mut self.crusher
+            && !self.player.transforming()
+        {
             // 0x0809290C: the thud at the bottom (a null position).
             if c.step(frame) {
                 self.sounds.push_x(sound::THUD, SoundX::Null);
@@ -2438,7 +2442,13 @@ impl Game {
             }
         }
         let was_left = self.player.facing_left;
+        // The player's probes see the crusher's split where 0x08099FB8 puts it (lower in 0x18F).
+        let shown = self.level.shift;
+        if let (Some(c), Some((_, d))) = (&self.crusher, shown) {
+            self.level.shift = Some((c.probe_split_y(), d));
+        }
         let head_hit = if frozen || landing { None } else { self.player.step(held, pressed, &self.level, self.frame) };
+        self.level.shift = shown;
         // 0x0809D91C / 0x0809DA14 call 0x0804A5F4 from inside the player's handlers.
         if std::mem::take(&mut self.player.spiked) {
             self.hurt();
@@ -2645,8 +2655,8 @@ impl Game {
             let camera_y = self.level.start_camera_y.unwrap_or(self.camera().1);
             if row >> 4 == CRUSHER_KIND {
                 match &mut self.crusher {
-                    Some(c) => c.restart(),
-                    None => self.crusher = Some(crusher::Crusher::start(self.camera().1)),
+                    Some(c) => c.restart(row & 0xF),
+                    None => self.crusher = Some(crusher::Crusher::start(self.camera().1, row & 0xF, self.level.id)),
                 }
             } else {
                 self.autoscroll = autoscroll::Autoscroll::start(row, camera_y);

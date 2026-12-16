@@ -59,8 +59,9 @@ be re-run (the level magic is now `SMA4LV1A`).
 | 50 | World 2-1 and 2-3: the Fire Snakes | committed, `d319164` |
 | 51 | World 2-4; backgrounds line up in a taller window | committed, `4a446bf` |
 | 52 | World 2-5: the Chain Chomp | committed, `e91252d` |
-| 53 | The sun's desert: quicksand, the Angry Sun, the whirlwind, falling out | not committed |
+| 53 | The sun's desert: quicksand, the Angry Sun, the whirlwind, falling out | committed, `62c193d` |
 | 54 | World 2's fortress: spikes and munchers by tileset class | committed, `7ddabc2` |
+| 55 | World 2's crushing-ceiling room: script 1, the player's split, wedged in a block | not committed |
 
 `fbf9330` referenced code that was not committed (`spade`, `title`, `FortressSheet` /
 `CHEST_SHEET`); groups 1-3 supplied it, so `HEAD` builds again.
@@ -1028,6 +1029,32 @@ in every class; the crushing ceiling's spikes use the class's tiles.
   tiles among the extracted levels.
 - Not ported: 0x0809AFEC (spikes under a ridden object) and +0x4F (probably the shoe).
   (0x0809D9D0 came with group 55.)
+
+### 55. World 2's crushing-ceiling room: script 1, the player's split, wedged in a block
+In World 2's fortress the door (0x18E, column 141) leads to 0x18F, whose spiked blocks come
+down only 0x21 px (World 1's ceiling 0x74) and go back up, 256 frames a cycle. They stop
+while Mario shrinks from a hit. Caught under one, Mario is pushed out sideways a pixel a
+frame, as on the GBA, instead of being stuck there until he dies.
+
+- `sma4-core/src/crusher.rs`: `ENDS` by script (0x0817121E[dir | script << 1]: script 1
+  0xEF / 0x10F), `Crusher::start(camera, script, level)`, `restart(script)`; the player's
+  split 0x10 px lower in 0x18F (0x08099FB8: 0xAF for level pointer 0x0815EBDF,
+  `probe_split_y`); a test against the mGBA trace (+0xBB4, 933 frames).
+- `sma4-core/src/lib.rs`: the list entry's script goes to the crusher; the crusher stands
+  still while the player transforms (0x08092BF0); the player steps with the probe split.
+- `sma4-core/src/player.rs`: `wedged` (0x0809588C: body probe in a solid cell; on the ground
+  x + 1 px, speed 0, presses dropped, the spike test 0x0809D9D0; +0x104 bit 3 `wedge` stops
+  the wall push-out that frame; the speed down at least 4; in the air down 1 px with the
+  crusher, else to the cell line); the side probes see the crusher's split (`row_at`); a test.
+- `docs/re-notes.md` ("Crushing ceiling", "Wedged in a block"), `docs/world2.md` (7d),
+  `README.md`.
+- Checked in mGBA (0x18E's door, states `target/mgba/f18f_door.state`): +0xBB4 equal on all
+  933 recorded frames; big Mario under a block: hit at shift 8 (port 7: the one-frame lead),
+  blocks frozen during the shrink (port 3 frames longer: its shrink), then pushed right
+  1 px a frame to x 0x7D in both (port 3 frames later), alive. `cargo test --workspace`
+  passes.
+- Known: `--level 18f` starts with another camera than the door's (0x110), so its blocks
+  swing elsewhere; enter through 0x18E's door.
 
 ## Documentation
 

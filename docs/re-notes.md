@@ -2127,19 +2127,51 @@ speeds (x += +0xA * 16, y += +8 * 16), +0xE type, +0x15 timer.
   (0x0817121E[1 | script << 1]).
 
 ### Crushing ceiling (0x1A7 kind 3: start 0x0804B0A4, frame 0x08092BF0 -> 0x0809290C)
-* Start: +0xBB0..+0xBBF cleared, +0xBBF = row >> 4, +0xBC0 = row & 0xF, +0xBB4 = camera y
-  << 8, 0x03003CFD + 1. A second entry restarts it the same way.
+* Start: +0xBB0..+0xBCF cleared (CpuSet 0x080EAA88, fill, 0x10 halfwords: the direction
+  +0xBC1 too), +0xBBF = row >> 4, +0xBC0 = row & 0xF (the script), 0x080A86B0, +0xBB4 =
+  camera y << 8, 0x03003CFD + 1. A second entry restarts it the same way.
 * 0x08092BF0 counts +0xBBE down; while non-zero 0x080928E8 toggles +0xBB4 bit 8 on odd
   values (a 1 px shake). At 0: +0xBB4 += +0xBBA * 16 (0x08092130); every 8 frames +0xBBA
   += 0x0817121A[+0xBC1] (-1 / +1) until 0x0817121C[+0xBC1] (-8 / +8); at
-  0x0817121E[+0xBC1 | +0xBC0 << 1] (0x9C / 0x10F for script 0): speed 0, +0xBC1 ^= 1,
-  pause 0x20, sound 0x6B on reaching the top (the ceiling at its lowest) and a rumble.
+  0x0817121E[+0xBC1 | +0xBC0 << 1] (0x9C / 0x10F for script 0, 0xEF / 0x10F for script 1;
+  the words after are not end pairs): speed 0, +0xBC1 ^= 1, pause 0x20, sound 0x6B on
+  reaching the top (the ceiling at its lowest) and a rumble.
+* 0x08092BF0 runs none of it (pause, move, 0x08092030's spike test) while player +0x3E or
+  +0x3B (a hit's shrink, a power-up) or 0x03007848 + 0xBD1 is set: in mGBA the 0x18F blocks
+  stand still for the ~46 frames of a hit's shrink.
 * 0x080920EC: 0x03003D07 = 1 (split screen), 0x03003CB5 = 0x81, then 0x08092030: the tile at
   the player's frame + (8, 0x12 small / 6 big) in the level map equal to 0x08172E36[class]
   (0x66) or 0x08172E1A[class] (0xE3) or one less hurts (0x0804A5F4).
 * The camera y is +0xBB4; with 0x03003D07 the probes 0x08099FB8 (player) and 0x08045FE4
   (objects) read screen lines 0x7F and below as the fixed floor: row 0x100 + ((screen y +
   0x10) & 0xF0). So rows from 25 down stay, the rest moves: the ceiling comes 0x74 px down.
+  Exactly: line = (probe dy + y low byte) - (0x03003CE0 low byte - 0x20), as a byte, >= 0x9F
+  (0x03003CE0 ran camera y - 8 in 0x18F). For the player only (0x08099FB8) the limit is
+  0xAF when the level pointer 0x03003B0C is 0x0815EBDF, World 2's room 0x18F: there the
+  player's probes see the moving blocks 0x10 px further down (in mGBA the body probe read
+  the blocks' 0x7D at screen line 0x85). The side probes (0x0809E40C / 0x0809E528) go
+  through 0x08099FB8 too.
+* World 2's 0x18F (entry 0x1A7 row 0x31: kind 3, script 1), entered through 0x18E's door
+  (col 141; the forced switch 0x03003CA0 = 3 did not start it): from camera 0x110 up to 0xEF
+  (the spiked blocks 0x21 px down), pause, back to 0x10F, pause; 256 frames a cycle. All
+  933 recorded frames of +0xBB4 equal the port's model stepped with the frame counter
+  0x03003AE8 of each frame.
+
+### Wedged in a block (0x0809588C)
+* After the crouch: the body probe (0x08099FB8 at frame + (8, 0x14), (8, 0x0A) big and not
+  crouching) at or above the quadrant's solid threshold (0x030037D6), with +0x93 clear:
+  * on the ground (+0x35 clear), +0x4C (water) and +0x4A clear: +0x1C (speed across) = 0,
+    0x03003AEC (presses) = 0, x += 0x100 (with +0x103 bit 3 and the second-plane id
+    0x03007820 + 0x3E in 4-7: by +0x99's sign, < 1 right, else left), then 0x0809D9D0
+    (the probe on the class's spikes hurts, without +0x4F);
+  * +0x104 |= 8 (0x0809E664, the wall push-out, then does nothing); +0x1D < 1 -> 4;
+  * +0x8C bit 0 clear (not on the floor): with +0xCC4 (set 0x81 each frame by 0x08092030,
+    the crushing ceiling) y + 1 px; else, with 0x03007848 + 0xDF6 = 0xFF, y down to the
+    probe's next cell line, at most 5 px.
+* In mGBA at 0x18F: big Mario standing under a spiked block (x 0x60) is hit at shift 8,
+  shrinks (the blocks stop), and once the blocks come down onto small Mario's body probe
+  (0x7D at frame 120) he is pushed right 1 px a frame to x 0x7D (the left side probe's edge,
+  0x7D + 3 = 0x80), and lives.
 
 ### Spikes and munchers (by tileset class 0x03003CF1)
 * Tables by class: hurt tile 0x08172E36 = 66 66 66 66 66 F4 66 66 66 66 66 F4 66 66; spikes

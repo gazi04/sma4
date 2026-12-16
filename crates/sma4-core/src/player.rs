@@ -464,6 +464,8 @@ pub struct Player {
     /// A spike or muncher tile under a probe hurt the player this step (0x0809D91C /
     /// 0x0809DA14); `Game` applies the hit.
     pub spiked: bool,
+    /// The body probe was in a solid cell this frame (+0x104 bit 3, `wedged`).
+    wedge: bool,
     /// A whirlwind's push across (0x03007820 + 10, a speed byte; 0x08060870), added to the
     /// next move (0x080A35A0) and cleared after it (0x0809869C).
     pub wind_push: i8,
@@ -767,6 +769,7 @@ impl Player {
         self.seen.2 &= !self.took_off;
         let grounded = self.on_ground;
         self.crouch_check(held, map);
+        let wedged = self.wedged(map);
         // The Tanooki's handler (0x08096778 / 0x08096798) first runs the statue
         // (0x08097FE0): while it holds, nothing else moves him.
         if self.form == Form::Tanooki && self.statue_step(held, pressed) {
@@ -775,7 +778,8 @@ impl Player {
             self.move_x(map);
             return self.move_y(map);
         }
-        let mut pressed = pressed;
+        // 0x0809588C: wedged on the ground, this frame's presses are dropped (0x03003AEC).
+        let mut pressed = if wedged { Buttons::empty() } else { pressed };
         let (vx, vy) = (self.vx, self.vy);
         let mut jumped = false;
         self.splash = self.water(held, &mut pressed, map, frame);
@@ -1701,6 +1705,10 @@ impl Player {
     fn side_walls(&mut self, map: &Level) {
         let fx = self.frame_x_sub();
         let fy = self.y + (self.height() - FRAME_H) * SUB;
+        // 0x0809E664 does nothing while the player is wedged (+0x104 bit 3, `wedged`).
+        if self.wedge {
+            return;
+        }
         if let Some(side) = self.wall_probe(map, fx, fy) {
             self.x += self.push_out(fx, side, false) - fx;
         }
@@ -1736,7 +1744,7 @@ impl Player {
         let wall = |dy: i32| {
             let x = fx.div_euclid(SUB) + dx;
             let y = (fy.div_euclid(SUB) + dy).min(bottom);
-            map.at(x.div_euclid(TILE_PX), y.div_euclid(TILE_PX)) == TileKind::Solid
+            map.at(x.div_euclid(TILE_PX), map.row_at(y)) == TileKind::Solid
         };
         (wall(upper) || wall(lower)).then_some(if right { 1 } else { -1 })
     }
@@ -1926,6 +1934,50 @@ impl Player {
             self.facing_left = w.push < 0;
         }
         self.wind_push = w.push;
+    }
+
+
+    /// 0x0809588C, after the crouch: the body probe (0x08099FB8 at the frame + (8, 0x14), or
+    /// at (8, 0x0A) for a big player not crouching) in a solid id (at or above the quadrant's
+    /// solid threshold 0x030037D6), at the position the ROM has before its move (`seen`):
+    /// * On the ground (+0x35 clear), out of the water (+0x4C): speed across 0 (+0x1C), this
+    ///   frame's presses dropped (0x03003AEC = 0), the frame 1 px right, then 0x0809D9D0: the
+    ///   probe on the class's spikes hurts (`spiked`). (With +0x103 bit 3 and a second-plane
+    ///   id 4-7 the push goes by +0x99's sign instead; not seen here.)
+    /// * +0x104 |= 8 (`wedge`: no wall push-out this frame, 0x0809E664); a speed down below 1
+    ///   (+0x1D) becomes 4.
+    /// * Not on the floor (+0x8C bit 0): with the crushing ceiling running (+0xCC4 set each
+    ///   frame by 0x08092030, `Level::shift`) 1 px down; otherwise (0x03007848 + 0xDF6 =
+    ///   0xFF) down to the probe's next cell line, at most 5 px.
+    ///
+    /// The crushing ceiling's blocks coming down on Mario push him out sideways this way
+    /// (checked in mGBA, World 2's 0x18F). True when wedged on the ground.
+    fn wedged(&mut self, map: &Level) -> bool {
+        let (sx, sy, ground) = self.seen;
+        let (fx, fy) = self.frame_at(sx, sy);
+        let dy = if self.form != Form::Small && !self.crouch { 0x0A } else { 0x14 };
+        let (tx, ty) = ((fx + 8).div_euclid(TILE_PX), map.row_at(fy + dy));
+        self.wedge = map.at(tx, ty) == TileKind::Solid;
+        if !self.wedge {
+            return false;
+        }
+        let on_ground = ground && !self.in_water;
+        if on_ground {
+            self.vx = 0;
+            // The ROM pushes its position (`seen`); the port's runs a move ahead of it.
+            self.x += SUB;
+            if map.collision_id(tx, ty).is_some_and(|id| map.is_spike(id)) {
+                self.spiked = true;
+            }
+        }
+        if self.vy < UNIT {
+            self.vy = 4 * UNIT;
+        }
+        if !ground {
+            let down = if map.shift.is_some() { 1 } else { (0x10 - ((fy + dy) & 0xF)).min(5) };
+            self.y += down * SUB;
+        }
+        on_ground
     }
 
     /// The frame where 0x0809B598's tile handlers probe: the position the ROM has just moved
@@ -2141,7 +2193,7 @@ impl Player {
                 head = shape_at(fx, fy, 0x12, 8);
             }
         }
-        if let Some(side) = walls {
+        if let Some(side) = walls.filter(|_| !self.wedge) {
             fx = self.push_out(fx, side, true);
         }
         self.x = fx - (HITBOX_W / 2 - FRAME_W / 2) * SUB;
@@ -3046,5 +3098,28 @@ mod tests {
             spiked |= s.p.spiked;
         }
         assert!(spiked);
+    }
+
+    #[test]
+    fn wedged_on_the_ground_the_player_is_pushed_right_a_pixel_a_frame() {
+        // A solid cell (column 6, row 4) where a small player's body probe (frame + (8, 0x14))
+        // is, the floor on row 5.
+        let mut map = split_floor(0x53, 0x53, 0);
+        map.set(6, 4, 0x53);
+        let mut s = Sim { p: standing(0x60, 0), map, frame: 0, held: Buttons::empty() };
+        s.p.on_ground = true;
+        let mut xs = vec![];
+        for _ in 0..10 {
+            s.run(Buttons::A, 1);
+            xs.push(s.p.frame().0);
+            assert!(s.p.on_ground, "presses are dropped: no jump");
+        }
+        // 1 px a frame (no wall push-out on top, +0x104 bit 3), the probe at the ROM's
+        // position a move behind.
+        assert_eq!(xs, (0x61..=0x6A).collect::<Vec<_>>());
+        // Then the left side probe (frame + 3) pushes out to the cell edge, as in mGBA at
+        // 0x18F (stopping at 0x7D there).
+        s.run(Buttons::empty(), 20);
+        assert_eq!(s.p.frame().0, 0x6D);
     }
 }

@@ -334,7 +334,10 @@ with Mario where the GBA puts him (8 px further left than before), and bouncing 
 enemy rises exactly as on the GBA. Enemies that walk or fall into quicksand sink into it
 and vanish. Spikes hurt Mario where he
 stands on them (with one foot on safe ground he is spared) and munchers hurt in any
-level; World 2's fortress (`--level 18e`) has its own spikes. In every level the camera now trails Mario as on the GBA (it scrolls
+level; World 2's fortress (`--level 18e`) has its own spikes. Its door near the end (`--level 18e --spawn-col 140 --spawn-row 9`,
+then Up) leads to a room of spiked blocks that come down a little and go back up; they
+stop while Mario shrinks from a hit, and caught under one he is pushed out sideways a
+pixel at a time, as in any level where Mario ends up inside a block. In every level the camera now trails Mario as on the GBA (it scrolls
 at most a few pixels a frame, so a strong push leaves him a little ahead of centre),
 enemies touch Mario with the GBA's exact boxes, running down a slope into a Goomba or
 Koopa hurts instead of stomping it, a newly appeared enemy waits a frame before moving,
