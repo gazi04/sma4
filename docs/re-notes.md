@@ -3418,3 +3418,199 @@ waits out the text and leaves for the airship.
 * Port: `enemies::CHAIN_CHOMP`, `Chomp` (`Enemy::chain`), `step_chain_chomp`,
   `chomp_set_up` / `chomp_lunge` / `chomp_bounce` / `chomp_move`, `chain_chomp_sprites`.
   Not ported: breaking loose after 0x32 lunges (type 0x4F).
+
+## The sun's desert (level 0x59, World 2 map node 32)
+* Not a numbered level: the sand-square panel at map row 3, col 16 (node 32: y 0x40, x
+  0x100, tileset 3, list 0x69). 224x27, class 2 (0x08172BCC[3]), slopes. Its list: Angry Sun
+  0xAF (col 2, row 17), Venus 0xA4 x3, red Paratroopa 0x6F, Koopa 0x6C, Paratroopas 0x6E x2,
+  whirlwind 0x5D (col 81, row 18), goal 0x41. Entered in mGBA through the fortress node with
+  0x59 / list 0x69 / tileset 3 poked in (the graphics load right).
+
+### Quicksand (0x0809E230)
+* Run last in 0x0809B598's tile handlers, for classes 2 and 13 (0x03003CF1). The four
+  collision probes 0x03007820 + 0x0E..0x11 (filled by 0x0809B8E4 from 0x08172E7B[0x08172E6B[
+  +0x93 & 0xF] (+0x40 small)]: frame + (4, 0x20), (0xB, 0x20), (1, 0x1B), (1, 0x0E big /
+  0x14 small)) are tested for ids 0x49 / 0x4A (id + 0xB7 < 2).
+* Rising (+0x1D < 0): any probe in it sets +0x58 only. Otherwise, any in it: +0x28 (slide)
+  and +0x48 (crouch) = 0, +0x57 = (+0x57, or the y pixel's low byte when 0) & 0xF0, +0x58 =
+  1; A pressed (0x03003AEC bit 0): sound 0x49 and speed 0xE0, or 0xD0 when y - +0x57 < 3;
+  else +0x57 + 1 and speed 6. +0x7C / +0x7D = 0, +0x20 (flight) = 0 unless 0xFFFF; unless
+  +0x8C bit 0 the speed across halves toward 0 (so walking in it does nothing: mGBA, Right
+  held, speed 0). None in it while falling: +0x57 = 0.
+* mGBA (0x59, x 0xEC..0xFB): landing at y 384 the speed is 6 at once, then y + 0x60 a
+  frame; A: -0x20, -0x1B, ... -2, then 6 again; the probes read 0x49 below the level too:
+  0x08099FB8 clamps a probe below +0xCA (0x1AF here) to it (0 if that id is top-solid-only).
+* 0x080A6E0C draws the player at OBJ priority 2 (behind the level) while 0x03003D06, +0x57
+  or +0x58 is set.
+* Port: `Player::quicksand` (tested on the position before the port's move, which is the
+  ROM's after its move), `in_quicksand` for the draw.
+
+### Falling out (0x080952F0)
+* The life ends when the player's screen y byte +0x18 (frame y - camera y) & 0xF8 = 0xD8
+  (and +0x19 = 0, not in state 'R'): mGBA, 0x59's quicksand: frame y 485 with camera 269.
+  The port used box y > level height + 32 (frame y 449 there); now `FALL_OUT_Y` = 0xD8 below
+  the camera.
+
+### Angry Sun (type 0xAF; init 0x08055F68, main 0x080564BC)
+* Init: x - 0xC00 (12 px). Tables 0x0816A2BB = 0x0C, 0x0816A516 = 0x1213 (box 0x13 = (4,
+  0x14, 6, 0x12); fire-proof; only hurts), 0x0816A770 = 1.
+* Main, state 2: off-screen check 0x0804A1C0; contact 0x080493AC only once +0x35 != 0;
+  unless paused (0xBD1): x += the camera's x step 0x03003877 << 8, draw 0x08055F78, +0x17
+  = 1 while 0x03003AE8 & 0xC else 0, then phase 0x0816E63C[+0x35] (registered with
+  `--ptr-tables 0816e63c 7`). Other states: +0x17 = 1, +0x31 = 0, draw.
+* Phases: 0 (0x08056324) +0x17 = 0; x > 0x5AFFF -> 0x08056118 (phase 1, +0x3F = 1, +0x3E
+  = 0, speeds 0 / 0xC0, +0x23 = 0x0816E636[random & 3] = 40 60 80 A0). 1 / 4 (0x08056344 /
+  0x08056438): circle 0x080562A0 (move; each speed: if it equals 0x0816E632[turn & 1]
+  (+0x40 / -0x40) the turn count + 1 and step 0x0816E62E[bit + 1], else [bit]: 08 F8 08);
+  +0x23 = 0: next, speeds y 0x4E, x 0x13 / 0xED, +0x23 = 0x10. 2 / 5 (0x08056374): +0x23 =
+  0: next, +0x23 = 0x20, +0x1E = 0. 3 / 6 (0x0805639C / 0x08056468): move, swoop 0x08056174
+  (mirrored for 6); y's pixel low byte < 0x10: y = (y & ~0xFFFF) | 0x1000, x = camera x +
+  0xB7 (phase 4, +0x3E = +0x3F = 1, speeds 0 / 0xC0, new wait) / + 0x14 (0x08056118).
+* Swoop 0x08056174: speed y + 0x2E outside 0..0x5B: y - 2, x 0x0F. Else +0x1E from the
+  player's speed (+0x1C in -8..7: 1, < 1: 3, else 2); 1: y - 1 (only on odd frames within
+  -8..7, x 0x15), x 0x13; 2 / 3: "with" = speed y <= 0 (2) / > 0 (3), flipped while speed x
+  < 0; within -8..7: y - 1 on odd frames, x 0x19 / 0x11, else y - 1, x 0x1B / 0x0B.
+* Draw 0x08055F78: on screen while (sx + 0x20) <= 0x10F and (sy + 0x20) < 0xC0: one 32x32
+  OBJ at (sx, sy), tile 0x0816E63A[+0x17] (0x9C / 0x98), palette 1, priority 2 while +0x35
+  = 0 else 1; knocked out (state 6) a 16x16 tile 0xB9 (v-flipped) at (+8, +8) first.
+* Checked in Unicorn: init and main next to `Enemy::step` for 6000 frames with camera steps
+  1, 2, 3 and -1 and the player's speed cycling (random byte fed to both): x, y with
+  subpixels, speeds, +0x23, +0x35, +0x17 and the OAM entry equal on every frame.
+* Port: `enemies::ANGRY_SUN`, `Sun` (`Enemy::sun`), `step_angry_sun`, `sun_circle`,
+  `sun_swoop`, `angry_sun_sprites`; `Enemy::camera` set by the game each frame.
+
+### Whirlwind (type 0x5D; init 0x0806084C, main 0x08060870)
+* Tables: 0x0816A2BB = 9, 0x0816A516 = 0x0501, 0x0816A770 = 2. No contact: nothing touches,
+  stomps, burns or knocks it (the port's `reachable`).
+* Init: speed x 0x0816EA1C[player left of it (0x08049F48)] = 8 / -8, life +0x3B = 0xA5.
+* Main (not paused): move across (0x08049DE0); life 0: removed (0x08049D4C), and
+  0x030038C5 back to 0xFF if it held the player. Else life - 1 on even frames; spin speed
+  +0x52 = 3 under 0x40 left, else 0x0816EA9E[frame >> 4 & 7] (09 09 09 08 07 06 07 08);
+  angle +0x50 += it.
+* Pieces (0x08060B2C, i = 7..0): angle += 0x0816EAC8[i] (38 30 28 20 18 10 08 00); k = angle
+  & 0xF, mirrored (~k) in the odd quarters for x, in the even ones for y; x offset
+  0x0816EA1E[i << 4 | k], y offset that >> 2 (0x0816EAA6[frame >> 3 & 1] = 1) or >> 3;
+  quarter 1 / 2 negate x, 2 / 3 negate y. Draw (0x08060BDC): piece i shown when
+  (frame & m) == (i & m), m = 0x0816EAD0[spin >> 1 & 7] (0F 03 01 0...); y = 0x0816EAD8[i]
+  (12 px apart) + (frame & 0xF) + screen y + y offset (< 0xC0), x = screen x + x offset +
+  0x0816EAE0[i + (frame >> 3 & 7)] (+ 8 < 0xF8); one 8x8 OBJ, tile 0x223, palette 1 when
+  angle & 0x3F > 0x1F else 3, priority 1.
+* Wind (unless the player dies +0x62 or is hidden +0x55; a Tanooki statue +0x52 is let go):
+  only within -0x70..0x1F px of its top in y. Not holding: d = |player x - its x| (px);
+  pull 0x03007820 + 10 = 0x0816EAB0[d >> 5] (18 10 0A 06 0...) toward it; d < 16 and 0x50
+  px or more below its top: caught (+0x3C = 1, y - 2 px, +0x3D and speed y 0xE0, 0x030038C5
+  = its slot); d < 16: speed y += 0x0816EAB8[(y byte - (top - 0x20)) >> 4] (10 04 F8 x6 FE
+  FE). Holding: +9 = frame & 0x1F | 0x20 (0x0809869C then turns the player by the push),
+  +0x3D steps 0x0816EAAC (4 / -4) toward 0x0816EAAA (0x40 / -0x40) by whether he is 16 px
+  below its top or more, speed y = +0x3D, speed x 0, push 0x0816EAAE (-8 / 8) toward it.
+  The push is added to the next move (0x080A35A0) and cleared (0x0809869C).
+* 0x030038C5 stops the vertical scroll (0x0809869C calls 0x080992A6 only while 0xFF), but
+  something sets it back to 0xFF the frame after the catch (mGBA), so it never shows.
+* mGBA (0x59, small Mario standing at x 0x4A4 as it drifts over): caught at y 382 with
+  speed -40 (0xE0 + 0xF8), then -36, -40 ... -64, swinging between 16 px above its top and
+  48 px below, x pushed 1 px a frame (its 1/2 against his 1/2) until under it, then kept
+  there; let go when its life runs out (330 frames).
+* Checked in Unicorn: init and main next to `Enemy::step` for its whole life with the
+  player at 3 sides x 3 heights: x, life, holding, the speeds and push it gives, and every
+  OBJ piece equal on every frame. The swing in `Game` equals the mGBA trace (test
+  `a_whirlwind_drifts_over_catches_and_swings_the_player_as_in_the_rom`); across, the port
+  leads by its usual frame.
+* Port: `enemies::WHIRLWIND`, `Whirl` (`Enemy::whirl`), `step_whirlwind`, `wind_blow`,
+  `whirlwind_sprites`; `Player::blow` (the speeds it sets go to the next move as set, the
+  push into it). The wind reads the player's current position: in a level the whirlwind
+  spawns with the camera, which leads the ROM's by the player's frame. Removed off screen
+  like Bullet Bills (`Enemy::leaves`): left behind it would still blow, as 0x08060870
+  measures the distance in a byte (mGBA: gone 0x40 px left of the camera).
+
+### Checked: a whole run of level 0x59 in mGBA
+* The same input (Right + B, A in bursts, then A tapped every 6 frames) from the level's
+  start in mGBA (state 420 frames after the load) and in the port (`Game::play` of the
+  extracted level, 27 idle frames to match the frame counter's phase; the ROM's speed
+  dither 0x03003CED poked to 0xD0 to match the port's): without the star both die to a
+  Venus fireball at the same frame, x equal to the subpixel and y within 1 px all the way
+  (stomps included); with the star poked every frame (+0x3D = 0xE0) both cross the
+  quicksand, the sun and the whirlwind's pull and reach the goal at the same frame, x
+  equal to the subpixel for all 1458 frames, y equal but for one frame: a jump off a
+  slope (col 0xB0). The ROM's A arrives on the frame whose collision (rising) skips the
+  slope follow; the port reaches that position a frame earlier, before the press, and
+  follows the slope 2 px; from the next frame on both are equal. This is the accepted
+  one-frame input lead (take-off off a slope), not a difference in the level.
+* Two more inputs (walking with short hops; running with long jumps and stops), star
+  on, until both sink out of the quicksand: x equal to the subpixel all the way, the
+  life lost at the same frame, y off only on the frame of a jump off a slope.
+* Found on the way and fixed: the start x; the stomp bounce (below); the whirlwind's
+  removal and position; the side probes below the level's bottom read its last row
+  (0x08099FB8), so the quicksand pit's sides stop a sunk player (they did not in the
+  port: `wall_probe`).
+* A stomp's bounce (0x08048B3C, speed 0xC0) is set after the player's move, so the ROM's
+  next move is by -0x40 itself, then the update: `Player::object_speed` makes the port's
+  next move use it and keeps it (before, each bounce ended 5/16 px lower).
+
+### Checked: a clear of level 0x59 without the star, enemies and camera too
+* Input found by a search in the port (beam over 15-frame chunks), 1328 frames to the
+  goal, replayed in mGBA with the same sync plus the frame counter 0x03003AE8 (the port's
+  `frame` at step N is the ROM's counter on frame N + 1; the state's needed 2 less) and
+  the generator 0x03003878 (19 bytes poked from the port's after 26 idle frames). Logged
+  every frame: the player, every object slot (type, x, y) and the camera 0x03003750.
+* Result: both reach the goal on the same frame; x equal to the subpixel on every frame;
+  every enemy's type and position equal on every frame (the last frame the ROM's goal
+  card is an object, the port's is not an enemy); the camera equal on every frame; y off
+  on 4 frames, each an A press taking off from a slope (the accepted one-frame lead).
+  The three earlier inputs (no star) replayed the same way: equal up to the ROM's death,
+  camera included.
+* Fixed on the way (each found as the first difference of a run):
+  * Contact for the Goomba-like types (0x0816A2BB[type] bit 1: 0x72, 0x6C, 0x6D, 0x70) goes
+    0x080493AC -> 0x08049224: with the player on the ground (+0x35 = 0) only an object in
+    the air (+0x13 bit 2 clear) and slower than +0x12 = 0x0A gets the stomp test; else it is
+    a touch from the side (0x08048E8C). Running down a slope into a Koopa hurts.
+  * Spawn frame: 0x0804B768 makes the object; its main first runs the next frame (x, y,
+    timers as the list gives them; a whirlwind's life 0xA5, spin 0). `Enemy::fresh`.
+  * Touch boxes (0x08048960 -> 0x08048718): screen bytes, the player's box 0x08169624
+    [0x080485A4: +0x93 & 0xE (0 unless riding), | 1 big and not crouching, + 1 statue]
+    = (4, 8, 0x11, 0xD) small, (3, 0xA, 5, 0x19) big (x, w, y, h from the frame); the
+    object's 0x08169F44[+0x64 & 0x3F] (+0x64 = 0x0816A516[type]; 1 = (1, 0xD, 2, 8) for
+    the Goomba-like types, Paratroopas, Buzzy, Dry Bones, Chain Chomp, Fire Snake, green
+    Cheep Cheep); they touch when the gap from the left (upper) box's start to the other's
+    is at most the left (upper) box's width (height). The Goomba / Koopa mains 0x08053704
+    and 0x080538FC draw first (0x08053664 -> 0x0804821C -> 0x0804A038 writes +0x0C / +0x0E),
+    then move, then test contact (0x08049474): the object's box is where it was drawn.
+    The port's box (12 x 16 against 12 x 14) touched a frame early.
+  * +0x3B is the red Paratroopa's frame counter (0x08053CDC) and the red Koopa's "turned
+    at this ledge" (0x080538FC): stomped in the air it keeps walking its way.
+  * Objects in quicksand (0x08046358, from the object floor probe 0x08045ABC): in a
+    tileset of class 2 (0x03003CF1) a floor probe (0x08169E78[class], (16, 8) falling)
+    on 0x49 / 0x4A sets state 6, speed x 0 and +0x31 + 1 (0xFF instead when rising,
+    carried or type 0xCF; types 0xC2 / 0xB5 stand on it). State 6 (0x0804448C -> 0x080442F8
+    -> 0x08042A7C) with +0x31 in 1..0xFD sinks: +0x31 + 1, freed (0x08049D4C) the frame it
+    was 0x90, else speed y 4, y += it, +0x1A bit 4 (behind the tiles); its contact handler
+    0x081698C8[type] = 0x0804381C is empty (only the star knocks it out); 0x080437A8 frees it
+    off screen (x outside camera - 0x80 .. + 0x16F).
+  * Off screen (0x0804A0C4): on frames where (slot + 0x03003AE8) is even, bit 1 picks the
+    right limit (gone when x > camera + limit) or the left (gone from x <= camera - limit,
+    the sign of ((camera - limit - x) >> 8) as a byte flipped); limits 0x08169DA8[param]:
+    0 (0x0804A1C0) 0x120 / 0x40, 4 (0x0804A1A8, the Goomba main) 0x140 / 0x60. The free
+    0x08049D4C -> 0x08049D14 clears bit 7 of the record's flag 0x020038A0[+0x15], so the
+    record spawns again when its column comes back. List objects take the highest free slot
+    from 0xE down (0xF for 0x41 / 0x108). Each object reads the random byte 0x03003879[slot].
+  * The horizontal scroll (player loop 0x080952F0 -> 0x0809869C, before the collision
+    0x0809A190): it keeps the frame's screen x at 0x70: facing right (player +0x104 bit 6
+    clear) the camera moves while the screen x is past 0x70 or before 0x6F, facing left
+    while before 0x70 or past 0x71, toward that edge, by at most 0x08172D6F[|+0x1C +
+    +0x47| >> 4] = 2, 2, 3, 4, 5, 6, 7, 7, plus 1 while last frame's screen x (+0x14) was
+    off 0x6F..0x71. It turns (+0x104 bit 6) when the screen x is not 0x70 and the facing
+    (+0x60 bit 6, right) equals last frame's (+0x23): by the speed's sign, at speed 0 by
+    the facing. The x is the move's, before a wall's push-out. The ROM reads the speed
+    this frame's update set; the port has last frame's (its position runs a frame ahead),
+    which only matters on the frame the speed crosses a table step or turns. Not ported:
+    the look-ahead (+0x104 bit 7 / 0x10), the offset +0xBE, a whirlwind's hold
+    (0x03007820 + 9: turns by its push +0x0A) and catch (0x030038C5: steps by the
+    whirlwind's speed).
+
+### Start position
+* Every level starts with the frame at x 0x18 (mGBA: 1-1, 2-1, 0x59), y from the header
+  (0x08014F20). The port had x 0x20 (`start_point`).
+
+### Pose in quicksand
+* 0x08096374 skips the air pose while +0x57 and +0x58 are set, and the ground pose
+  0x08097800 runs (mGBA, small: 0x3F / 0x3E as the speed halves away, 0x3E hopping out).
+  (The pose byte is player +0x38.) Port: `Pose::Walk` while sunk.

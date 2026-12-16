@@ -74,6 +74,26 @@ pub const FRAME_HZ: f64 = 16_777_216.0 / 280_896.0;
 pub const SCREEN_W: u32 = 240;
 pub const SCREEN_H: u32 = 160;
 
+/// Frame y below the camera's top at which a fall ends the life (0x080952F0).
+const FALL_OUT_Y: i32 = 0xD8;
+
+/// The horizontal scroll's state (0x0809869C): camera x, the player's screen x after it
+/// (+0x14), which way it faces (+0x104 bit 6), and the facing and speed it last saw.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Scroll {
+    x: i32,
+    screen: i32,
+    left: bool,
+    facing: bool,
+    speed: i32,
+}
+
+/// 0x0809869C: the player's screen x it keeps, its speeds by |speed| >> 4 (0x08172D6F), and
+/// the jump beyond which the port snaps the camera (a new area or a pipe).
+const SCROLL_SCREEN: i32 = 0x70;
+const SCROLL_SPEEDS: [i32; 8] = [2, 2, 3, 4, 5, 6, 7, 7];
+const SCROLL_SNAP: i32 = 0x10;
+
 /// Whole-game state. Grows as subsystems are reverse engineered; layout follows the
 /// original RAM structures where that keeps state diffs against the emulator simple.
 #[derive(Debug, Default, Clone)]
@@ -227,6 +247,8 @@ pub struct Game {
     splash_turn: u8,
     /// Vertical camera triggers of the enemy list (World 1-5).
     pub camera_zones: camera_zones::CameraZones,
+    /// The horizontal scroll (`camera_scroll`), once the level has run a frame.
+    scroll: Option<Scroll>,
     /// The mini-fortress: Podoboos, Roto-Discs and their effects, Boom Boom and his ball,
     /// the treasure chest, the crushing ceiling.
     pub podoboos: Vec<fortress::Podoboo>,
@@ -445,6 +467,7 @@ impl Game {
         self.boss_freeze = false;
         self.fortress_clear = None;
         self.clock_stopped = false;
+        self.scroll = None;
         let start_y = self.level.start_camera_y.unwrap_or(0);
         self.camera_zones =
             camera_zones::CameraZones::new(enemies, self.level.camera, start_y, self.level.id, self.player.frame().1);
@@ -628,11 +651,66 @@ impl Game {
             let (x, y) = a.camera();
             return (x, y.clamp(0, (self.level.pixel_height() - h).max(0)));
         }
-        let (min_x, max_x) = self.level.camera_x.unwrap_or((0, (self.level.pixel_width() - w).max(0)));
-        let (min_x, max_x) = (self.camera_limits.0.unwrap_or(min_x), self.camera_limits.1.unwrap_or(max_x));
-        let x = (cx - w / 2).clamp(min_x, max_x.max(min_x));
+        let (min_x, max_x) = self.scroll_limits();
+        let x = match self.scroll {
+            Some(s) => s.x.clamp(min_x, max_x),
+            None => (cx - w / 2).clamp(min_x, max_x),
+        };
         let y = self.level.camera_y.unwrap_or(self.camera_zones.y);
         (x, y)
+    }
+
+    fn scroll_limits(&self) -> (i32, i32) {
+        let w = SCREEN_W as i32;
+        let (min_x, max_x) = self.level.camera_x.unwrap_or((0, (self.level.pixel_width() - w).max(0)));
+        let (min_x, max_x) = (self.camera_limits.0.unwrap_or(min_x), self.camera_limits.1.unwrap_or(max_x));
+        (min_x, max_x.max(min_x))
+    }
+
+    /// The horizontal scroll of 0x0809869C, after the player's move. The player's screen x
+    /// is held at 0x70 (0x6F..0x70 while the scroll faces right, 0x70..0x71 while it faces
+    /// left, player +0x104 bit 6), but the camera moves at most 0x08172D6F[|speed + slope
+    /// push (+0x1C + +0x47)| >> 4] px a frame, 1 more while last frame's screen x (+0x14)
+    /// was off 0x6F..0x71. It faces left / right when the screen x is not 0x70 and the
+    /// facing (+0x60 bit 6) is last frame's (+0x23): by the speed's sign, at speed 0 by the
+    /// facing. mGBA, 0x59: the camera of a whole clear and of runs back and forth, every
+    /// frame, once the whirlwind's pull moves Mario 4 px in a frame it lags 1 px.
+    /// The ROM reads the speed this frame's update left; the port, a frame ahead in
+    /// position, has the last one (it differs only on frames the speed crosses a table
+    /// step or turns round).
+    // TODO(re): the look-ahead (+0x104 bit 7, 0x10), the offset +0xBE, and a whirlwind's
+    // hold (0x03007820 + 9) and catch (0x030038C5), which steer it by the push.
+    fn scroll_step(&mut self) {
+        let (min_x, max_x) = self.scroll_limits();
+        let w = SCREEN_W as i32;
+        let target = (self.player.scroll_centre() - w / 2).clamp(min_x, max_x);
+        let speed = self.player.vx / player::UNIT + self.player.slope_push();
+        let facing = self.player.facing_left;
+        let Some(mut s) = self.scroll.filter(|s| (target - s.x).abs() <= SCROLL_SNAP) else {
+            self.scroll = Some(Scroll { x: target, screen: SCROLL_SCREEN, left: facing, facing, speed });
+            return;
+        };
+        // Screen x of the player's frame, as the ROM keeps it.
+        let screen = SCROLL_SCREEN + target - s.x;
+        let v = s.speed;
+        if screen != SCROLL_SCREEN && facing == s.facing {
+            s.left = if v != 0 { v < 0 } else { facing };
+        }
+        let near = (SCROLL_SCREEN - 1..=SCROLL_SCREEN + 1).contains(&s.screen);
+        let step = SCROLL_SPEEDS[((v.unsigned_abs() >> 4) as usize).min(7)] + !near as i32;
+        let (lo, hi) = if s.left { (SCROLL_SCREEN, SCROLL_SCREEN + 1) } else { (SCROLL_SCREEN - 1, SCROLL_SCREEN) };
+        let d = if screen > hi {
+            (screen - hi).min(step)
+        } else if screen < lo && (s.left || s.x != 0) {
+            (screen - lo).max(-step)
+        } else {
+            0
+        };
+        s.x = (s.x + d).clamp(min_x, max_x);
+        s.screen = SCROLL_SCREEN + target - s.x;
+        s.facing = facing;
+        s.speed = speed;
+        self.scroll = Some(s);
     }
 
     /// 0x0808CAEC with the star: every projectile touching the player becomes a puff.
@@ -1481,9 +1559,13 @@ impl Game {
         for e in self.enemies.iter().filter(|e| e.kind == enemies::PILE_DRIVER) {
             self.obj_sprites.extend(e.pile_driver_sprites(camera, self.frame));
         }
-        // Green Cheep Cheeps (0x080544B8): drawn from the level's OBJ VRAM.
-        for e in self.enemies.iter().filter(|e| e.kind == enemies::GREEN_CHEEP) {
-            self.obj_sprites.extend(e.green_cheep_sprites(camera));
+        // Angry Suns (0x08055F78): drawn from the level's OBJ VRAM.
+        for e in self.enemies.iter().filter(|e| e.kind == enemies::ANGRY_SUN) {
+            self.obj_sprites.extend(e.angry_sun_sprites(camera));
+        }
+        // Whirlwinds (0x08060BDC): their pieces, from the level's OBJ VRAM.
+        for e in self.enemies.iter().filter(|e| e.kind == enemies::WHIRLWIND) {
+            self.obj_sprites.extend(e.whirlwind_sprites(camera));
         }
         // Chain Chomps (0x08071050): drawn from the level's OBJ VRAM.
         for e in self.enemies.iter().filter(|e| e.kind == enemies::CHAIN_CHOMP) {
@@ -1492,6 +1574,10 @@ impl Game {
         // Fire Snakes (0x08047400, 0x0806FDC8): drawn from the level's OBJ VRAM.
         for e in self.enemies.iter().filter(|e| e.kind == enemies::FIRE_SNAKE) {
             self.obj_sprites.extend(e.fire_snake_sprites(camera, self.frame));
+        }
+        // Green Cheep Cheeps (0x080544B8): drawn from the level's OBJ VRAM.
+        for e in self.enemies.iter().filter(|e| e.kind == enemies::GREEN_CHEEP) {
+            self.obj_sprites.extend(e.green_cheep_sprites(camera));
         }
         // A `COIN_LIVES` Advance Coin's reward (0x08076DF4).
         self.obj_sprites.extend(self.advance_coins.iter().filter_map(|c| c.reward_sprite()));
@@ -2367,6 +2453,7 @@ impl Game {
         self.skid_dust.step(&self.player);
         self.step_water(held);
         self.camera_zones.step(&self.player);
+        self.scroll_step();
         if let Some(t) = self.warp_trigger
             && t.hit(&self.player)
         {
@@ -2595,7 +2682,7 @@ impl Game {
         }
         self.step_advance_coins();
         for (i, e) in self.enemies.iter_mut().enumerate().skip(before) {
-            e.init_random(self.rng.byte(i));
+            e.init_random(self.rng.byte(e.rand_slot(i)));
         }
         // Generators run before the objects (0x08090448).
         for i in 0..self.goomba_pipes.len() {
@@ -2610,22 +2697,45 @@ impl Game {
         let (level, player, frame) = (&self.level, &self.player, self.frame);
         let camera = self.camera();
         for (i, e) in self.enemies.iter_mut().enumerate() {
-            e.rand = self.rng.byte(i);
+            e.rand = self.rng.byte(e.rand_slot(i));
         }
         let b_held = held.contains(Buttons::B);
         // 0x0805432C -> 0x080542D4: while the autoscroll runs (+0xCC4) and the scroll mode
         // (0x03003CB2) is not 1, a Bullet Bill with no floor probe (+0x13 bit 2; it only
         // moves across, 0x08049DE0, so never set) moves with its y step (0x03003876).
         let carry_dy = if self.autoscroll.is_some() && self.level.camera.mode != 1 { self.scroll_step.1 } else { 0 };
+        let mut released = Vec::new();
         self.enemies.retain_mut(|e| {
             e.spits_twice = twice;
-            let gone = if e.kind == ship::BULLET_BILL { e.leaves(camera.0, frame) } else { e.from_pipe && e.off_screen(camera) };
+            e.camera = camera;
+            // 0x0804A1C0 -> 0x0804A0C4 for Bullet Bills and whirlwinds (a whirlwind left
+            // behind would still blow: 0x08060870 measures the distance in a byte; mGBA,
+            // 0x59: removed 0x40 px left of the camera).
+            let gone = if matches!(e.kind, ship::BULLET_BILL | enemies::WHIRLWIND) {
+                e.leaves(camera.0, frame)
+            } else if e.list_leaves(camera.0, frame) {
+                released.extend(e.record);
+                true
+            } else {
+                e.from_pipe && e.off_screen(camera)
+            };
             let alive = e.step(level, player, frame);
             if e.kind == ship::BULLET_BILL {
                 e.y += carry_dy * player::SUB;
             }
             alive && !gone
         });
+        for r in released {
+            self.spawner.release(r);
+        }
+        // 0x08060870: a whirlwind's wind on the player, after his move. (Its catch also
+        // puts its slot in 0x030038C5, which stops the vertical scroll in 0x0809869C, but
+        // that is 0xFF again by the next frame: mGBA, level 0x59.)
+        for e in &self.enemies {
+            if let Some(w) = e.whirl.wind {
+                self.player.blow(w);
+            }
+        }
         self.step_carried(b_held);
         for e in &self.enemies {
             // 0x08051A08: a Pile Driver landing hard, from its screen x.
@@ -2842,7 +2952,7 @@ impl Game {
                     if e.kind == enemies::PILE_DRIVER {
                         self.sounds.push_at(sound::KICK, ex);
                     }
-                    self.player.vy = enemies::STOMP_BOUNCE;
+                    self.player.object_speed(enemies::STOMP_BOUNCE, false);
                     self.player.on_ground = false;
                     let (x, y) = e.px();
                     self.status.chain_popup(x, y, self.player.stomp_chain + e.stomp_bonus());
@@ -2921,8 +3031,10 @@ impl Game {
         if !self.player.transforming() && !self.clock_stopped && self.landing.is_none() && self.status.tick_clock() {
             self.die();
         }
-        // Falling out of the level costs a life straight away.
-        if self.player.px().1 > self.level.pixel_height() + 32 {
+        // Falling out of the level costs a life straight away: 0x080952F0, when the
+        // player's screen y byte +0x18 (frame y - camera y) reaches 0xD8..0xDF (mGBA: frame
+        // y 485 under 0x59's quicksand, camera 269).
+        if self.player.frame().1 - self.camera().1 >= FALL_OUT_Y {
             self.lose_life();
         }
     }
@@ -3473,7 +3585,7 @@ mod tests {
             m[y * w + 4..y * w + 11].fill(0x81);
         }
         let list = [sma4_assets::EnemySpawn { kind: TOAD, col: 0x0D, row: 0x13, ..Default::default() }];
-        g.enter_map_house(Level::new(w, h, m, TEST_SOLIDITY, BlockRules::default()), &list, vec![0x10, 0xFF]);
+        g.enter_map_house(Level::new(w, h, m, TEST_SOLIDITY, BlockRules::default()).with_start_camera_y(h as i32 * TILE_PX - SCREEN_H as i32), &list, vec![0x10, 0xFF]);
         assert_eq!((g.screen, g.player.frame()), (Screen::Level, MAP_ARRIVAL));
         assert_eq!(g.house.as_ref().unwrap().kind, 1, "Toad's \"Pick a box\" message");
         for _ in 0..toad_house::ARRIVAL_FREEZE {
@@ -3558,7 +3670,7 @@ mod tests {
         // The map houses' list (0x0816BA4C), as the host gives it.
         let list = [sma4_assets::EnemySpawn { kind: TOAD, col: 0x0D, row: 0x13, ..Default::default() }];
         assert_eq!(g.house_toad_kind(&list), Some(2));
-        g.enter_map_house(Level::new(w, h, m, TEST_SOLIDITY, BlockRules::default()), &list, vec![0x10, 0xFF]);
+        g.enter_map_house(Level::new(w, h, m, TEST_SOLIDITY, BlockRules::default()).with_start_camera_y(h as i32 * TILE_PX - SCREEN_H as i32), &list, vec![0x10, 0xFF]);
         assert_eq!((g.player.frame(), g.house.as_ref().unwrap().kind), (MAP_ARRIVAL, 2));
         for _ in 0..toad_house::ARRIVAL_FREEZE {
             g.step(Buttons::empty());
@@ -3742,6 +3854,42 @@ mod tests {
     }
 
     #[test]
+    fn a_whirlwind_drifts_over_catches_and_swings_the_player_as_in_the_rom() {
+        let mut g = Game::new();
+        // Level 0x59 at col 81: ground at row 26, the whirlwind's top at row 18.
+        let (w, h) = (30, 27);
+        let mut m = vec![SKY; w * h];
+        m[26 * w..27 * w].fill(0x53);
+        let list = [sma4_assets::EnemySpawn { kind: enemies::WHIRLWIND, col: 14, row: 18, ..Default::default() }];
+        g.play(Level::new(w, h, m, TEST_SOLIDITY, BlockRules::default()).with_start_camera_y(h as i32 * TILE_PX - SCREEN_H as i32), (12 * TILE_PX, 26 * TILE_PX - 16), &list, 0);
+        let mut held = Vec::new();
+        for _ in 0..300 {
+            g.step(Buttons::empty());
+            let Some(e) = g.enemies.iter().find(|e| e.kind == enemies::WHIRLWIND) else { break };
+            if e.whirl.holding {
+                let (x, y) = g.player.frame();
+                held.push((x - e.px().0, y - e.px().1));
+            }
+        }
+        // mGBA (level 0x59, small Mario standing still under it): from the catch on, the
+        // frame's y less the whirlwind's top, and its x less the whirlwind's x.
+        let rom_y = [
+            94, 91, 89, 86, 84, 81, 77, 74, 70, 66, 62, 58, 54, 50, 46, 42, 38, 34, 30, 26, 22, 18, 14, 10, 7, 4, 1,
+            -2, -5, -7, -9, -11, -12, -13, -14, -15, -16, -16, -16, -16, -15, -14, -13, -12, -11, -9, -7, -5, -2, 1,
+            4, 7, 10, 14, 18, 22, 25, 29, 32, 34, 37, 39, 41, 43, 44, 46, 47, 47, 48, 48, 48, 48, 47, 47, 46, 44, 43,
+            41, 39, 37, 34, 32, 29, 25, 22, 18, 14,
+        ];
+        let rom_x = [-15, -13, -12, -11, -10, -9, -8, -7, -6, -5, -4, -3, -2, -1, 0];
+        assert!(held.len() > rom_y.len(), "caught");
+        let ys: Vec<i32> = held.iter().map(|&(_, y)| y).collect();
+        assert_eq!(&ys[..rom_y.len()], &rom_y[..], "the swing, as the ROM's");
+        for (i, &(x, _)) in held.iter().take(rom_y.len()).enumerate() {
+            let rom = rom_x.get(i).copied().unwrap_or(0);
+            assert!((x - rom).abs() <= 1, "{i}: {x} vs {rom}");
+        }
+    }
+
+    #[test]
     fn behind_the_scenery_the_warp_trigger_leads_to_the_toad_house_and_its_chest() {
         use toad_house::{ARRIVAL, HIDDEN_HOUSE, TOAD, WARP_TRIGGER, WARP_WHISTLE};
         let mut g = Game::new();
@@ -3751,7 +3899,7 @@ mod tests {
         m[(h - 1) * w..].fill(0x53);
         let list = [sma4_assets::EnemySpawn { kind: WARP_TRIGGER, col: 10, row: 7, ..Default::default() }];
         let start = (2 * TILE_PX, 9 * TILE_PX - 16);
-        g.play(Level::new(w, h, m, TEST_SOLIDITY, BlockRules::default()), start, &list, 0);
+        g.play(Level::new(w, h, m, TEST_SOLIDITY, BlockRules::default()).with_start_camera_y(h as i32 * TILE_PX - SCREEN_H as i32), start, &list, 0);
         for _ in 0..200 {
             g.step(Buttons::RIGHT);
         }
@@ -3773,7 +3921,7 @@ mod tests {
             m[y * w + 6..y * w + 9].fill(0x81);
         }
         let list = [sma4_assets::EnemySpawn { kind: TOAD, col: 0x0C, row: 0x03, ..Default::default() }];
-        g.enter_house(Level::new(w, h, m, TEST_SOLIDITY, BlockRules::default()), &list, vec![0x10, 0xFF]);
+        g.enter_house(Level::new(w, h, m, TEST_SOLIDITY, BlockRules::default()).with_start_camera_y(h as i32 * TILE_PX - SCREEN_H as i32), &list, vec![0x10, 0xFF]);
         assert_eq!(g.player.frame(), ARRIVAL);
         for _ in 0..toad_house::ARRIVAL_FREEZE {
             g.step(Buttons::RIGHT);
@@ -3807,7 +3955,7 @@ mod tests {
             let list = [sma4_assets::EnemySpawn { kind: enemies::FIRE_PIRANHA, col: 6, row: 6, ..Default::default() }];
             let mut g = Game::new();
             g.status.world = world;
-            g.enter_level(Level::from_kinds(w, h, &kinds), (12 * TILE_PX, 9 * TILE_PX - 16), &list);
+            g.enter_level(Level::from_kinds(w, h, &kinds).with_start_camera_y(h as i32 * TILE_PX - SCREEN_H as i32), (12 * TILE_PX, 9 * TILE_PX - 16), &list);
             let (mut n, mut last) = (0, 0);
             // One appearance: hidden 0x60, up, out 0x60, down.
             for _ in 0..0xF0 {
@@ -3834,7 +3982,7 @@ mod tests {
             sma4_assets::EnemySpawn { kind: fortress::CHEST_EXIT, col: 13, row: 20, ..Default::default() },
         ];
         let mut g = Game::new();
-        g.enter_level(Level::from_kinds(w, h, &kinds), (2 * TILE_PX, 26 * TILE_PX - 16), &list);
+        g.enter_level(Level::from_kinds(w, h, &kinds).with_start_camera_y(h as i32 * TILE_PX - SCREEN_H as i32), (2 * TILE_PX, 26 * TILE_PX - 16), &list);
         g.set_time_limit(200);
         g.battle = Some(9);
         g
@@ -3922,7 +4070,7 @@ mod tests {
         kinds[25 * w..].fill(TileKind::Solid);
         let list = [sma4_assets::EnemySpawn { kind: boom_boom::BOOM_BOOM, col: 156, row: 23, ..Default::default() }];
         let mut g = Game::new();
-        g.enter_level(Level::from_kinds(w, h, &kinds), (130 * TILE_PX, 25 * TILE_PX - 16), &list);
+        g.enter_level(Level::from_kinds(w, h, &kinds).with_start_camera_y(h as i32 * TILE_PX - SCREEN_H as i32), (130 * TILE_PX, 25 * TILE_PX - 16), &list);
         g.set_time_limit(300);
         g
     }
@@ -4163,6 +4311,8 @@ mod tests {
         let (w, h) = (60, 30);
         let mut kinds = vec![TileKind::Empty; w * h];
         kinds[(h - 1) * w..].fill(TileKind::Solid);
+        // A ledge on the screen: below it the player would fall out of view and die.
+        kinds[8 * w..9 * w].fill(TileKind::Solid);
         let list = [sma4_assets::EnemySpawn { kind: autoscroll::AUTOSCROLL, col: 0, row: 0, ..Default::default() }];
         let mut g = Game::new();
         g.autoscroll_scripts = Some(sma4_assets::AutoscrollScripts {
@@ -4170,7 +4320,7 @@ mod tests {
             scripts: vec![sma4_assets::ScrollScript { commands: vec![0x01, 0x00], durations: vec![0x08, 0xFF], then: 0 }],
             subs: vec![],
         });
-        g.enter_level(Level::from_kinds(w, h, &kinds), (2 * TILE_PX, (h as i32 - 1) * TILE_PX - 16), &list);
+        g.enter_level(Level::from_kinds(w, h, &kinds), (2 * TILE_PX, 8 * TILE_PX - 16), &list);
         g.screen = Screen::Level;
         g.step(Buttons::empty());
         let mut bill = ship::bullet_bill(0xA0, 0x100, &g.player);

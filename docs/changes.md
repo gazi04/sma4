@@ -58,7 +58,8 @@ be re-run (the level magic is now `SMA4LV1A`).
 | 49 | World 2-2: the Green Cheep Cheeps | committed, `f997c82` |
 | 50 | World 2-1 and 2-3: the Fire Snakes | committed, `d319164` |
 | 51 | World 2-4; backgrounds line up in a taller window | committed, `4a446bf` |
-| 52 | World 2-5: the Chain Chomp | not committed |
+| 52 | World 2-5: the Chain Chomp | committed, `e91252d` |
+| 53 | The sun's desert: quicksand, the Angry Sun, the whirlwind, falling out | not committed |
 | 54 | World 2's fortress: spikes and munchers by tileset class | committed, `7ddabc2` |
 
 `fbf9330` referenced code that was not committed (`spade`, `title`, `FortressSheet` /
@@ -956,6 +957,53 @@ bounces about the post until the next lunge. Touching it hurts; fire only bursts
 - Checked in Unicorn: all four Chomps, 3000 frames, four player paths: position, speeds,
   timer, phase, links and OAM equal on every frame. In mGBA 2-5's dark sand gaps are
   plain pits (Mario falls in there too). `cargo test --workspace` passes.
+
+### 53. The sun's desert: quicksand, the Angry Sun, the whirlwind, falling out
+The desert after 2-4 (level 0x59, the sand-square panel; World 2 has no "2-6") has
+quicksand and the Angry Sun. Quicksand sinks Mario slowly behind the sand; A hops him up.
+The Angry Sun rides the screen's top corner, then wakes, circles and swoops. A whirlwind
+drifts over, catches Mario and swings him until it blows out. Falling out of
+any level now ends the life where the GBA does.
+
+- `sma4-core/src/player.rs`: `quicksand` (0x0809E230: probes, sinking speed 6, A jumps
+  0xE0 / 0xD0, no walking), `in_quicksand`; a test.
+- `sma4-core/src/enemies.rs`: `ANGRY_SUN`, `Sun`, `step_angry_sun` (phases 0x0816E63C,
+  circle 0x080562A0, swoop 0x08056174), `angry_sun_sprites`, contact box 0x13, fire-proof,
+  `Enemy::camera`; a test. `WHIRLWIND`, `Whirl`, `step_whirlwind` (0x08060870),
+  `wind_blow`, `whirlwind_sprites` (0x08060B2C / 0x08060BDC), `Wind`; nothing touches it
+  (`reachable`).
+- `sma4-core/src/player.rs`: `blow` (the wind's speeds and push for the next move);
+  `object_speed` (a speed an object sets after the move is the next move's: whirlwinds
+  and stomp bounces); the walking pose while sunk in quicksand; side probes below the
+  level read its bottom row (0x08099FB8).
+- `sma4-bevy/src/level.rs`: levels start with the frame at x 0x18, not 0x20.
+- `sma4-core/src/lib.rs`: the camera handed to enemies; the suns' sprites; falling out by
+  the screen y (0x080952F0: frame y - camera y >= 0xD8); the tests' rooms get a start
+  camera and the autoscroll test a ledge on the screen; the wind on the player and the
+  whirlwinds' pieces; a whirlwind test against an mGBA trace.
+- `sma4-bevy/src/player.rs`: the player behind the level in quicksand (0x080A6E0C).
+- `docs/re-notes.md` ("The sun's desert"), `docs/world2.md`, `README.md`, `CLAUDE.md`.
+- Checked: quicksand and falling out frame by frame in mGBA (0x59); the sun in Unicorn
+  (6000 frames, four camera steps, OAM included); the whirlwind in Unicorn (its life, 9
+  player positions, OAM included) and its swing in mGBA; whole runs of the level against
+  mGBA with the same input (to the goal with the star; to a Venus fireball without):
+  x equal to the subpixel, y within 1 px. `cargo test --workspace` passes.
+  The one frame of 2 px left is a jump off a slope: the accepted one-frame input lead.
+- Then a clear without the star (1328 frames) with every enemy and the camera compared,
+  and what it found:
+  - `sma4-core/src/enemies.rs`: Goomba-like types are only stomped from the ground when in
+    the air (0x08049224); list enemies do nothing on their spawn frame (`fresh`); the ROM's
+    touch boxes (`touches`, 0x08169624 / 0x08169F44) at the drawn position (`drawn`) for the
+    Goomba-like types and others with box 1; the red Koopa's ledge flag is +0x3B (`hops`);
+    `EnemyState::Sinking` (quicksand, 0x08046358 / 0x08042A7C); list enemies leave the
+    screen and come back (`list_leaves`, `Spawner::release`, slots from 0xE down,
+    `rand_slot`); the left off-screen limit is inclusive.
+  - `sma4-core/src/player.rs`: `rom_box`, `slope_push`, `scroll_centre`.
+  - `sma4-core/src/lib.rs`: the horizontal scroll (`Scroll`, `scroll_step`, 0x0809869C);
+    released records go back to the spawner; random bytes by slot.
+  - `sma4-bevy/src/enemies.rs`: sinking enemies behind the tiles.
+  - Checked: the clear, enemies and camera equal on every frame; the earlier inputs to the
+    ROM's death likewise. y differs only on A presses taking off from slopes.
 
 ### 54. World 2's fortress: spikes and munchers by tileset class
 The desert fortress (0x18E / 0x18F, tileset 9) is class 8, not World 1's class 1, and its

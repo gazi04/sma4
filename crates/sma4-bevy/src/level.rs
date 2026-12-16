@@ -955,15 +955,16 @@ fn load_item_art(mut commands: Commands, dir: Res<crate::AssetDir>, mut images: 
     commands.insert_resource(ItemArt { mushroom, one_up, leaf, flower, star });
 }
 
-/// TODO(re): use the start position from the level header (byte 4, bits 7-5).
-/// For now: column `tx`, standing on the lowest surface (normally the ground).
 /// Where a level starts (0x08014F20): the header's start y (top of the 32 px frame, so a
-/// small player's box is 16 px lower); x near the left edge, like `--spawn-col 2`.
-// TODO(re): the start x is set outside the level loader; SMB3 starts at x 0x18.
+/// small player's box is 16 px lower); the frame at x 0x18 (set outside the loader; mGBA:
+/// 1-1, 2-1 and level 0x59 all start at frame (0x18, 0x180)), its box 2 px in.
 fn start_point(level: &LevelAsset) -> (i32, i32) {
-    (2 * sma4_core::level::TILE_PX + 2, level.start_y as i32 + 32 - 16)
+    (START_FRAME_X + 2, level.start_y as i32 + 32 - 16)
 }
 
+const START_FRAME_X: i32 = 0x18;
+
+/// Column `tx`, standing on the lowest surface (normally the ground): `--spawn-col`.
 fn spawn_point(map: &Level, tx: i32) -> (i32, i32) {
     use sma4_core::level::TILE_PX;
     let ty = (1..map.height as i32)

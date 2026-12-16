@@ -320,16 +320,34 @@ fish and plants are not ported yet). World 2-4 (`--level 190`) has every enemy i
 In World 2-5 (`--level 18b`) Chain Chomps are chained to wood blocks: one lunges at
 Mario when he comes close, its four links stretching behind it, then bounces about its
 post until the next lunge. It only hurts, and fireballs burst on it. It never breaks loose
-(not ported). Spikes hurt Mario where he
+(not ported). The desert after 2-4 (the sand-square panel, `--level 59`) has quicksand:
+land in it and Mario sinks slowly, out of sight behind the sand, and can no longer walk;
+each A press hops him up a little (higher if he only just fell in), and if he sinks out of
+the bottom the life is lost. The Angry Sun waits in the top corner of the screen and moves
+along with it; once Mario is well into the level it wakes, circles, then swoops down at
+him, curving with the way he runs, and climbs back to the top on the other side to circle
+and swoop again. It only hurts and fireballs burst on it. Further on a whirlwind of sand
+drifts toward Mario; it cannot be stomped or burned. Near it Mario is pulled in, and under
+it he is caught: lifted, swung up and down beneath it and carried along, until it blows
+itself out. Mario keeps his standing pose while sunk in quicksand. Every level now starts
+with Mario where the GBA puts him (8 px further left than before), and bouncing off an
+enemy rises exactly as on the GBA. Enemies that walk or fall into quicksand sink into it
+and vanish. Spikes hurt Mario where he
 stands on them (with one foot on safe ground he is spared) and munchers hurt in any
-level; World 2's fortress (`--level 18e`) has its own spikes. In a window taller or wider than the GBA screen, the far
+level; World 2's fortress (`--level 18e`) has its own spikes. In every level the camera now trails Mario as on the GBA (it scrolls
+at most a few pixels a frame, so a strong push leaves him a little ahead of centre),
+enemies touch Mario with the GBA's exact boxes, running down a slope into a Goomba or
+Koopa hurts instead of stomping it, a newly appeared enemy waits a frame before moving,
+and enemies left far behind disappear and come back when Mario returns. In any level,
+falling below the screen now ends the life where the GBA does (a little further down than
+before). In a window taller or wider than the GBA screen, the far
 scenery lines up with the level as it does on the GBA, and continues past the screen's
 edges. Worlds 3-8's levels are not
 extracted: entering one leaves you on the map. After a life lost in
 the airship, the map's airship flies to another spot; walk onto it to board it again (the
 iris closes and you are thrown up onto its deck, without the throne room). Not ported: Worlds 5 and
 8's own scrolling. Debug: `--map --map-airship 4,3` puts the waiting airship right of START;
-`--world 2` starts on World 2's map. Debug: `--items
+`--world 2` starts on World 2's map; `--level 59` starts the desert with the Angry Sun. Debug: `--items
 1,2,3,9,c` starts with items (hex ids; in scripts `Q` is the L button), `--form 0-6`.
 Debug: `--level c` starts World 1-3; `--level c --spawn-col 104 --spawn-row 21` on the
 white block; `--level c --spawn-col 140 --behind` starts behind the scenery near the

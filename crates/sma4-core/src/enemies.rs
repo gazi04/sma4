@@ -76,6 +76,12 @@ pub const FIRE_SNAKE: u16 = 0x59;
 /// Chain Chomp (World 2-5; init 0x08070B4C, main 0x08071600, phases 0x0816F590): chained
 /// to the post it starts on, it lunges at the player and bounces about the post.
 pub const CHAIN_CHOMP: u16 = 0x89;
+/// Angry Sun (desert 0x059; init 0x08055F68, main 0x080564BC, phases 0x0816E63C): rides
+/// the screen's top, circles, then swoops at the player.
+pub const ANGRY_SUN: u16 = 0xAF;
+/// Whirlwind (the sun's desert; init 0x0806084C, main 0x08060870): drifts toward where the
+/// player was, lifts and holds him, and blows itself out.
+pub const WHIRLWIND: u16 = 0x5D;
 /// Enemy-list type of the Goomba pipe opening to the right (types >= 0x190 are
 /// generators, 0x0804B768 -> 0x0804B460: generator kind = type - 0x18F = 6).
 pub const GOOMBA_PIPE: u16 = 0x195;
@@ -92,7 +98,9 @@ pub const FIRE_PIRANHA: u16 = 0xA4;
 /// 0xA5 / 0xA7 and the red Venus Fire Trap 0xA6 are not ported yet).
 pub const PIRANHA_TYPES: [u16; 4] = [PIRANHA, RED_PIRANHA, CEILING_PIRANHA, FIRE_PIRANHA];
 /// Enemy types implemented so far.
-pub const SUPPORTED: [u16; 19] = [
+pub const SUPPORTED: [u16; 21] = [
+    WHIRLWIND,
+    ANGRY_SUN,
     CHAIN_CHOMP,
     PILE_DRIVER,
     GREEN_CHEEP,
@@ -194,8 +202,19 @@ const SIZE: i32 = 16;
 /// Stomp check in 0x08048F80: the enemy counts as stomped when the player's 32 px frame is
 /// at least 19 px above it, i.e. the player's feet are within its top 13 px.
 const STOMP_DEPTH: i32 = 32 - 19;
+/// 0x08169624[0] (small, or crouching) and [1] (big): x, width, y, height from the
+/// player's frame; 0x08169F44[1]: the object box of the Goomba-like types.
+const PLAYER_BOXES: [(i32, i32, i32, i32); 2] = [(4, 8, 17, 13), (3, 10, 5, 25)];
+const OBJECT_BOX: (i32, i32, i32, i32) = (1, 13, 2, 8);
+/// Tileset class (0x03003CF1) of the desert, where objects sink in quicksand (0x08046358).
+const DESERT_CLASS: u8 = 2;
+/// 0x08042A7C: sinking speed byte 4, and the +0x31 value at which the object is freed.
+const SINK_SPEED: i32 = 4 * 16;
+const SINK_END: u8 = 0x90;
 /// Player speed after a stomp: byte 0xC0 = -64/16 px per frame.
 pub const STOMP_BOUNCE: i32 = -64 * 16;
+/// 0x08049224: from the ground, only an object falling slower than this can be stomped.
+const GROUNDED_STOMP_VY: i32 = 0x0A * 16;
 /// Squished state 7 lasts while timer +0x34 (set to 0x10) runs down.
 const SQUISH_FRAMES: u8 = 0x10;
 /// Shell timer +0x34 after a stomp (0x08048B30). The object loop 0x08044AF0 counts it down
@@ -386,6 +405,71 @@ const CHOMP_TURN_MASK: [u8; 2] = [0x1F, 0x0F];
 const CHOMP_SLIDE: [i8; 2] = [0x10, 0x20];
 const CHOMP_GRAVITY: i8 = 3;
 const CHOMP_HEAD: u16 = 0x90;
+/// Angry Sun. Init 0x08055F68: x - 12 px. Phase 0 waits until x > 0x5AF px.
+const SUN_INIT_DX: i32 = -12;
+const SUN_WAKE_X: i32 = 0x5AFFF;
+/// Circling (0x080562A0): each speed steps by 0x0816E62E toward 0x0816E632 (+/-0x40),
+/// turning (and bumping +0x3E / +0x3F) when it gets there.
+const SUN_ACCEL: [i8; 3] = [8, -8, 8];
+const SUN_TURN: [i8; 2] = [0x40, -0x40];
+/// Circling time: 0x0816E636[random & 3].
+const SUN_CIRCLE: [u8; 4] = [0x40, 0x60, 0x80, 0xA0];
+/// The swoop: speed y 0x4E, x +/-0x13, a 0x10-frame pause then 0x20 frames' steering.
+const SUN_DIVE_VY: i8 = 0x4E;
+const SUN_DIVE_VX: i8 = 0x13;
+const SUN_PAUSE: u8 = 0x10;
+const SUN_STEER: u8 = 0x20;
+const SUN_CIRCLE_VY: i8 = -0x40;
+/// Where it comes back after a swoop: camera x + 0xB7 (from the left) / + 0x14.
+const SUN_BACK_X: [i32; 2] = [0xB7, 0x14];
+/// Contact box 0x08169F44[0x13] (0x0816A516[0xAF] = 0x1213: box 0x13, fire-proof, only hurts).
+const SUN_BOX: (i32, i32, i32, i32) = (4, 0x14, 6, 0x12);
+/// Draw 0x08055F78: one 32x32 OBJ, tile 0x0816E63A[+0x17] (0x9C / 0x98), palette 1
+/// (0x0816A770[0xAF]), priority 2 while waiting, 1 after; knocked out, a 16x16 tile 0xB9
+/// (v-flipped) over its middle first.
+const SUN_TILES: [u16; 2] = [0x9C, 0x98];
+const SUN_KO_TILE: u16 = 0xB9;
+const SUN_PAL: u8 = 1;
+/// Whirlwind. Init: speed x 0x0816EA1C[player left] (8 / -8), +0x3B = 0xA5, counted down on
+/// even frames; at 0 it is gone.
+const WIND_DRIFT: [i8; 2] = [8, -8];
+const WIND_LIFE: u8 = 0xA5;
+/// The spin's speed (+0x52): 0x0816EA9E[frame >> 4 & 7], 3 in the last 0x40.
+const WIND_SPIN: [u8; 8] = [9, 9, 9, 8, 7, 6, 7, 8];
+const WIND_SPIN_END: u8 = 3;
+/// 0x08060B2C: each piece's angle steps by 0x0816EAC8[i] from the last; its offsets are
+/// 0x0816EA1E[i << 4 | k] (x) and that >> 2 (>> 3 on odd 8-frame halves: 0x0816EAA6) (y).
+const WIND_STEP: [u8; 8] = [0x38, 0x30, 0x28, 0x20, 0x18, 0x10, 0x08, 0x00];
+const WIND_RADIUS: [[u8; 16]; 8] = [
+    [0x18, 0x18, 0x17, 0x17, 0x16, 0x15, 0x14, 0x13, 0x11, 0x0F, 0x0D, 0x0B, 0x09, 0x07, 0x05, 0x02],
+    [0x12, 0x12, 0x11, 0x11, 0x10, 0x0F, 0x0F, 0x0E, 0x0C, 0x0B, 0x09, 0x08, 0x06, 0x05, 0x03, 0x01],
+    [0x0E, 0x0E, 0x0D, 0x0D, 0x0C, 0x0C, 0x0B, 0x0B, 0x09, 0x08, 0x07, 0x06, 0x05, 0x04, 0x02, 0x01],
+    [0x0A, 0x0A, 0x09, 0x09, 0x09, 0x08, 0x08, 0x07, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x02, 0x00],
+    [0x07, 0x07, 0x06, 0x06, 0x06, 0x06, 0x05, 0x05, 0x04, 0x04, 0x03, 0x03, 0x02, 0x02, 0x01, 0x00],
+    [0x03, 0x03, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x01, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00],
+    [0x02, 0x02, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00],
+    [0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+];
+/// 0x08060BDC: piece i is drawn when (frame & m) == (i & m), m = 0x0816EAD0[speed >> 1 & 7];
+/// at y 0x0816EAD8[i] + (frame & 0xF), x wobbling by 0x0816EAE0[i + (frame >> 3 & 7)]; tile
+/// 0x223, palette 1 or 3 (by the angle), priority 1.
+const WIND_MASK: [u8; 8] = [0x0F, 0x03, 0x01, 0, 0, 0, 0, 0];
+const WIND_PIECE_Y: [i32; 8] = [0, 0x0C, 0x18, 0x24, 0x30, 0x3C, 0x48, 0x54];
+const WIND_WOBBLE: [i32; 16] = [0, 2, 4, 6, 8, 6, 4, 2, 0, 2, 4, 6, 8, 6, 4, 0x50];
+const WIND_TILE: u16 = 0x223;
+/// The wind (0x08060870): within y -0x1F..0x70 px of it. Not holding: a pull across by
+/// 0x0816EAB0[|dx| >> 5] toward it, and within 16 px an updraft 0x0816EAB8[(y - its top +
+/// 0x20) >> 4] on the speed; caught 0x50 px or more below its top. Holding: the speed y steps
+/// by 0x0816EAAC (4 / -4) toward 0x0816EAAA (0x40 / -0x40) by whether he is above its top +
+/// 0x10, speed x 0, pushed 0x0816EAAE (-8 / 8) toward it.
+const WIND_PULL: [i8; 8] = [0x18, 0x10, 0x0A, 0x06, 0, 0, 0, 0];
+const WIND_UPDRAFT: [i8; 10] = [0x10, 0x04, -8, -8, -8, -8, -8, -8, -2, -2];
+const WIND_HOLD: [i8; 2] = [0x40, -0x40];
+const WIND_HOLD_STEP: [i8; 2] = [4, -4];
+const WIND_HOLD_PUSH: [i8; 2] = [-8, 8];
+const WIND_LIFT: i8 = -0x20;
+/// 0x0816EAA6[frame >> 3 & 1]: the pieces' y offsets are >> 2 when 1, >> 3 when 2.
+const WIND_RISE_HALF: [u8; 2] = [1, 2];
 const CHOMP_LINK_TILE: u16 = 0x96;
 const CHOMP_PAL: u8 = 5;
 const CHOMP_BOUNCE_FROM: u8 = 0x27;
@@ -441,6 +525,61 @@ pub enum EnemyState {
     Puff(u8),
     /// Dry Bones in a heap: +0x3A (9 down to 1) and timer +0x23.
     Collapsed { step: u8, timer: u8 },
+    /// Sinking into quicksand (state 6 with +0x31 counting up from 1, 0x08042A7C).
+    Sinking(u8),
+}
+
+/// What a whirlwind does to the player this frame (0x08060870), applied by the game.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Wind {
+    /// Caught this frame: 2 px up, in the air.
+    pub caught: bool,
+    /// The speed y set (holding, or the catch's 0xE0), then `updraft` added.
+    pub vy: Option<i8>,
+    pub updraft: i8,
+    /// Holding: the speed x is 0.
+    pub hold: bool,
+    /// The push across (0x03007820 + 10), added to the next move.
+    pub push: i8,
+}
+
+/// A whirlwind's own bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Whirl {
+    /// +0x3B: its life.
+    pub life: u8,
+    /// +0x50: the spin's angle; +0x52 its speed.
+    angle: u8,
+    spin: u8,
+    /// +0x3C: holding the player; +0x3D his speed y while held.
+    pub holding: bool,
+    hold_vy: i8,
+    /// The pieces' screen offsets this frame (0x08060B2C), drawn by `whirlwind_sprites`.
+    pieces: [(i8, i8, u8); 8],
+    /// 0x03003AE8 this frame.
+    frame: u8,
+    /// This frame's effect on the player.
+    pub wind: Option<Wind>,
+}
+
+/// An Angry Sun's own bytes (main 0x080564BC).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Sun {
+    /// +0x35: 0 waiting, 1 circling, 2 pause, 3 swoop right, 4 circling, 5 pause, 6 swoop left.
+    pub phase: u8,
+    /// +0x3E / +0x3F: the circling's x / y turn counts (bit 0 = which way it steps).
+    turn_x: u8,
+    turn_y: u8,
+    /// +0x1E: the swoop's steering, from the player's speed when it starts (1 still, 2
+    /// right, 3 left).
+    steer: u8,
+    /// +0x17: the frame.
+    pub frame: u8,
+    /// The camera x seen last frame (for 0x03003877, its step).
+    last_camera: Option<i32>,
+    /// What the draw 0x08055F78 shows (x, y, frame, phase): it runs after the camera ride,
+    /// before the phase.
+    drawn: (i32, i32, u8, u8),
 }
 
 /// A Chain Chomp's own bytes (main 0x08071600).
@@ -489,8 +628,6 @@ pub struct Enemy {
     pub age: u32,
     /// Frames left in which player contact is ignored (after a kick).
     pub grace: u8,
-    /// Red Koopa: already turned at this ledge (+0x3B).
-    at_ledge: bool,
     /// Shell lying upside down after a tail hit (+0x1A bit 7).
     pub flipped: bool,
     /// Cell a sliding shell ran into this frame; the game bumps it like a head hit.
@@ -515,7 +652,9 @@ pub struct Enemy {
     pub spits_twice: bool,
     /// Fireball spat this frame; the game puts it in a free projectile slot.
     pub spit: Option<Fireball>,
-    /// Paragoomba: hops so far (+0x3B), the rest timer (+0x23) and the wing counter
+    /// +0x3B: a Paragoomba's hops so far, a red Paratroopa's frame counter, a red Koopa's
+    /// "already turned at this ledge" (0x080538FC: nonzero, it does not turn, so a red
+    /// Paratroopa stomped in the air keeps its way; mGBA, 0x59). Paragoomba: the rest timer (+0x23) and the wing counter
     /// (+0x3C: +1 a frame, +3 while rising from the high hop, 0 on the ground before it).
     hops: u8,
     hop_timer: u8,
@@ -584,6 +723,24 @@ pub struct Enemy {
     drop_through: u8,
     frame_seen: u8,
     pub chain: Chomp,
+    pub sun: Sun,
+    pub whirl: Whirl,
+    /// Where it was drawn this frame: the Goomba/Koopa mains 0x08053704 and 0x080538FC
+    /// draw first (0x08053664 -> 0x0804821C writes the screen position +0x0C/+0x0E,
+    /// 0x0804A038), then move, then test the player against that box (0x08049474 ->
+    /// 0x08048960 -> 0x08048718). mGBA, 0x59: a Paratroopa 1 px further right before its
+    /// move is missed that frame and stomped the next.
+    drawn: Option<(i32, i32)>,
+    /// Spawned from the level's list this frame: its main first runs the next frame, so it
+    /// neither moves nor touches the player now (mGBA, 0x59: every object of the list is
+    /// where the list puts it on its first frame, a whirlwind's life still 0xA5).
+    pub fresh: bool,
+    idle: bool,
+    /// The list record it came from: freed off the screen (0x08049D4C -> 0x08049D14), the
+    /// record's flag 0x020038A0 bit 7 is cleared and it can spawn again.
+    pub record: Option<EnemySpawn>,
+    /// The camera (top-left px) this frame, set by the game before `step`.
+    pub camera: (i32, i32),
 }
 
 /// What touching an enemy did this frame.
@@ -638,18 +795,22 @@ impl Enemy {
         if PIRANHA_TYPES.contains(&kind) {
             return Self::plant(kind, x, y);
         }
+        // 0x08055F68: the Angry Sun starts 12 px left of its column.
+        let x = if kind == ANGRY_SUN { x + SUN_INIT_DX } else { x };
         Self {
             kind,
             x: x * SUB,
             y: y * SUB,
             // The Bro's init (0x08068E80), the Pile Driver's (0x0804381C) and the Fire
             // Snake's (0x0807037C) leave the speed at 0.
-            vx: if is_bro(kind) || matches!(kind, PILE_DRIVER | FIRE_SNAKE | CHAIN_CHOMP) { 0 } else { toward(player, x * SUB) * WALK_SPEED },
+            vx: if kind == WHIRLWIND {
+                // 0x0806084C: toward the player, by 0x08049F48's side.
+                WIND_DRIFT[(player.frame().0 * SUB + player.x.rem_euclid(SUB) < x * SUB) as usize] as i32 * 16
+            } else if is_bro(kind) || matches!(kind, PILE_DRIVER | FIRE_SNAKE | CHAIN_CHOMP | ANGRY_SUN) { 0 } else { toward(player, x * SUB) * WALK_SPEED },
             vy: 0,
             state: EnemyState::Walking,
             age: 0,
             grace: 0,
-            at_ledge: false,
             flipped: false,
             wall_hit: None,
             knockouts: 0,
@@ -675,7 +836,7 @@ impl Enemy {
             walk_count: 0,
             phase: 0,
             // 0x08070B4C leaves +0x1A at 0 (facing left).
-            facing_right: kind != CHAIN_CHOMP && toward(player, x * SUB) > 0,
+            facing_right: !matches!(kind, CHAIN_CHOMP | ANGRY_SUN) && toward(player, x * SUB) > 0,
             drift: 0,
             body: 0,
             dropped: None,
@@ -705,6 +866,13 @@ impl Enemy {
                 drawn: ChompDrawn { at: (x, y), links: [(x as i16, y as i16); 4], ..ChompDrawn::default() },
                 ..Chomp::default()
             },
+            sun: Sun::default(),
+            whirl: Whirl { life: if kind == WHIRLWIND { WIND_LIFE } else { 0 }, ..Whirl::default() },
+            drawn: None,
+            fresh: false,
+            idle: false,
+            record: None,
+            camera: (0, 0),
         }
     }
 
@@ -721,7 +889,6 @@ impl Enemy {
             state: EnemyState::Plant { phase: 0, timer: 0 },
             age: 0,
             grace: 0,
-            at_ledge: false,
             flipped: false,
             wall_hit: None,
             knockouts: 0,
@@ -769,6 +936,13 @@ impl Enemy {
             drop_through: 0,
             frame_seen: 0,
             chain: Chomp::default(),
+            sun: Sun::default(),
+            whirl: Whirl::default(),
+            drawn: None,
+            fresh: false,
+            idle: false,
+            record: None,
+            camera: (0, 0),
         }
     }
 
@@ -798,13 +972,25 @@ impl Enemy {
     }
 
     /// Can hurt, be stomped or be knocked out.
+    /// Alive and something touches, shells and fire can reach (not a whirlwind: 0x08060870
+    /// has no contact).
+    fn reachable(&self) -> bool {
+        self.alive() && self.kind != WHIRLWIND
+    }
+
     fn alive(&self) -> bool {
-        !matches!(self.state, EnemyState::Squished(_) | EnemyState::Dead | EnemyState::Puff(_))
+        !matches!(self.state, EnemyState::Squished(_) | EnemyState::Dead | EnemyState::Puff(_) | EnemyState::Sinking(_))
     }
 
     /// One frame. Returns false when the enemy should be removed.
     pub fn step(&mut self, level: &Level, player: &Player, frame: u32) -> bool {
+        self.idle = std::mem::take(&mut self.fresh);
+        if self.idle {
+            return true;
+        }
         self.age = self.age.wrapping_add(1);
+        self.drawn = (self.state == EnemyState::Walking && matches!(self.kind, WALKER | KOOPA | RED_KOOPA | PARATROOPA))
+            .then(|| self.px());
         self.grace = self.grace.saturating_sub(1);
         self.turn_wait = self.turn_wait.saturating_sub(1);
         self.wall_hit = None;
@@ -829,6 +1015,8 @@ impl Enemy {
             EnemyState::Walking if self.kind == GREEN_CHEEP => self.step_green_cheep(level, frame),
             EnemyState::Walking if self.kind == FIRE_SNAKE => self.step_fire_snake(level, player, frame),
             EnemyState::Walking if self.kind == CHAIN_CHOMP => self.step_chain_chomp(player),
+            EnemyState::Walking if self.kind == ANGRY_SUN => self.step_angry_sun(player, frame),
+            EnemyState::Walking if self.kind == WHIRLWIND => return self.step_whirlwind(player, frame),
             // Main 0x08051A08 in any other state (knocked out: state 6) breaks it into four
             // pieces (0x080518F8 -> 0x080518A8, sound 0x5D) and frees the slot; the game
             // makes the pieces (`shattered`).
@@ -927,6 +1115,19 @@ impl Enemy {
             EnemyState::Puff(t) => {
                 self.state = EnemyState::Puff(t - 1);
                 return t > 1;
+            }
+            // 0x08042A7C: +0x31 + 1 (freed by 0x08049D4C the frame it was 0x90), speed y 4,
+            // y += it (0x08049E80), drawn behind the tiles (+0x1A bit 4); 0x080437A8 frees
+            // it off screen first (x more than 0x80 px left of the camera or past 0x16F).
+            EnemyState::Sinking(n) => {
+                let sx = self.px().0 - self.camera.0;
+                if n == SINK_END || !(-0x80..=0x16F).contains(&sx) {
+                    return false;
+                }
+                self.state = EnemyState::Sinking(n + 1);
+                self.vy = SINK_SPEED;
+                self.y += self.vy;
+                return true;
             }
         }
         self.px().1 < level.pixel_height() + TILE_PX
@@ -1091,6 +1292,298 @@ impl Enemy {
             1 => self.chomp_lunge(),
             _ => self.chomp_bounce(dx),
         }
+    }
+
+    /// Angry Sun, main 0x080564BC (state 2, objects not paused): it rides the camera's x
+    /// step (0x03003877), is drawn (0x08055F78), takes frame 1 while 0x03003AE8 & 0xC,
+    /// else 0, then runs phase 0x0816E63C[+0x35]. +0x23 is counted down by the object loop.
+    fn step_angry_sun(&mut self, player: &Player, frame: u32) {
+        self.hop_timer = self.hop_timer.saturating_sub(1);
+        let cam = self.camera.0;
+        let step = self.sun.last_camera.map_or(0, |c| cam - c) as i8;
+        self.sun.last_camera = Some(cam);
+        self.x += step as i32 * SUB;
+        self.sun.drawn = (self.x >> 8, self.y >> 8, self.sun.frame, self.sun.phase);
+        self.sun.frame = (frame & 0xC != 0) as u8;
+        let mut vx = (self.vx / 16) as i8;
+        let mut vy = (self.vy / 16) as i8;
+        match self.sun.phase {
+            0 => {
+                // 0x08056324.
+                self.sun.frame = 0;
+                if self.x > SUN_WAKE_X {
+                    self.sun_circle_start(&mut vx, &mut vy);
+                }
+            }
+            1 | 4 => {
+                // 0x08056344 / 0x08056438.
+                self.sun_circle(&mut vx, &mut vy);
+                if self.hop_timer == 0 {
+                    self.sun.phase += 1;
+                    vy = SUN_DIVE_VY;
+                    vx = if self.sun.phase == 2 { SUN_DIVE_VX } else { -SUN_DIVE_VX };
+                    self.hop_timer = SUN_PAUSE;
+                }
+            }
+            2 | 5 => {
+                // 0x08056374: still for the pause.
+                if self.hop_timer == 0 {
+                    self.sun.phase += 1;
+                    self.hop_timer = SUN_STEER;
+                    self.sun.steer = 0;
+                }
+            }
+            _ => {
+                // 0x0805639C / 0x08056468: the swoop, down and back up to y low byte 0x10.
+                let left = self.sun.phase == 6;
+                self.x += vx as i32 * 16;
+                self.y += vy as i32 * 16;
+                self.sun_swoop(&mut vx, &mut vy, left, player, frame);
+                if (self.y >> 8) & 0xFF < 0x10 {
+                    self.y = (self.y & !0xFFFF) | 0x1000;
+                    self.x = (cam + SUN_BACK_X[left as usize]) * SUB;
+                    if left {
+                        self.sun_circle_start(&mut vx, &mut vy);
+                    } else {
+                        self.sun.phase += 1;
+                        self.sun.turn_x = 1;
+                        self.sun.turn_y = 1;
+                        vx = 0;
+                        vy = SUN_CIRCLE_VY;
+                        self.hop_timer = SUN_CIRCLE[(self.rand & 3) as usize];
+                    }
+                }
+            }
+        }
+        self.vx = vx as i32 * 16;
+        self.vy = vy as i32 * 16;
+        if self.vx != 0 {
+            self.facing_right = self.vx > 0;
+        }
+    }
+
+    /// Whirlwind, main 0x08060870 (objects not paused): x by its speed; at the end of its
+    /// life it is gone (0x08049D4C); else the life runs down on even frames, the spin turns,
+    /// the pieces are placed (0x08060B2C) and the wind blows. Returns false when gone.
+    fn step_whirlwind(&mut self, player: &Player, frame: u32) -> bool {
+        self.x += self.vx;
+        let w = &mut self.whirl;
+        w.wind = None;
+        if w.life == 0 {
+            return false;
+        }
+        let f = frame as u8;
+        w.frame = f;
+        let life = w.life;
+        if f & 1 == 0 {
+            w.life -= 1;
+        }
+        w.spin = if life < 0x40 { WIND_SPIN_END } else { WIND_SPIN[(f >> 4 & 7) as usize] };
+        w.angle = w.angle.wrapping_add(w.spin);
+        let wide = WIND_RISE_HALF[(f >> 3 & 1) as usize] == 1;
+        let mut a = w.angle;
+        for i in (0..8).rev() {
+            a = a.wrapping_add(WIND_STEP[i]);
+            // Mirrored in the odd quarters (the decompiled `^ 0xFF`; its `== 0x10` case
+            // never comes up).
+            let k = a & 0xF;
+            let (kx, ky) = if a & 0x10 != 0 { (!k & 0xF, k) } else { (k, !k & 0xF) };
+            let mut dx = WIND_RADIUS[i][kx as usize] as i8;
+            let r = WIND_RADIUS[i][ky as usize];
+            let mut dy = (if wide { r >> 2 } else { r >> 3 }) as i8;
+            let q = a & 0x30;
+            if q == 0x10 || q == 0x20 {
+                dx = -dx;
+            }
+            if q == 0x20 || q == 0x30 {
+                dy = -dy;
+            }
+            w.pieces[i] = (dx, dy, a);
+        }
+        self.wind_blow(player);
+        true
+    }
+
+    /// The wind of 0x08060870 (the player not dying, `Game` checks).
+    fn wind_blow(&mut self, player: &Player) {
+        // Not while the player is dying (the level stops) or behind the scenery (+0x55); a
+        // Tanooki statue (+0x52) is let go (+0x3C = 0, the spin 0).
+        if player.hidden {
+            return;
+        }
+        if player.statue != 0 {
+            self.whirl.holding = false;
+            return;
+        }
+        // The player's position now: in a level the whirlwind comes with the camera, which
+        // leads the ROM's by the player's frame, so it lines up with the port's position
+        // (checked in mGBA, 0x59: a run past it, x and y to the subpixel).
+        let (fx, fy) = player.frame();
+        let (px, py) = (fx * SUB + player.x.rem_euclid(SUB), fy * SUB + player.y.rem_euclid(SUB));
+        let fy = py >> 8;
+        let dy = ((self.y - py) >> 8) as i16;
+        if (dy as u16).wrapping_add(0x70) >= 0x90 {
+            return;
+        }
+        let dx = ((px - self.x) >> 8) as i16;
+        let left = dx < 0;
+        let mut wind = Wind::default();
+        let w = &mut self.whirl;
+        if !w.holding {
+            let mut d = dx as u8;
+            if left {
+                d = d.wrapping_neg();
+            }
+            if d < 0x10 && self.y + 0x5000 <= py {
+                w.holding = true;
+                w.hold_vy = WIND_LIFT;
+                wind.caught = true;
+                wind.vy = Some(WIND_LIFT);
+            }
+            let pull = WIND_PULL[(d >> 5) as usize];
+            wind.push = if left { pull } else { -pull };
+            if d < 0x10 {
+                // The y byte after the catch's 2 px.
+                let y = if wind.caught { fy - 2 } else { fy };
+                let i = ((y as u8) as i32 - (((self.y >> 8) - 0x20) as u8) as i32) >> 4;
+                wind.updraft = WIND_UPDRAFT.get(i as usize).copied().unwrap_or(0);
+            }
+        } else {
+            let below = self.y + 0x1000 <= py;
+            if w.hold_vy != WIND_HOLD[below as usize] {
+                w.hold_vy = w.hold_vy.wrapping_add(WIND_HOLD_STEP[below as usize]);
+            }
+            wind.vy = Some(w.hold_vy);
+            wind.hold = true;
+            wind.push = WIND_HOLD_PUSH[left as usize];
+        }
+        w.wind = Some(wind);
+    }
+
+    /// The OBJ entries of a whirlwind's pieces (0x08060BDC) at the camera `camera`.
+    pub fn whirlwind_sprites(&self, camera: (i32, i32)) -> Vec<crate::obj::ObjSprite> {
+        use crate::obj::ObjSprite;
+        let w = &self.whirl;
+        if self.state != EnemyState::Walking || w.spin == 0 {
+            return Vec::new();
+        }
+        let (sx, sy) = ((self.x >> 8) - camera.0, (self.y >> 8) - camera.1);
+        let f = w.frame;
+        let m = WIND_MASK[(w.spin >> 1 & 7) as usize];
+        let mut out = Vec::new();
+        for (i, &(dx, dy, a)) in w.pieces.iter().enumerate() {
+            if m & f != m & i as u8 {
+                continue;
+            }
+            let y = (WIND_PIECE_Y[i] + (f & 0xF) as i32 + sy + dy as u8 as i32) as u16;
+            if y >= 0xC0 {
+                continue;
+            }
+            let x = dx as i32 + (sx as u16) as i32 + WIND_WOBBLE[(i + (f >> 3 & 7) as usize) & 0xF];
+            if ((x + 8) as u16) >= 0xF8 {
+                continue;
+            }
+            let pal = if a & 0x3F > 0x1F { 1 } else { 3 };
+            out.push(ObjSprite { x: x & 0x1FF, y: ((y as u8) as i32 + 8) & 0xFF, tile: WIND_TILE, pal, prio: 1, ..ObjSprite::default() });
+        }
+        out
+    }
+
+    /// 0x08056118: circling from the left (phase 1).
+    fn sun_circle_start(&mut self, vx: &mut i8, vy: &mut i8) {
+        self.sun.phase = 1;
+        self.sun.turn_y = 1;
+        self.sun.turn_x = 0;
+        *vx = 0;
+        *vy = SUN_CIRCLE_VY;
+        self.hop_timer = SUN_CIRCLE[(self.rand & 3) as usize];
+    }
+
+    /// 0x080562A0: move, then each speed steps toward its turn point.
+    fn sun_circle(&mut self, vx: &mut i8, vy: &mut i8) {
+        self.x += *vx as i32 * 16;
+        self.y += *vy as i32 * 16;
+        for (v, turn) in [(vx, &mut self.sun.turn_x), (vy, &mut self.sun.turn_y)] {
+            let mut i = (*turn & 1) as usize;
+            if *v == SUN_TURN[i] {
+                *turn = turn.wrapping_add(1);
+                i += 1;
+            }
+            *v = v.wrapping_add(SUN_ACCEL[i]);
+        }
+    }
+
+    /// 0x08056174: the swoop's speeds. Fast (y speed outside -0x2E..0x2D) it brakes by 2
+    /// with x 0x0F; then it steers by the player's speed at that point (+0x1E): standing
+    /// still (speed -8..7), x 0x13 and 0x15 near the top; with the player running its way, x
+    /// 0x1B / 0x19, against, 0x0B / 0x11; y slows by 1 a frame (every other frame within
+    /// -8..7). Mirrored when swooping left.
+    fn sun_swoop(&mut self, vx: &mut i8, vy: &mut i8, left: bool, player: &Player, frame: u32) {
+        let odd = frame & 1 != 0;
+        let mut speed: i8 = 0x13;
+        if (*vy as u8).wrapping_add(0x2E) < 0x5C {
+            if self.sun.steer == 0 {
+                let pvx = (player.vx / 16) as i8;
+                self.sun.steer = if ((pvx as i16 + 8) as u16) < 0x10 {
+                    1
+                } else if pvx < 1 {
+                    3
+                } else {
+                    2
+                };
+            }
+            let near_top = (*vy as u8).wrapping_add(8) < 0x10;
+            if self.sun.steer == 1 {
+                if !near_top {
+                    *vy = vy.wrapping_sub(1);
+                } else {
+                    if odd {
+                        *vy = vy.wrapping_sub(1);
+                    }
+                    speed = 0x15;
+                }
+            } else {
+                let mut with = if self.sun.steer == 2 { *vy <= 0 } else { *vy > 0 };
+                if *vx < 0 {
+                    with = !with;
+                }
+                if near_top {
+                    if odd {
+                        *vy = vy.wrapping_sub(1);
+                    }
+                    speed = if with { 0x19 } else { 0x11 };
+                } else {
+                    *vy = vy.wrapping_sub(1);
+                    speed = if with { 0x1B } else { 0x0B };
+                }
+            }
+        } else {
+            *vy = vy.wrapping_sub(2);
+            speed = 0x0F;
+        }
+        *vx = if left { -speed } else { speed };
+    }
+
+    /// The OBJ entries of an Angry Sun's draw 0x08055F78 at the camera `camera`: shown
+    /// while its screen x + 0x20 <= 0x10F and screen y + 0x20 < 0xC0.
+    pub fn angry_sun_sprites(&self, camera: (i32, i32)) -> Vec<crate::obj::ObjSprite> {
+        use crate::obj::ObjSprite;
+        let (x, y, frame, phase) = match self.state {
+            EnemyState::Walking => self.sun.drawn,
+            EnemyState::Dead => (self.x >> 8, self.y >> 8, 1, self.sun.phase),
+            _ => return Vec::new(),
+        };
+        let (sx, sy) = (x - camera.0, y - camera.1);
+        if ((sx + 0x20) as u16) > 0x10F || ((sy + 0x20) as u16) >= 0xC0 {
+            return Vec::new();
+        }
+        let prio = if phase == 0 { 2 } else { 1 };
+        let mut out = Vec::new();
+        if self.state == EnemyState::Dead {
+            out.push(ObjSprite { x: sx + 8, y: sy + 8, tile: SUN_KO_TILE, shape: 0, size: 1, pal: SUN_PAL, prio, vflip: true, ..ObjSprite::default() });
+        }
+        out.push(ObjSprite { x: sx, y: sy, tile: SUN_TILES[frame as usize & 1], shape: 0, size: 2, pal: SUN_PAL, prio, ..ObjSprite::default() });
+        out
     }
 
     /// The OBJ entries of a Chain Chomp's draw 0x08071050 at the camera `camera` on frame
@@ -1928,10 +2421,14 @@ impl Enemy {
         if self.move_x(level) {
             self.vx = -self.vx;
         }
-        if self.fall(level) {
-            self.at_ledge = false;
-        } else if !self.at_ledge {
-            self.at_ledge = true;
+        let landed = self.fall(level);
+        if matches!(self.state, EnemyState::Sinking(_)) {
+            return;
+        }
+        if landed {
+            self.hops = 0;
+        } else if self.hops == 0 {
+            self.hops = 1;
             self.vx = -self.vx;
             self.x += 2 * self.vx;
             self.y = y;
@@ -2060,6 +2557,9 @@ impl Enemy {
     /// Lands on the ground under the box if it is falling onto it; `old_bottom` is the
     /// bottom before this frame's move.
     fn land(&mut self, level: &Level, old_bottom: i32) -> bool {
+        if self.sinks(level) {
+            return false;
+        }
         if level.has_slopes() {
             self.floor = 0;
             self.grounded = self.vy >= 0 && (self.slope_floor(level) || self.follow_slope_down(level));
@@ -2081,6 +2581,26 @@ impl Enemy {
             return true;
         }
         false
+    }
+
+    /// 0x08046358, after the move: in a desert level (tileset class 0x03003CF1 = 2) the floor
+    /// probe in quicksand (0x49 / 0x4A) knocks the object out into the sand: state 6, speed
+    /// x 0, +0x31 + 1 (mGBA, 0x59: a red Koopa falling in sinks 0x40 a frame from the next
+    /// frame on). The probe is 0x08169E78[class], (feet, 8) falling.
+    // TODO(re): rising (or carried, or type 0xCF) it sets +0x31 = 0xFF instead, whose
+    // handler (0x08042A7C) probes again; not seen in a level yet.
+    fn sinks(&mut self, level: &Level) -> bool {
+        if level.class != DESERT_CLASS || self.vy < 0 || !matches!(self.state, EnemyState::Walking | EnemyState::Shell(_) | EnemyState::Kicked) {
+            return false;
+        }
+        let (px, py) = self.px();
+        let id = level.collision_id((px + SIZE / 2).div_euclid(TILE_PX), (py + self.height()).div_euclid(TILE_PX));
+        if !id.is_some_and(|id| matches!(id, 0x49 | 0x4A)) {
+            return false;
+        }
+        self.state = EnemyState::Sinking(1);
+        self.vx = 0;
+        true
     }
 
     /// Feet below the object's y: 16, or 32 for the Brothers (probe offsets 0x08169E78,
@@ -2150,16 +2670,41 @@ impl Enemy {
             let bh = if matches!(self.kind, RED_PIRANHA | CEILING_PIRANHA) { RED_PLANT_BOX_H } else { PLANT_BOX_H };
             return ex + dx < x + w && x < ex + dx + bw && ey + dy < y + h && y < ey + dy + bh;
         }
-        if is_bro(self.kind) || self.kind == PILE_DRIVER {
-            let (dx, bw, dy, bh) = if self.kind == PILE_DRIVER { PILE_DRIVER_BOX } else { BRO_BOX };
+        if is_bro(self.kind) || matches!(self.kind, PILE_DRIVER | ANGRY_SUN) {
+            let (dx, bw, dy, bh) = match self.kind {
+                PILE_DRIVER => PILE_DRIVER_BOX,
+                ANGRY_SUN => SUN_BOX,
+                _ => BRO_BOX,
+            };
             return ex + dx < x + w && x < ex + dx + bw && ey + dy < y + h && y < ey + dy + bh;
         }
         ex + 2 < x + w && x < ex + SIZE - 2 && ey + 2 < y + h && y < ey + SIZE
     }
 
     fn overlaps(&self, player: &Player) -> bool {
+        if matches!(
+            self.kind,
+            WALKER | KOOPA | RED_KOOPA | PARATROOPA | RED_PARATROOPA | BUZZY | PARAGOOMBA | MICRO_PARAGOOMBA | DRY_BONES | CHAIN_CHOMP | FIRE_SNAKE | GREEN_CHEEP
+        ) {
+            return self.touches(player);
+        }
         let (px, py) = player.px();
         self.overlaps_box(px, py, HITBOX_W, player.height())
+    }
+
+    /// 0x08048960's box test 0x08048718 on screen bytes: the object's box 0x08169F44
+    /// [+0x64 & 0x3F] (0x0816A516[type]; 1 for these: x + 1, 13 wide, y + 2, 8 high) at
+    /// its drawn position (`drawn`, else where it is), the player's 0x08169624[index]
+    /// (0x080485A4) at his frame; the gap from the left (top) box's start to the other's
+    /// may be up to the left (top) box's width (height). mGBA, 0x59: a Paratroopa 14 px
+    /// below small Mario's box top is not touched yet.
+    fn touches(&self, player: &Player) -> bool {
+        let (fx, fy) = player.frame();
+        let (bx, bw, by, bh) = PLAYER_BOXES[player.rom_box()];
+        let (ex, ey) = self.drawn.unwrap_or_else(|| self.px());
+        let (ox, ow, oy, oh) = OBJECT_BOX;
+        let near = |a: i32, aw: i32, b: i32, bw: i32| if a <= b { b - a <= aw } else { a - b <= bw };
+        near(fx + bx, bw, ex + ox, ow) && near(fy + by, bh, ey + oy, oh)
     }
 
     /// Player contact for this frame.
@@ -2168,7 +2713,15 @@ impl Enemy {
         if self.kind == FIRE_SNAKE && self.state == EnemyState::Walking && !self.overlaps(player) && self.spark_hits(player) {
             return Contact::HurtPlayer;
         }
-        if !self.alive() || self.grace > 0 || !self.overlaps(player) {
+        // 0x08042A7C -> 0x08048AC4: sinking, only the star's knock-out (0x080488E4) touches
+        // it; its contact handler (0x081698C8[type] = 0x0804381C) does nothing.
+        if matches!(self.state, EnemyState::Sinking(_)) && player.star != 0 && self.overlaps(player) {
+            self.state = EnemyState::Dead;
+            self.vy = STAR_KNOCKOUT;
+            self.vx = -toward(player, self.x) * STAR_DRIFT;
+            return Contact::StarKill;
+        }
+        if self.idle || !self.reachable() || self.grace > 0 || !self.overlaps(player) {
             return Contact::None;
         }
         // 0x08048960: with the star, any touch knocks the object out (0x080488E4): state 6,
@@ -2192,13 +2745,25 @@ impl Enemy {
             return Contact::SlideKill;
         }
         let feet = player.px().1 + player.height();
-        let stomp = feet <= self.px().1 + STOMP_DEPTH;
+        // 0x080493AC -> 0x08049224 for 0x0816A2BB[type] bit 1 (Goomba, Koopas, Buzzy): with
+        // the player on the ground (+0x35 = 0) only an airborne one (+0x13 bit 2 clear)
+        // rising or falling slower than 0x0A (+0x12) gets the stomp test of 0x08048F80;
+        // else it is a touch from the side (0x08048E8C). mGBA, 0x59: running down a slope
+        // into a walking Koopa hurts even with the feet in its top 13 px.
+        let side_only = matches!(self.kind, WALKER | KOOPA | RED_KOOPA | BUZZY)
+            && player.on_ground
+            && (self.grounded || self.vy >= GROUNDED_STOMP_VY);
+        let stomp = !side_only && feet <= self.px().1 + STOMP_DEPTH;
         match self.state {
             // +0x64 bit 0x1000: 0x08048F80 sends even a landing to 0x08048D88, which hurts.
             EnemyState::Plant { .. } => Contact::HurtPlayer,
             // 0x0816A516[0x59] = [0x89] = 0x1201: the Fire Snake and the Chain Chomp only hurt.
             EnemyState::Walking if matches!(self.kind, FIRE_SNAKE | CHAIN_CHOMP) => Contact::HurtPlayer,
-            // 0x0816A516[0x77] = 0x1001: the Green Cheep Cheep only hurts.
+            // 0x080564BC: contact only once it has woken (+0x35).
+            EnemyState::Walking if self.kind == ANGRY_SUN => {
+                if self.sun.phase == 0 { Contact::None } else { Contact::HurtPlayer }
+            }
+            // (0x77)
             EnemyState::Walking if self.kind == GREEN_CHEEP => Contact::HurtPlayer,
             EnemyState::Walking if stomp => {
                 self.grace = STOMP_GRACE;
@@ -2285,7 +2850,7 @@ impl Enemy {
     /// away from the player (0x08169D80).
     pub fn tail_hit(&mut self, (x, y, w, h): (i32, i32, i32, i32), player: &Player) -> bool {
         // 0x080496B8: types with 0x0816A3E8 bit 7 (Dry Bones) shrug off the tail.
-        if !self.alive() || self.grace > 0 || self.kind == DRY_BONES || !self.overlaps_box(x, y, w, h) {
+        if !self.reachable() || self.grace > 0 || self.kind == DRY_BONES || !self.overlaps_box(x, y, w, h) {
             return false;
         }
         // 0x080496B8: a plant hidden in its pipe (+0x14 set by main) is out of reach
@@ -2322,7 +2887,7 @@ impl Enemy {
     /// A player fireball at `(x, y)`: None if it misses, Some(true) if it knocks the
     /// object out, Some(false) if it only bursts (a fire-proof object).
     pub fn fireball_hit(&mut self, (x, y): (i32, i32), dir: i32, hammer: bool) -> Option<bool> {
-        if !self.alive() || (self.is_plant() && !self.plant_visible()) {
+        if !self.reachable() || (self.is_plant() && !self.plant_visible()) {
             return None;
         }
         let (ex, ey) = self.px();
@@ -2345,7 +2910,7 @@ impl Enemy {
         // them out all the same (none has bit 0x400).
         // 0x0816A516[0x6B] = 0x20C: the Pile Driver too.
         // 0x0816A516[0x59] = [0x89] = 0x1201: the Fire Snake and the Chain Chomp too.
-        if !hammer && matches!(self.kind, BUZZY | DRY_BONES | PILE_DRIVER | FIRE_SNAKE | CHAIN_CHOMP | crate::ship::BULLET_BILL) {
+        if !hammer && matches!(self.kind, BUZZY | DRY_BONES | PILE_DRIVER | FIRE_SNAKE | CHAIN_CHOMP | ANGRY_SUN | crate::ship::BULLET_BILL) {
             return Some(false);
         }
         if self.is_plant() {
@@ -2439,6 +3004,9 @@ impl Enemy {
             (EnemyState::Kicked, _) => KOOPA_SPIN + ((frame >> 1) & 3) as usize,
             (EnemyState::Dead, WALKER) => 0,
             (EnemyState::Dead, _) => KOOPA_SHELL,
+            // 0x0804448C sets frame +0x17 = 2 (0x080470B8 draws it behind the tiles, where
+            // little of it shows); the port shows the first walking cell.
+            (EnemyState::Sinking(_), _) => 0,
         }
     }
 }
@@ -2451,7 +3019,7 @@ pub fn carried_hits(enemies: &mut [Enemy], player: &Player) -> Option<(i32, i32)
     let c = enemies.iter().position(|e| matches!(e.state, EnemyState::Carried(_)) && e.grace == 0)?;
     let (sx, sy) = enemies[c].px();
     let hit = (0..enemies.len()).find(|&j| {
-        j != c && enemies[j].alive() && !enemies[j].is_plant() && enemies[j].overlaps_box(sx, sy, SIZE, SIZE)
+        j != c && enemies[j].reachable() && !enemies[j].is_plant() && enemies[j].overlaps_box(sx, sy, SIZE, SIZE)
     })?;
     let o = &mut enemies[hit];
     o.state = EnemyState::Dead;
@@ -2483,7 +3051,7 @@ pub fn shell_hits(enemies: &mut [Enemy], frame: u32) -> Vec<((i32, i32), u16)> {
         let (sx, sy) = enemies[i].px();
         let dir = enemies[i].vx.signum();
         for j in 0..enemies.len() {
-            if i == j || !enemies[j].alive() || !enemies[j].overlaps_box(sx + 2, sy, SIZE - 4, SIZE) {
+            if i == j || !enemies[j].reachable() || !enemies[j].overlaps_box(sx + 2, sy, SIZE - 4, SIZE) {
                 continue;
             }
             if enemies[j].state == EnemyState::Kicked {
@@ -2524,6 +3092,10 @@ const PIPE_RISE: i32 = 3;
 /// camera, or 0x40 px left of it.
 const OFFSCREEN_RIGHT: i32 = 0x120;
 const OFFSCREEN_LEFT: i32 = 0x40;
+const OFFSCREEN_RIGHT_WIDE: i32 = 0x140;
+const OFFSCREEN_LEFT_WIDE: i32 = 0x60;
+/// 0x0804B768: list objects take the highest free slot from here down (0xF: goal card).
+const LIST_SLOT_TOP: u8 = 0xE;
 
 impl GoombaPipe {
     pub fn new(s: &EnemySpawn) -> Self {
@@ -2555,12 +3127,39 @@ impl Enemy {
     /// 0x0804A0C4 as it runs: on frames where (slot + frame counter 0x03003AE8) & 3 is 0
     /// the right limit (camera + 0x120) is tested, at 2 the left one (camera - 0x40).
     pub fn leaves(&self, camera_x: i32, counter: u32) -> bool {
+        self.leaves_by(camera_x, counter, (OFFSCREEN_RIGHT, OFFSCREEN_LEFT))
+    }
+
+    fn leaves_by(&self, camera_x: i32, counter: u32, (right, left): (i32, i32)) -> bool {
         let x = self.px().0;
         match (self.slot as u32 + counter) & 3 {
-            0 => x > camera_x + OFFSCREEN_RIGHT,
-            2 => x < camera_x - OFFSCREEN_LEFT,
+            0 => x > camera_x + right,
+            // (camera - left - x) >> 8 as a byte, sign flipped: gone from camera - left on.
+            2 => x <= camera_x - left,
             _ => false,
         }
+    }
+
+    /// Which of 0x03003879's bytes it reads: its slot (0x03007848 + 0xBD0) when it came from
+    /// the list (mGBA, 0x59: the Angry Sun in slot 0xE circles 0x0816E636[that byte & 3]),
+    /// else its place in the port's list.
+    pub fn rand_slot(&self, index: usize) -> usize {
+        if self.record.is_some() { self.slot as usize } else { index }
+    }
+
+    /// The off-screen test of the mains the port knows (0x0804A0C4 with 0x08169DA8[param]):
+    /// the Goomba / Koopa / Paratroopa main 0x08053704 calls 0x0804A1A8 (param 4: the
+    /// camera plus 0x140 / minus 0x60), the red Koopa 0x080538FC, red Paratroopa 0x08053CDC
+    /// and Piranha Plant 0x08055C88 mains 0x0804A1C0 (param 0: 0x120 / 0x40). mGBA, 0x59: a Venus
+    /// Fire Trap left behind is freed and comes back with its column.
+    // TODO(re): the other mains and states (shells) have their own.
+    pub fn list_leaves(&self, camera_x: i32, counter: u32) -> bool {
+        let limits = match (self.state, self.kind) {
+            (EnemyState::Walking, WALKER | KOOPA | PARATROOPA) => (OFFSCREEN_RIGHT_WIDE, OFFSCREEN_LEFT_WIDE),
+            (EnemyState::Walking, RED_KOOPA | RED_PARATROOPA) | (EnemyState::Plant { .. }, _) => (OFFSCREEN_RIGHT, OFFSCREEN_LEFT),
+            _ => return false,
+        };
+        self.record.is_some() && self.leaves_by(camera_x, counter, limits)
     }
 
     /// 0x0804A0C4: off the screen for good.
@@ -2650,12 +3249,24 @@ impl Spawner {
                 crate::advance_coin::QUOTA => *quota = Some(*s),
                 k if crate::fortress::OBJECTS.contains(&k) => fortress.push(*s),
                 k if crate::ship::handles(k) => ship.push(*s),
-                _ => active.push(Enemy::spawn(s, player)),
+                _ => {
+                    let mut e = Enemy::spawn(s, player);
+                    e.fresh = true;
+                    e.record = Some(*s);
+                    // 0x0804B768: the highest free object slot from 0xE down.
+                    e.slot = (0..=LIST_SLOT_TOP).rev().find(|&i| !active.iter().any(|a| a.slot == i)).unwrap_or(0);
+                    active.push(e);
+                }
             }
             false
         });
         self.goal |= goal;
         self.autoscroll = self.autoscroll.or(autoscroll);
+    }
+
+    /// 0x08049D14: a record whose object left the screen can spawn again.
+    pub fn release(&mut self, record: EnemySpawn) {
+        self.pending.push(record);
     }
 
     /// Lifts whose column came up.
@@ -3312,7 +3923,8 @@ mod tests {
         let mut e = Enemy::spawn(&enemy(PARATROOPA, 8), &p0);
         run(&mut e, &lvl, &p0, 3);
         assert!(e.vy < 0, "hops after landing");
-        let (ex, ey) = e.px();
+        // The touch is tested against where it was drawn, before this frame's move.
+        let (ex, ey) = e.drawn.expect("drawn before its move");
         assert_eq!(e.contact(&Player::spawn(ex, ey + 4 - 16)), Contact::Stomped);
         assert_eq!((e.kind, e.state), (KOOPA, EnemyState::Walking));
     }
@@ -3913,7 +4525,6 @@ mod tests {
         e.step(&lvl, &p0, 1);
         assert!(e.shattered, "0x080518F8 the next frame");
     }
-
     fn cheep(col: u16, p: &Player) -> Enemy {
         Enemy::spawn(&EnemySpawn { kind: GREEN_CHEEP, col, row: 5, ..Default::default() }, p)
     }
@@ -3964,7 +4575,6 @@ mod tests {
         assert_eq!(e.state, EnemyState::Dead);
         assert!(e.green_cheep_sprites((0, 0)).iter().all(|o| o.vflip));
     }
-
     #[test]
     fn fire_snake_rests_hops_at_the_player_and_its_sparks_trail_behind() {
         let lvl = level();
@@ -4019,7 +4629,6 @@ mod tests {
         e.frame_seen = 2;
         assert_eq!(e.contact(&small), Contact::None, "tested every other frame");
     }
-
     #[test]
     fn chain_chomp_lunges_from_its_post_trails_its_links_and_only_hurts() {
         let lvl = level();
@@ -4063,4 +4672,43 @@ mod tests {
         assert_eq!(spr.len(), 6);
         assert!(spr[2..].iter().all(|o| o.tile == CHOMP_LINK_TILE));
     }
+    #[test]
+    fn the_angry_sun_rides_the_screen_wakes_circles_and_swoops_down_and_back() {
+        let lvl = level();
+        let p = far_player();
+        let mut e = Enemy::spawn_at(ANGRY_SUN, 32, 0x110, &p);
+        assert_eq!(e.px(), (20, 0x110), "0x08055F68: 12 px left");
+        // Asleep it only rides the camera's x step; no contact yet.
+        let mut cam = 0;
+        for f in 0..100 {
+            e.camera = (cam, 0x10D);
+            e.step(&lvl, &p, f);
+            cam += 2;
+        }
+        assert_eq!((e.px(), e.sun.phase), ((20 + 2 * 99, 0x110), 0));
+        let (ex, ey) = e.px();
+        assert_eq!(e.contact(&Player::spawn(ex + 8, ey)), Contact::None);
+        // Past x 0x5AF it wakes and circles, then swoops down and back up to the top.
+        let (mut low, mut phases) = (0, Vec::new());
+        for f in 100..2000 {
+            e.rand = f as u8;
+            e.camera = (cam, 0x10D);
+            e.step(&lvl, &p, f);
+            if cam < 0x5C0 {
+                cam += 2;
+            }
+            low = low.max(e.px().1);
+            if phases.last() != Some(&e.sun.phase) {
+                phases.push(e.sun.phase);
+            }
+        }
+        assert_eq!(&phases[..7], &[0, 1, 2, 3, 4, 5, 6]);
+        assert!(low > 0x110 + 0x40, "swoops {low}");
+        let (ex, ey) = e.px();
+        assert_eq!(e.contact(&Player::spawn(ex + 8, ey)), Contact::HurtPlayer);
+        assert_eq!(e.fireball_hit((ex + 8, ey + 8), 1, false), Some(false), "fire-proof (0x1213)");
+        let spr = e.angry_sun_sprites((cam, 0x10D));
+        assert!(spr.iter().all(|o| o.size == 2 && o.pal == SUN_PAL && SUN_TILES.contains(&o.tile)));
+    }
 }
+

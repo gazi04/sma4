@@ -48,6 +48,10 @@ pub const FIRE_FLASH: u8 = 0x1F;
 pub const STAR_TIME: u8 = 0xE0;
 /// Throw pose timer (+0x67, 0x0808BECC).
 pub const THROW_TIME: u8 = 0xB;
+/// Quicksand (0x0809E230): sinking speed, jump out (0xE0, 0xD0 near the top).
+const SAND_SINK: i32 = 6;
+const SAND_JUMP: i32 = -0x20;
+const SAND_JUMP_SHALLOW: i32 = -0x30;
 /// White block (0x0809E164): its top tiles, the crouch time and the drop.
 const WHITE_BLOCK: [u8; 3] = [0x25, 0x26, 0x27];
 pub const WHITE_BLOCK_TIME: u8 = 0xF0;
@@ -389,6 +393,10 @@ pub struct Player {
     /// The push of the slope stood on (0x0816A179[shape], player +0x94), from the last
     /// landing.
     push: i32,
+    /// The push the last move took (`slope_push`).
+    push_taken: i32,
+    /// x after this frame's move, before the walls (`scroll_centre`).
+    moved_x: Option<i32>,
     /// Sliding down a slope (+0x28): the speed byte, set as the speed every frame.
     pub slide: i32,
     /// The head probe's y (pixels) when the last head hit was reported, before the snap
@@ -448,9 +456,22 @@ pub struct Player {
     pub throw: u8,
     /// Frames crouched on a white block (+0x49, 0x0809E164).
     white_block: u8,
+    /// Quicksand (0x0809E230): +0x57, the 16 px row the feet sank in from (its low bit set
+    /// while sinking), 0 out of it.
+    sand: u8,
+    /// +0x58: a probe in quicksand this frame (rising or sinking).
+    pub in_sand: bool,
     /// A spike or muncher tile under a probe hurt the player this step (0x0809D91C /
     /// 0x0809DA14); `Game` applies the hit.
     pub spiked: bool,
+    /// A whirlwind's push across (0x03007820 + 10, a speed byte; 0x08060870), added to the
+    /// next move (0x080A35A0) and cleared after it (0x0809869C).
+    pub wind_push: i8,
+    /// A speed y an object set after the player's move (a stomp's bounce, a whirlwind's
+    /// catch or hold: +0x3D), and whether the speed x is 0 too (held): the ROM moves by
+    /// them before its next update, so the port's next move uses them as set (checked in
+    /// mGBA, level 0x59: a stomp, then 0x400 up on the next frame, not 0x3B0).
+    object_speed: Option<(bool, i32)>,
     /// Sky flight (+0x27, negative while it runs): 0x80 from an orange note block, 0xD0
     /// arriving in the area above (0x080A8000).
     pub sky: i8,
@@ -515,6 +536,18 @@ impl Player {
 
     pub fn height(&self) -> i32 {
         if self.crouch { Form::Small.height() } else { self.form.height() }
+    }
+
+    /// The slope's push the last move took (+0x47).
+    pub fn slope_push(&self) -> i32 {
+        self.push_taken
+    }
+
+    /// Index of the player's touch box in 0x08169624 (0x080485A4): +0x93 & 0xE (0 unless
+    /// riding something), | 1 for a big form (+0x37) not crouching (+0x48), + 1 as a
+    /// statue (+0x52).
+    pub fn rom_box(&self) -> usize {
+        (self.form != Form::Small && (!self.crouch || self.statue != 0)) as usize
     }
 
     /// The small form's probes and box: small, or crouching (+0x48).
@@ -801,14 +834,20 @@ impl Player {
             self.p_meter = P_FULL;
             self.flight = u16::MAX;
         }
-        // 0x0809B598's tile handlers: spikes and munchers (a hit ends the chain).
-        self.spiked |= self.tile_hazards(map);
+        // 0x0809B598's tile handlers: spikes and munchers end the chain before quicksand.
+        let spiked = self.tile_hazards(map);
+        self.spiked |= spiked;
+        if spiked {
+            self.in_sand = false;
+        } else {
+            self.quicksand(pressed, map);
+        }
         // The ROM's next water check comes before its move: falling in stops the fall (and
         // in the air the motion across), at the surface the rise is held (`surface_hold`),
         // and the move goes by that; the speeds themselves change next step (`water`).
         self.wall_stop(wall_push);
         let (x, y, ground) = self.now.unwrap_or((self.x, self.y, self.on_ground));
-        let speeds = (self.vx, self.vy);
+        let mut speeds = (self.vx, self.vy);
         if !self.in_water && self.head_in_water(map, x, y) {
             if self.vy >= 0 {
                 self.vy = 0;
@@ -818,6 +857,16 @@ impl Player {
             }
         } else if let Some(rise) = self.surface_hold(map, x, y, ground, frame.wrapping_add(1)) {
             self.vy = rise * UNIT;
+        }
+        // The speed an object set replaces this update's (the ROM updates after the move
+        // by it) and stays after the move.
+        if let Some((hold, vy)) = self.object_speed.take() {
+            self.vy = vy;
+            speeds.1 = vy;
+            if hold {
+                self.vx = 0;
+                speeds.0 = 0;
+            }
         }
         let moved_by = (self.vx, self.vy);
         self.move_x(map);
@@ -830,7 +879,7 @@ impl Player {
         }
         self.white_block(held, map);
         self.behind_scenery(map, frame);
-        if self.on_ground && !self.in_water {
+        if (self.on_ground || self.sunk()) && !self.in_water {
             self.animate_walk(held);
         }
         if self.on_ground && !self.in_water {
@@ -1402,6 +1451,12 @@ impl Player {
         if self.statue != 0 {
             return Pose::Statue;
         }
+        // 0x08096374: sunk in quicksand (+0x57 and +0x58) the air pose is skipped and the
+        // ground pose 0x08097800 runs (mGBA, level 0x59, small: 0x3F / 0x3E as the speed
+        // dies, 0x3E jumping out).
+        if self.sunk() {
+            return Pose::Walk(self.walk_step);
+        }
         if self.throw != 0 && matches!(self.form, Form::Fire | Form::Hammer) {
             // 0x08098648: 0x0813DE9E[(+0x67 >> 2) (+3 in the air)].
             let step = (self.throw >> 2).min(2);
@@ -1601,11 +1656,13 @@ impl Player {
         }
         let from = self.frame().0;
         let push = if self.vx != 0 && !self.in_water && self.on_ground { self.push } else { 0 };
+        self.push_taken = push;
         let v = self.vx / UNIT + push;
         if v.abs() >= MOVE_MAX {
             self.vx = (v.signum() * MOVE_MAX - push) * UNIT;
         }
-        self.x += self.vx + push * UNIT;
+        self.x += self.vx + push * UNIT + self.wind_push as i32 * UNIT;
+        self.wind_push = 0;
         // The level's left end (checked in mGBA, 1-1 and 1-2, whatever the camera): moving
         // left from a frame at x 4 or less stops the speed, a frame left of 4 is put back at
         // 4 (its fraction kept), and Left no longer moves the player until he turns away.
@@ -1626,6 +1683,15 @@ impl Player {
             self.x = max;
             self.vx = 0;
         }
+        self.moved_x = Some(self.x);
+    }
+
+    /// The centre x the horizontal scroll follows: where this frame's move put the player,
+    /// before a wall pushed him out (0x080952F0 runs the scroll 0x0809869C before the
+    /// collision 0x0809A190; mGBA, 0x59: sunk against the quicksand pit's side, the camera
+    /// moves 1 px for the move the side takes back).
+    pub fn scroll_centre(&mut self) -> i32 {
+        self.moved_x.take().unwrap_or(self.x).div_euclid(SUB) + HITBOX_W / 2
     }
 
     /// 0x0809A190 in a level without slopes: the side probes after both moves, then the
@@ -1664,9 +1730,12 @@ impl Player {
             };
             (dx, if small { 0x14 } else { 0xE }, 0x1B)
         };
+        // 0x08099FB8: a probe below the level's bottom (player +0xCA) reads the bottom row
+        // (mGBA, 0x59: sunk below it, the quicksand pit's sides still stop him).
+        let bottom = map.height as i32 * TILE_PX - 1;
         let wall = |dy: i32| {
             let x = fx.div_euclid(SUB) + dx;
-            let y = fy.div_euclid(SUB) + dy;
+            let y = (fy.div_euclid(SUB) + dy).min(bottom);
             map.at(x.div_euclid(TILE_PX), y.div_euclid(TILE_PX)) == TileKind::Solid
         };
         (wall(upper) || wall(lower)).then_some(if right { 1 } else { -1 })
@@ -1811,6 +1880,54 @@ impl Player {
         }
     }
 
+    /// Sunk in quicksand: +0x57 and +0x58.
+    fn sunk(&self) -> bool {
+        self.sand != 0 && self.in_sand
+    }
+
+    /// In quicksand (+0x57 or +0x58): the draw 0x080A6E0C puts the player at OBJ priority
+    /// 2, behind the level, as behind the scenery.
+    pub fn in_quicksand(&self) -> bool {
+        self.sand != 0 || self.in_sand
+    }
+
+    /// An object sets the speed y after the player's move (and the speed x to 0 when
+    /// `stop_x`); the next move uses it as set.
+    pub fn object_speed(&mut self, vy: i32, stop_x: bool) {
+        self.vy = vy;
+        self.object_speed = Some((stop_x, vy));
+    }
+
+    /// A whirlwind's wind this frame (0x08060870, after the player's move): caught, 2 px up
+    /// and the speed y 0xE0; an updraft on the speed; held, the speeds for the next move; the
+    /// push across for the next move.
+    pub fn blow(&mut self, w: crate::enemies::Wind) {
+        // Held (from the catch on) the port moves by the speeds the wind set, as the ROM
+        // does, so its position no longer leads: the catch puts him back where the ROM has
+        // him (`now`), 2 px up. Free, the updraft and the push go into the next move
+        // (checked in mGBA, 0x59: a run past it, x and y to the subpixel).
+        if w.caught {
+            if let Some((x, y, _)) = self.now {
+                (self.x, self.y) = (x, y);
+            }
+            self.y -= 2 * SUB;
+            self.on_ground = false;
+        }
+        if let Some(vy) = w.vy {
+            let vy = vy.wrapping_add(w.updraft);
+            self.object_speed(vy as i32 * UNIT, w.hold);
+        } else if w.updraft != 0 {
+            self.vy = ((self.vy / UNIT) as i8).wrapping_add(w.updraft) as i32 * UNIT;
+        }
+        if w.hold {
+            self.vx = 0;
+            // Held, 0x03007820 + 9 = frame & 0x1F | 0x20; while it is set 0x0809869C turns
+            // the player by the push (+0x41 bit 0x40) instead of the input.
+            self.facing_left = w.push < 0;
+        }
+        self.wind_push = w.push;
+    }
+
     /// The frame where 0x0809B598's tile handlers probe: the position the ROM has just moved
     /// to (the port's position before its move).
     fn probe_frame(&self) -> (i32, i32) {
@@ -1833,7 +1950,7 @@ impl Player {
     }
 
     /// The first two of 0x0809B598's tile handlers; true if one hurt the player (0x0804A5F4),
-    /// which ends the chain.
+    /// which ends the chain (quicksand is not looked at).
     ///
     /// * 0x0809D91C, the feet on the class's spikes (`Level::is_spike`, 0x08172E1A[class]):
     ///   a foot on them hurts unless the player is not rising (+0x1D >= 0) and the other
@@ -1867,6 +1984,53 @@ impl Player {
         }
         let hurt = map.hurt_tile();
         ids.iter().any(|id| id.is_some_and(|id| id == hurt || id == MUNCHER))
+    }
+
+    /// Quicksand, 0x0809E230 (classes 2 and 13, 0x03003CF1; the last of 0x0809B598's tile
+    /// handlers): the four collision probes (0x0809B8E4, frame + 0x08172E7B: feet (4, 0x20)
+    /// and (0xB, 0x20), side (1, 0x1B) and (1, 0x0E big / 0x14 small)) at the position the
+    /// ROM has just moved to (the port's position before its move), on ids 0x49 / 0x4A. Rising, that only sets
+    /// +0x58. Otherwise: no slide or crouch, flight 0 (but the P-Wing's), +0x57 = the row the
+    /// feet came in at (y & 0xF0); A pressed jumps out (sound 0x49) at speed 0xE0, or 0xD0
+    /// within 3 px of that row, else +0x57 + 1 and the speed is 6 (sinking 6/16 px a frame);
+    /// the speed across is halved toward 0 each frame (unless +0x8C bit 0, not seen here).
+    /// No probe in it while falling: +0x57 = 0. Checked in mGBA (level 0x59).
+    fn quicksand(&mut self, pressed: Buttons, map: &Level) {
+        self.in_sand = false;
+        if !matches!(map.class, 2 | 13) {
+            return;
+        }
+        let (_, fy) = self.probe_frame();
+        let sand = self.tile_probes(map).iter().any(|id| id.is_some_and(|id| matches!(id, 0x49 | 0x4A)));
+        if self.vy < 0 {
+            self.in_sand |= sand;
+            return;
+        }
+        if !sand {
+            self.sand = 0;
+            return;
+        }
+        self.slide = 0;
+        self.set_crouch(false);
+        let y_lo = fy as u8;
+        if self.sand == 0 {
+            self.sand = y_lo;
+        }
+        self.sand &= 0xF0;
+        self.in_sand = true;
+        let depth = y_lo.wrapping_sub(self.sand);
+        let vy = if pressed.contains(Buttons::A) {
+            self.sounds.play(sound::JUMP);
+            if depth < 3 { SAND_JUMP_SHALLOW } else { SAND_JUMP }
+        } else {
+            self.sand += 1;
+            SAND_SINK
+        };
+        if self.flight != u16::MAX {
+            self.flight = 0;
+        }
+        self.vy = vy * UNIT;
+        self.vx = self.vx / UNIT / 2 * UNIT;
     }
 
     /// 0x0809588C: the behind-the-scenery timer runs down on odd frames; while the tile at
@@ -2782,6 +2946,57 @@ mod tests {
         assert!(!p.wants_fireball(Buttons::A));
         p.throw = THROW_TIME;
         assert_eq!(p.pose(), Pose::ThrowAir(2));
+    }
+    /// Quicksand (ids 0x49) from column 4 on, rows 4-7, in a class-2 level.
+    fn quicksand_pit() -> Level {
+        let (w, h) = (10, 8);
+        let mut m = vec![crate::level::SKY; w * h];
+        for y in 4..h {
+            for x in 0..w {
+                m[y * w + x] = if x < 4 { 0x53 } else { 0x49 };
+            }
+        }
+        Level::new(w, h, m, crate::level::TEST_SOLIDITY, sma4_assets::BlockRules::default()).with_class(2)
+    }
+
+    #[test]
+    fn quicksand_sinks_the_player_6_a_frame_and_a_jumps_out() {
+        let map = quicksand_pit();
+        let mut s = Sim { p: Player::spawn(6 * TILE_PX, 0), map, frame: 0, held: Buttons::empty() };
+        // Falls in, then sinks by speed 6 (0x60 / 256 px a frame), Right does not move him.
+        let mut first = None;
+        for f in 0..120 {
+            s.run(Buttons::empty(), 1);
+            if s.p.in_quicksand() && first.is_none() {
+                first = Some(f);
+                // The first frame in it, within 3 px of where he came in: a higher jump.
+                let mut j = Sim { p: s.p, map: quicksand_pit(), frame: s.frame, held: Buttons::empty() };
+                j.run(Buttons::A, 1);
+                assert_eq!(j.p.vy, SAND_JUMP_SHALLOW * UNIT);
+            }
+        }
+        assert!(first.is_some());
+        let y = s.p.y;
+        s.run(Buttons::RIGHT, 10);
+        assert_eq!((s.p.y - y, s.p.vx, s.p.vy, s.p.on_ground), (10 * SAND_SINK * UNIT, 0, SAND_SINK * UNIT, false));
+        // Deeper in, A jumps out at 0xE0; rising, gravity as usual, then sinking again.
+        s.run(Buttons::A, 1);
+        assert_eq!(s.p.vy, SAND_JUMP * UNIT);
+        assert_eq!(s.p.pose(), Pose::Walk(STAND_STEP));
+        let mut speeds = vec![];
+        for _ in 0..8 {
+            s.run(Buttons::empty(), 1);
+            speeds.push(s.p.vy / UNIT);
+        }
+        assert_eq!(speeds, [-27, -22, -17, -12, -7, -2, 6, 6], "mGBA, level 0x59");
+        // Sunk, the ground pose stays, standing, through the hop (mGBA: 0x3E, small).
+        assert_eq!(s.p.pose(), Pose::Walk(STAND_STEP));
+        assert!(s.p.in_quicksand());
+        // Not in a class-2 or class-13 level: just open space.
+        let plain = quicksand_pit().with_class(0);
+        let mut q = Sim { p: Player::spawn(6 * TILE_PX, 0), map: plain, frame: 0, held: Buttons::empty() };
+        q.run(Buttons::empty(), 60);
+        assert!(!q.p.in_quicksand() && q.p.vy > SAND_SINK * UNIT);
     }
 
     /// A floor row 5 of `left` up to column 4, then `right`, in a level of `class`.

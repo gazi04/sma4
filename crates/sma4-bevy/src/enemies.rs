@@ -309,7 +309,8 @@ fn sync_enemies(
         // A carried shell is drawn behind the player (OAM after his), in front while he
         // turns round (0x08043354 moves it to OAM 5).
         let turning = matches!(e.state, EnemyState::Carried(_)) && game.0.player.hold_turn != 0;
-        let z = if e.emerging > 0 {
+        // Sinking into quicksand: behind the tiles (+0x1A bit 4, 0x08042A7C).
+        let z = if e.emerging > 0 || matches!(e.state, EnemyState::Sinking(_)) {
             Z_BEHIND
         } else if turning {
             Z_CARRIED_FRONT
