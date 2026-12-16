@@ -3320,3 +3320,54 @@ waits out the text and leaves for the airship.
   water flag reads dry and the first frame's splash zeroes the speed).
 * Port: `enemies::GREEN_CHEEP`, `Enemy::step_green_cheep`, `Enemy::floor_bit`,
   `Enemy::green_cheep_sprites` (through `Game::obj_sprites` from the level's OBJ bank).
+
+## Fire Snake (type 0x59, World 2-1 and 2-3: levels 0x189, 0x18D)
+* World 2-3 is map node (row 3, col 12) of World 2 (the "3" panel): level 0x18D (tileset 9,
+  no slopes; goal room 0x193), list 0xC7: four 0x59 (cols 15, 41, 41, 71), red Koopas 0x6C
+  / 0x6D, five Pile Drivers 0x6B, camera bands 0xE0 / 0xE1 and 0xF4. 2-1 (0x189) has three
+  0x59 (cols 71, 93, 131).
+* Init 0x0807037C: 0x0806FBEC takes a free trail slot (0x03007848 + 0xBDA..0xBDD, number in
+  +0x3D; none free: the object is deleted, 0x08049D14), stores the screen position in
+  +0x0C / +0x0E (0x0804A038) and fills the slot's 32 trail entries (x 0x02003620, y
+  0x02003760, 0x40 bytes a slot) with it; speed +0x10 = 0, +0x35 = 4 (sparks).
+* Main 0x080706E0: i = (0x03003CF6 >> 1) & 3: +0x1A = 0x0816F550[i] (0 0 0x40 0x40, the
+  flip), +0x17 = 0x0816F554[i] (0 1 0 1, the frame). The probe 0x08045E00 (0x08045ABC
+  class 6) at the old position. 0x080702DC: +0x1C == 0 -> 0x08070218 (state 2: contact
+  0x08049474: on tile 0xF3 (0xBDF) it is knocked out, else 0x080493AC; other states: +0x1C
+  = 1, speeds 0); +0x1C != 0 -> a script 0x080EB34C(0x0816F52C[+0x1C]) (not ported). Not
+  paused: 0x080705FC, 0x0804A1C0 (off screen), the trail 0x08070134; paused: draw only.
+* 0x080705FC: +0x23 == 0: x, y by the speeds, speed byte y + 1 below 0x18; with the floor
+  bit: in 0x189 (0x03003B08) at y >= 0x190 +0x34 = 0; +0x34 == 0 -> +0x23 = 0x15, snap
+  0x08045384 (y to its tile + 0xBD9, speed 0). +0x23 == 1: speed byte y = 0x0816F558[r & 1]
+  (0xE8 / 0xDC; r = 0x03003879[slot]); unless the player is above (0x08049FDC) +0x34 =
+  0x0816F55A[r & 7] (0x50 0x70 0 0x70 0x50 0 0 0); +0x10 = 0x0816F54E[side] (8 / -8).
+* The object loop 0x08044AF0 counts down +0x23..+0x28 (0x08044ACC) and, for slots below
+  0xF with +0x31 < 0xFE, +0x2A (u16), +0x2E and +0x34 (from 0x60 up only every frame in
+  state 2, every 2nd / 4th frame in other states / state 4). So +0x34 is a drop-through
+  time: landing while it runs, the snake falls on through the floor.
+* Floor (0x08045ABC, no slopes, falling only): the feet probe (x + 8, y + 16) on a tile at
+  least top-solid, then 0x080453E8: floor bit if y & 15 < the main's parameter (6 here),
+  0x03003D07 or +0x40. 0xBD9 stays 0 without slopes.
+* Trail 0x08070134: entry 0 = head screen position + this frame's scroll (0x03003877 x,
+  0x03003876 y), then entries 30..0 move up one, minus the scroll: entry k = the head k - 1
+  frames ago, in this frame's screen coordinates.
+* Sparks 0x0806FDC8 (after the head's OAM entries): for n = +0x35 down to 1 the entry
+  (+0x3D >> 4 | slot << 5) + 7 + 8 (4 - n): entries 7, 15, 23, 31; on screen when x + 0x10 <
+  0x100 and y + 0x10 < 0xB0: an 8x16 OBJ at (entry x + 4, entry y), tile 0x94 (type 0x4F..
+  0x59; 0x117 / 0x118 for types >= 0x5A, 0x96 for 0x4F, 0x95 below), palette 5, priority 1,
+  the head's flips; then 0x0806FD98 -> 0x0806FD64 when (n + 0x03003AE8) is even:
+  0x0806FCD8 hurts (0x0806FCA4) unless the star runs (+0x3D) if the spark's y < 0xC3, (y -
+  (player +0x18 - 8) - 0x0816F520[b]) < 0x0816F522[b] (b = big and not crouching: 0x12 /
+  0x0E small, 4 / 0x18 big) and (x + 4 - player +0x14) < 0x10.
+* Head (Unicorn, 0x18D): two 8x16 OBJs at (x, y + 1), (x + 8, y + 1), tiles 0xD0 0xD1
+  (frame 0) / 0xD2 0xD3 (frame 1), swapped when flipped; priority 1; palette
+  0x0816A770[0x59] & 7 = 5.
+* Tables: 0x0816A2BB[0x59] = 9, 0x0816A516 = 0x1201 (box 1; fire-proof; only hurts).
+* Checked in Unicorn: 2-3's four and 2-1's three 0x59, the ROM's init and main next to
+  `Enemy::step` for 1500 frames each with the player at four places (random byte fed to
+  both): x, y with subpixels and both speeds equal on every frame; the sparks' OAM
+  positions equal the port's trail. (A snake that walks off the level's left edge and
+  falls below it differs; the game removes it long before.)
+* Port: `enemies::FIRE_SNAKE`, `Enemy::step_fire_snake`, `trail` (world px instead of the
+  screen-relative buffer), `snake_sparks`, `spark_hits`, `fire_snake_sprites`. Not ported:
+  the 4-slot limit, the 0xF3 knock-out, the knocked-out script (it falls like any enemy).

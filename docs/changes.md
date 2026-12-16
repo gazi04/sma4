@@ -55,7 +55,8 @@ be re-run (the level magic is now `SMA4LV1A`).
 | 46 | Walls: the stop a frame later, and 1-1's push-out | committed, `8e2c739` |
 | 47 | World 2's levels extracted; the tilesets' own pre-fill | committed, `7d353be` |
 | 48 | World 2-1: the Pile Driver Micro-Goombas | committed, `2c0412e` |
-| 49 | World 2-2: the Green Cheep Cheeps | not committed |
+| 49 | World 2-2: the Green Cheep Cheeps | committed, `f997c82` |
+| 50 | World 2-1 and 2-3: the Fire Snakes | not committed |
 | 54 | World 2's fortress: spikes and munchers by tileset class | committed, `7ddabc2` |
 
 `fbf9330` referenced code that was not committed (`spade`, `title`, `FortressSheet` /
@@ -898,6 +899,27 @@ pool fish of level 0x190 is the same kind. 2-2's 0x80, 0x26, 0xA6 are next.
   port for 1500 frames each with the player at four places: x / y with subpixels and both
   speeds equal on every frame. OAM entries read off the ROM's draw. `cargo test
   --workspace` passes. Not compared: a whole run of 2-2 in mGBA.
+
+### 50. World 2-1 and 2-3: the Fire Snakes
+World 2-3 is level 0x18D. Its Fire Snakes rest on a ledge, then hop toward Mario. Sometimes
+one drops straight through the ledge it lands on, down to the next floor. Each trails four
+sparks along the path its head took. The head and the sparks both hurt. Fireballs only
+burst on it. This also finishes 2-1's enemies (its three Fire Snakes).
+
+- `sma4-core/src/enemies.rs`: `FIRE_SNAKE` (0x59) in `SUPPORTED`; `step_fire_snake` (init
+  0x0807037C / main 0x080706E0 / 0x080705FC: rest, hop, drop-through +0x34, its floor
+  test, the 2-1 floor rule), the 32-entry `trail`, `snake_sparks`, `spark_hits`
+  (0x0806FCD8), `fire_snake_sprites` (head and sparks as OAM entries), fire-proof, hurts
+  only; two tests.
+- `sma4-core/src/lib.rs`: its OAM entries in `obj_sprites` (no new assets, no
+  re-extraction).
+- `docs/re-notes.md` ("Fire Snake"), `docs/world2.md` (2-3 is 0x18D; 2-1's and 2-3's
+  enemies all ported), `README.md`, `CLAUDE.md` (2-3's level id).
+- Checked in Unicorn: all seven 0x59 of 2-1 and 2-3, the ROM's init and main next to the
+  port for 1500 frames each with the player at four places: x / y with subpixels and both
+  speeds equal on every frame, the sparks' OAM positions equal to the port's. `cargo test
+  --workspace` passes. Not ported: the 4-slot trail limit, the knock-out on tile 0xF3, the
+  knocked-out script. Not compared: a whole run of 2-1 / 2-3 in mGBA.
 
 ### 54. World 2's fortress: spikes and munchers by tileset class
 The desert fortress (0x18E / 0x18F, tileset 9) is class 8, not World 1's class 1, and its

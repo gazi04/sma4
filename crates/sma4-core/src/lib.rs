@@ -1485,6 +1485,10 @@ impl Game {
         for e in self.enemies.iter().filter(|e| e.kind == enemies::GREEN_CHEEP) {
             self.obj_sprites.extend(e.green_cheep_sprites(camera));
         }
+        // Fire Snakes (0x08047400, 0x0806FDC8): drawn from the level's OBJ VRAM.
+        for e in self.enemies.iter().filter(|e| e.kind == enemies::FIRE_SNAKE) {
+            self.obj_sprites.extend(e.fire_snake_sprites(camera, self.frame));
+        }
         // A `COIN_LIVES` Advance Coin's reward (0x08076DF4).
         self.obj_sprites.extend(self.advance_coins.iter().filter_map(|c| c.reward_sprite()));
     }

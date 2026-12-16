@@ -70,6 +70,9 @@ pub const PILE_DRIVER: u16 = 0x6B;
 /// Green Cheep Cheep (World 2-2's pools; init 0x080533C4, main 0x0805455C, draw 0x080544B8):
 /// swims to and fro across a fixed stretch and bobs up and down.
 pub const GREEN_CHEEP: u16 = 0x77;
+/// Fire Snake (World 2-1, 2-3; init 0x0807037C, main 0x080706E0): a flame that hops at
+/// the player trailing four sparks.
+pub const FIRE_SNAKE: u16 = 0x59;
 /// Enemy-list type of the Goomba pipe opening to the right (types >= 0x190 are
 /// generators, 0x0804B768 -> 0x0804B460: generator kind = type - 0x18F = 6).
 pub const GOOMBA_PIPE: u16 = 0x195;
@@ -86,9 +89,10 @@ pub const FIRE_PIRANHA: u16 = 0xA4;
 /// 0xA5 / 0xA7 and the red Venus Fire Trap 0xA6 are not ported yet).
 pub const PIRANHA_TYPES: [u16; 4] = [PIRANHA, RED_PIRANHA, CEILING_PIRANHA, FIRE_PIRANHA];
 /// Enemy types implemented so far.
-pub const SUPPORTED: [u16; 17] = [
+pub const SUPPORTED: [u16; 18] = [
     PILE_DRIVER,
     GREEN_CHEEP,
+    FIRE_SNAKE,
     WALKER,
     KOOPA,
     RED_KOOPA,
@@ -314,6 +318,41 @@ const CHEEP_BOB_TURN: [i8; 2] = [4, -4];
 /// right both are h-flipped and swapped; knocked out, v-flipped. Palette 0x0816A770[0x77]
 /// & 7 = 2, priority 1, y + 1 (Unicorn, level 0x5B).
 const CHEEP_HEAD: u16 = 0x143;
+/// Fire Snake (0x080705FC): resting (+0x23 != 0) it stays; on its last rest frame the hop:
+/// speed byte 0x0816F558[random & 1] = -0x18 / -0x24 up, 0x0816F54E[side] = 8 / -8 toward
+/// the player, and unless the player is above it (0x08049FDC) the drop-through +0x34 =
+/// 0x0816F55A[random & 7]. Moving, gravity +1 a frame below 0x18; on a floor (this frame's
+/// probe, taken before the move) with +0x34 at 0 it rests 0x15 frames, snapped (0x08045384).
+const SNAKE_HOP: [i8; 2] = [-0x18, -0x24];
+const SNAKE_DROP: [u8; 8] = [0x50, 0x70, 0, 0x70, 0x50, 0, 0, 0];
+const SNAKE_MAX_FALL: i8 = 0x18;
+const SNAKE_REST: u8 = 0x15;
+/// 0x080706E0 passes 6 to 0x08045ABC: the floor counts while y is less than this deep in its tile.
+const SNAKE_FLOOR_DEPTH: i32 = 6;
+/// 0x080705FC: in 2-1 (0x03003B08 == 0x189) at y 0x190 or below the drop-through is off.
+const SNAKE_FLOOR_LEVEL: u16 = 0x189;
+const SNAKE_FLOOR_Y: i32 = 0x190;
+/// The trail (0x08070134: 32 entries per slot at 0x02003620 / 0x02003760, the head's
+/// screen position a frame apart, kept in step with the scroll): +0x35 = 4 sparks at
+/// entries 7, 15, 23, 31, i.e. the head 6, 14, 22 and 30 frames ago.
+pub const SNAKE_TRAIL: usize = 32;
+const SNAKE_SPARKS: usize = 4;
+/// Sparks (0x0806FDC8, after the head's entries, nearest first): one 8x16 OBJ each at
+/// (trail x + 4, trail y), tile 0x94 (types 0x4F..0x59; 0x117 / 0x118 are for 0x5A up),
+/// palette 5, priority 1, the head's flips; only with x + 0x10 < 0x100 and y + 0x10 < 0xB0
+/// on the screen.
+const SNAKE_SPARK_TILE: u16 = 0x94;
+const SNAKE_PAL: u8 = 5;
+/// Head (main 0x080706E0, generic draw 0x08047400): with i = (0x03003CF6 >> 1) & 3, frame
+/// +0x17 = 0x0816F554[i] (0 1 0 1) and flips +0x1A = 0x0816F550[i] (h-flipped for the
+/// last two); two 8x16 OBJs at (x, y + 1), (x + 8, y + 1): tiles 0xD0 0xD1 / 0xD2 0xD3,
+/// swapped when flipped. Palette 0x0816A770[0x59] & 7 = 5, priority 1.
+const SNAKE_HEAD: [u16; 2] = [0xD0, 0xD2];
+/// Spark contact (0x0806FCD8, spark k on frames where k + 0x03003AE8 is even, not with the
+/// star): (spark x + 8 - frame x) < 0x10 and (spark y - frame y + 8 - 0x0816F520[big]) <
+/// 0x0816F522[big] (small 0x12 / 0x0E, big 4 / 0x18).
+const SNAKE_SPARK_DY: [i32; 2] = [0x12, 4];
+const SNAKE_SPARK_H: [i32; 2] = [0x0E, 0x18];
 const CHEEP_TAIL: [u16; 2] = [0x144, 0x145];
 const CHEEP_PAL: u8 = 2;
 /// Contact box 0x08169F44[0x0816A516[0x6B] & 0x3F] (0x020C: box 0x0C, fire-proof bit 0x200).
@@ -468,6 +507,11 @@ pub struct Enemy {
     pub thud: bool,
     /// Green Cheep Cheep: the pixel x low bytes it turns at (+0x41, +0x42).
     turn_px: [u8; 2],
+    /// Fire Snake: the head's past positions in px, newest first, and the drop-through
+    /// +0x34; the frame counter of its last step (the sparks' contact parity).
+    pub trail: [(i16, i16); SNAKE_TRAIL],
+    drop_through: u8,
+    frame_seen: u8,
 }
 
 /// What touching an enemy did this frame.
@@ -526,9 +570,9 @@ impl Enemy {
             kind,
             x: x * SUB,
             y: y * SUB,
-            // The Bro's init (0x08068E80) and the Pile Driver's (0x0804381C) leave the speed
-            // at 0.
-            vx: if is_bro(kind) || kind == PILE_DRIVER { 0 } else { toward(player, x * SUB) * WALK_SPEED },
+            // The Bro's init (0x08068E80), the Pile Driver's (0x0804381C) and the Fire
+            // Snake's (0x0807037C) leave the speed at 0.
+            vx: if is_bro(kind) || matches!(kind, PILE_DRIVER | FIRE_SNAKE) { 0 } else { toward(player, x * SUB) * WALK_SPEED },
             vy: 0,
             state: EnemyState::Walking,
             age: 0,
@@ -578,6 +622,10 @@ impl Enemy {
             splash: None,
             thud: false,
             turn_px: [(x as u8).wrapping_add(CHEEP_TURN.0), (x as u8).wrapping_sub(CHEEP_TURN.1)],
+            // 0x0806FBEC: the whole trail starts at the spawn.
+            trail: [(x as i16, y as i16); SNAKE_TRAIL],
+            drop_through: 0,
+            frame_seen: 0,
         }
     }
 
@@ -638,6 +686,9 @@ impl Enemy {
             splash: None,
             thud: false,
             turn_px: [0; 2],
+            trail: [(0, 0); SNAKE_TRAIL],
+            drop_through: 0,
+            frame_seen: 0,
         }
     }
 
@@ -696,6 +747,7 @@ impl Enemy {
             EnemyState::Walking if self.kind == HAMMER_BRO => self.step_hammer_bro(level, player, frame),
             EnemyState::Walking if self.kind == PILE_DRIVER => self.step_pile_driver(level, player),
             EnemyState::Walking if self.kind == GREEN_CHEEP => self.step_green_cheep(level, frame),
+            EnemyState::Walking if self.kind == FIRE_SNAKE => self.step_fire_snake(level, player, frame),
             // Main 0x08051A08 in any other state (knocked out: state 6) breaks it into four
             // pieces (0x080518F8 -> 0x080518A8, sound 0x5D) and frees the slot; the game
             // makes the pieces (`shattered`).
@@ -883,6 +935,103 @@ impl Enemy {
         if self.vx != 0 {
             self.facing_right = self.vx > 0;
         }
+    }
+
+    /// Fire Snake, main 0x080706E0 (state 2, objects not paused): the probe 0x08045E00 at
+    /// the old position, the hop / fall 0x080705FC, then the trail 0x08070134.
+    fn step_fire_snake(&mut self, level: &Level, player: &Player, frame: u32) {
+        self.frame_seen = frame as u8;
+        // The object loop 0x08044AF0 counts +0x23 and (state 2) +0x34 down before the main.
+        self.hop_timer = self.hop_timer.saturating_sub(1);
+        self.drop_through = self.drop_through.saturating_sub(1);
+        // 0x08045E00 -> 0x08045ABC(obj, 6), falling only: the feet probe (x + 8, y + 16) in
+        // a tile at least top-solid and, without slopes, 0x080453E8: y less than 6 px into
+        // its tile. The snap (0x08045384) puts y on its tile plus 0xBD9 (the slope height;
+        // 0 without slopes).
+        let mut probe = *self;
+        let floor = self.vy >= 0
+            && if level.has_slopes() {
+                probe.land(level, probe.px().1 + SIZE)
+            } else {
+                let (px, py) = self.px();
+                probe.y = py.div_euclid(TILE_PX) * TILE_PX * SUB;
+                level.at((px + SIZE / 2).div_euclid(TILE_PX), (py + SIZE).div_euclid(TILE_PX)) != TileKind::Empty
+                    && py.rem_euclid(TILE_PX) < SNAKE_FLOOR_DEPTH
+            };
+        if self.hop_timer == 0 {
+            self.x += self.vx;
+            self.y += self.vy;
+            if ((self.vy / 16) as i8) < SNAKE_MAX_FALL {
+                self.vy += 16;
+            }
+            if floor {
+                if level.id == SNAKE_FLOOR_LEVEL && self.px().1 >= SNAKE_FLOOR_Y {
+                    self.drop_through = 0;
+                }
+                if self.drop_through == 0 {
+                    self.hop_timer = SNAKE_REST;
+                    // 0x08045384: the tile's top plus the floor height 0xBD9.
+                    self.y = (self.y & !0xFFF) + (probe.y & 0xFFF);
+                    self.vy = 0;
+                }
+            }
+        } else if self.hop_timer == 1 {
+            self.vy = SNAKE_HOP[(self.rand & 1) as usize] as i32 * 16;
+            let player_y = player.frame().1 * SUB + player.y.rem_euclid(SUB);
+            if player_y >= self.y {
+                self.drop_through = SNAKE_DROP[(self.rand & 7) as usize];
+            }
+            self.vx = toward(player, self.x) * WALK_SPEED;
+        }
+        self.trail.copy_within(0..SNAKE_TRAIL - 1, 1);
+        let (x, y) = self.px();
+        self.trail[0] = (x as i16, y as i16);
+    }
+
+    /// The sparks of a Fire Snake: their top-left in px, nearest the head first.
+    pub fn snake_sparks(&self) -> impl Iterator<Item = (i32, i32)> + '_ {
+        (0..SNAKE_SPARKS).map(|k| {
+            let (x, y) = self.trail[6 + 8 * k];
+            (x as i32 + 4, y as i32)
+        })
+    }
+
+    /// The OBJ entries of a Fire Snake (head 0x08047400, sparks 0x0806FDC8) at the camera
+    /// `camera` on frame `frame` (0x03003CF6).
+    pub fn fire_snake_sprites(&self, camera: (i32, i32), frame: u32) -> Vec<crate::obj::ObjSprite> {
+        use crate::obj::ObjSprite;
+        let (x, y) = self.px();
+        let (sx, sy) = (x - camera.0, y - camera.1);
+        if !matches!(self.state, EnemyState::Walking | EnemyState::Dead) || !(-0x20..0x100).contains(&sx) {
+            return Vec::new();
+        }
+        let step = (frame >> 1) & 3;
+        let (tile, flip) = (SNAKE_HEAD[(step & 1) as usize], step >= 2);
+        let dead = self.state == EnemyState::Dead;
+        let obj = |x: i32, y: i32, tile: u16| ObjSprite { x, y, tile, shape: 2, pal: SNAKE_PAL, prio: 1, hflip: flip, vflip: dead, ..ObjSprite::default() };
+        let (left, right) = if flip { (tile + 1, tile) } else { (tile, tile + 1) };
+        let mut out = vec![obj(sx, sy + 1, left), obj(sx + 8, sy + 1, right)];
+        if !dead {
+            out.extend(self.snake_sparks().map(|(x, y)| (x - camera.0, y - camera.1)).filter(|&(x, y)| {
+                ((x + 0x10) as u16) < 0x100 && ((y + 0x10) as u16) < 0xB0
+            }).map(|(x, y)| obj(x, y, SNAKE_SPARK_TILE)));
+        }
+        out
+    }
+
+    /// A spark touching the player this frame (0x0806FCD8).
+    fn spark_hits(&self, player: &Player) -> bool {
+        if player.star != 0 {
+            return false;
+        }
+        let (fx, fy) = player.frame();
+        let big = !player.small_box() as usize;
+        self.snake_sparks().enumerate().any(|(i, (x, y))| {
+            // Drawn (and tested) from the 4th spark back: spark number 4 - i.
+            (SNAKE_SPARKS - i + self.frame_seen as usize) & 1 == 0
+                && ((x + 8 - fx) as u16) < 0x10
+                && ((y - fy + 8 - SNAKE_SPARK_DY[big]) as u16 as i32) < SNAKE_SPARK_H[big]
+        })
     }
 
     /// The OBJ entries of a Green Cheep Cheep's draw (0x080544B8), at the camera `camera`.
@@ -1750,6 +1899,10 @@ impl Enemy {
 
     /// Player contact for this frame.
     pub fn contact(&mut self, player: &Player) -> Contact {
+        // 0x0806FD98: a Fire Snake's sparks hurt on their own.
+        if self.kind == FIRE_SNAKE && self.state == EnemyState::Walking && !self.overlaps(player) && self.spark_hits(player) {
+            return Contact::HurtPlayer;
+        }
         if !self.alive() || self.grace > 0 || !self.overlaps(player) {
             return Contact::None;
         }
@@ -1778,6 +1931,8 @@ impl Enemy {
         match self.state {
             // +0x64 bit 0x1000: 0x08048F80 sends even a landing to 0x08048D88, which hurts.
             EnemyState::Plant { .. } => Contact::HurtPlayer,
+            // 0x0816A516[0x59] = 0x1201: the Fire Snake only hurts.
+            EnemyState::Walking if self.kind == FIRE_SNAKE => Contact::HurtPlayer,
             // 0x0816A516[0x77] = 0x1001: the Green Cheep Cheep only hurts.
             EnemyState::Walking if self.kind == GREEN_CHEEP => Contact::HurtPlayer,
             EnemyState::Walking if stomp => {
@@ -1924,7 +2079,8 @@ impl Enemy {
         // 0x0816A516[0x78] = 0x201: Bullet Bills are fire-proof too. Hammers (type 2) knock
         // them out all the same (none has bit 0x400).
         // 0x0816A516[0x6B] = 0x20C: the Pile Driver too.
-        if !hammer && matches!(self.kind, BUZZY | DRY_BONES | PILE_DRIVER | crate::ship::BULLET_BILL) {
+        // 0x0816A516[0x59] = 0x1201: the Fire Snake too.
+        if !hammer && matches!(self.kind, BUZZY | DRY_BONES | PILE_DRIVER | FIRE_SNAKE | crate::ship::BULLET_BILL) {
             return Some(false);
         }
         if self.is_plant() {
@@ -3542,5 +3698,60 @@ mod tests {
         assert_eq!(e.fireball_hit((ex + 4, ey + 4), 1, false), Some(true));
         assert_eq!(e.state, EnemyState::Dead);
         assert!(e.green_cheep_sprites((0, 0)).iter().all(|o| o.vflip));
+    }
+
+    #[test]
+    fn fire_snake_rests_hops_at_the_player_and_its_sparks_trail_behind() {
+        let lvl = level();
+        let right = player_at(14 * TILE_PX);
+        let mut e = Enemy::spawn(&enemy(FIRE_SNAKE, 8), &right);
+        assert_eq!(e.vx, 0, "0x0807037C");
+        e.rand = 1;
+        e.step(&lvl, &right, 0);
+        assert_eq!((e.hop_timer, e.vy), (SNAKE_REST, 0), "on the floor: it rests 0x15 frames");
+        for f in 1..SNAKE_REST as u32 - 1 {
+            e.step(&lvl, &right, f);
+        }
+        assert_eq!(e.px(), (8 * TILE_PX, 6 * TILE_PX));
+        e.step(&lvl, &right, 20);
+        assert_eq!((e.vx, e.vy), (WALK_SPEED, -0x24 * 16), "0x0816F558[1], toward the player");
+        let mut top = e.px().1;
+        let mut f = 21;
+        e.step(&lvl, &right, f);
+        while e.hop_timer == 0 {
+            e.step(&lvl, &right, f);
+            top = top.min(e.px().1);
+            f += 1;
+        }
+        assert_eq!(e.px().1, 6 * TILE_PX, "landed, snapped");
+        assert!(top < 4 * TILE_PX, "{top}");
+        // The sparks: the head 6, 14, 22, 30 frames ago, 4 px in.
+        let at = |k: usize| (e.trail[k].0 as i32 + 4, e.trail[k].1 as i32);
+        assert_eq!(e.snake_sparks().collect::<Vec<_>>(), [at(6), at(14), at(22), at(30)]);
+        let sprites = e.fire_snake_sprites((0, 0), 0);
+        assert_eq!(sprites.len(), 6);
+        assert_eq!((sprites[0].tile, sprites[1].tile, sprites[2].tile), (0xD0, 0xD1, SNAKE_SPARK_TILE));
+    }
+
+    #[test]
+    fn fire_snake_hurts_by_head_and_sparks_and_fire_only_bursts_on_it() {
+        let lvl = level();
+        let p0 = far_player();
+        let mut e = Enemy::spawn(&enemy(FIRE_SNAKE, 8), &p0);
+        e.step(&lvl, &p0, 0);
+        let (ex, ey) = e.px();
+        assert_eq!(e.fireball_hit((ex + 4, ey + 4), 1, false), Some(false));
+        let above = Player::spawn(ex, ey + 4 - 16);
+        assert_eq!(e.contact(&above), Contact::HurtPlayer);
+        // The last spark (0x0806FDC8's number 1, tested when 1 + 0x03003AE8 is even), away
+        // from the head: small Mario's frame 0x12 above it.
+        e.trail[30] = ((ex - 40) as i16, ey as i16);
+        e.frame_seen = 1;
+        let p = player_at(0);
+        let (ox, oy) = (p.px().0 - p.frame().0, p.px().1 - p.frame().1);
+        let small = Player::spawn(ex - 40 + 4 + 8 - 8 + ox, ey - 0x12 + oy);
+        assert_eq!(e.contact(&small), Contact::HurtPlayer, "spark 1 (entry 31)");
+        e.frame_seen = 2;
+        assert_eq!(e.contact(&small), Contact::None, "tested every other frame");
     }
 }

@@ -310,10 +310,13 @@ Micro-Goombas sit among the bricks looking like bricks: with Mario within three 
 across, one lifts its brick (the Micro-Goomba's feet show), then hops at him with a thud
 when it lands hard, and rests a while before the next hop. Stomped, or hit by the tail, a
 shell or the star, it breaks into four pieces like a brick; fireballs only burst on it
-(`--level 189`). In World 2-2 (`--level 5b`) Green Cheep Cheeps swim to and fro across
-the pools, bobbing up and down, and turn at the ends of their stretch or at a wall;
-touching one hurts, even from above, and a fireball knocks it out (2-2's other fish and
-plants are not ported yet). Spikes hurt Mario where he
+(`--level 189`). In 2-1 and 2-3 (`--level 18d`) Fire Snakes rest on a ledge, then hop at
+Mario. Sometimes one drops straight through the ledge it lands on, down to the next floor.
+Four sparks trail behind it along the path its head took. The head and the sparks both
+hurt, and fireballs only burst on it. In World 2-2 (`--level 5b`) Green Cheep Cheeps swim
+to and fro across the pools, bobbing up and down, and turn at the ends of their stretch or
+at a wall; touching one hurts, even from above, and a fireball knocks it out (2-2's other
+fish and plants are not ported yet). Spikes hurt Mario where he
 stands on them (with one foot on safe ground he is spared) and munchers hurt in any
 level; World 2's fortress (`--level 18e`) has its own spikes. Worlds 3-8's levels are not
 extracted: entering one leaves you on the map. After a life lost in
