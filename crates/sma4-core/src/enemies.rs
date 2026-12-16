@@ -67,6 +67,9 @@ pub const DRY_BONES: u16 = 0x3F;
 /// Pile Driver Micro-Goomba (World 2-1): a Micro-Goomba under a brick that hops at the
 /// player (init 0x0804381C does nothing; main 0x08051A08, draw 0x08051904).
 pub const PILE_DRIVER: u16 = 0x6B;
+/// Green Cheep Cheep (World 2-2's pools; init 0x080533C4, main 0x0805455C, draw 0x080544B8):
+/// swims to and fro across a fixed stretch and bobs up and down.
+pub const GREEN_CHEEP: u16 = 0x77;
 /// Enemy-list type of the Goomba pipe opening to the right (types >= 0x190 are
 /// generators, 0x0804B768 -> 0x0804B460: generator kind = type - 0x18F = 6).
 pub const GOOMBA_PIPE: u16 = 0x195;
@@ -83,8 +86,9 @@ pub const FIRE_PIRANHA: u16 = 0xA4;
 /// 0xA5 / 0xA7 and the red Venus Fire Trap 0xA6 are not ported yet).
 pub const PIRANHA_TYPES: [u16; 4] = [PIRANHA, RED_PIRANHA, CEILING_PIRANHA, FIRE_PIRANHA];
 /// Enemy types implemented so far.
-pub const SUPPORTED: [u16; 16] = [
+pub const SUPPORTED: [u16; 17] = [
     PILE_DRIVER,
+    GREEN_CHEEP,
     WALKER,
     KOOPA,
     RED_KOOPA,
@@ -297,6 +301,21 @@ const PILE_DRIVER_MAX_FALL: i8 = 0x70;
 /// Landing faster than this plays sound 0x6B (from its screen x).
 const PILE_DRIVER_THUD_SPEED: i8 = 0x1F;
 pub const PILE_DRIVER_SOUND: u8 = 0x6B;
+
+/// Green Cheep Cheep: init 0x080533C4 sets the speed 0x0816E56A[side] = 8 / -8 toward the
+/// player and the pixel x's low byte + 0x30 / - 0x70 (+0x41 / +0x42) where it turns.
+const CHEEP_TURN: (u8, u8) = (0x30, 0x70);
+/// Main 0x0805455C, every 8th frame (0x03003AE8 & 7 == 0): speed byte y += 0x0816E5CE[+0x3B
+/// & 1] = 1 / -1; at 0x0816E5D0[+0x3B & 1] = 4 / -4 +0x3B steps on.
+const CHEEP_BOB: [i8; 2] = [1, -1];
+const CHEEP_BOB_TURN: [i8; 2] = [4, -4];
+/// Draw 0x080544B8 (frame +0x17 = (+0x3A >> 3) & 1, generic 0x080484D4): two 8x16 OBJs,
+/// head 0x143 and tail 0x144 / 0x145 by the frame, tail behind when facing left; facing
+/// right both are h-flipped and swapped; knocked out, v-flipped. Palette 0x0816A770[0x77]
+/// & 7 = 2, priority 1, y + 1 (Unicorn, level 0x5B).
+const CHEEP_HEAD: u16 = 0x143;
+const CHEEP_TAIL: [u16; 2] = [0x144, 0x145];
+const CHEEP_PAL: u8 = 2;
 /// Contact box 0x08169F44[0x0816A516[0x6B] & 0x3F] (0x020C: box 0x0C, fire-proof bit 0x200).
 const PILE_DRIVER_BOX: (i32, i32, i32, i32) = (1, 14, -2, 13);
 /// Draw 0x08051904 (checked in Unicorn on 2-1's OBJ VRAM): the brick is two 8x16 OBJs,
@@ -447,6 +466,8 @@ pub struct Enemy {
     pub splash: Option<bool>,
     /// Pile Driver: landed hard this frame (sound `PILE_DRIVER_SOUND`).
     pub thud: bool,
+    /// Green Cheep Cheep: the pixel x low bytes it turns at (+0x41, +0x42).
+    turn_px: [u8; 2],
 }
 
 /// What touching an enemy did this frame.
@@ -552,9 +573,11 @@ impl Enemy {
             hammer: None,
             id: next_id(),
             rand: 0,
-            in_water: false,
+            // 0x080533C4: +0x32 + 1, the Cheep Cheep starts in the water.
+            in_water: kind == GREEN_CHEEP,
             splash: None,
             thud: false,
+            turn_px: [(x as u8).wrapping_add(CHEEP_TURN.0), (x as u8).wrapping_sub(CHEEP_TURN.1)],
         }
     }
 
@@ -614,6 +637,7 @@ impl Enemy {
             in_water: false,
             splash: None,
             thud: false,
+            turn_px: [0; 2],
         }
     }
 
@@ -671,6 +695,7 @@ impl Enemy {
             EnemyState::Walking if self.kind == BOOMERANG_BRO => self.step_bro(level, player, frame),
             EnemyState::Walking if self.kind == HAMMER_BRO => self.step_hammer_bro(level, player, frame),
             EnemyState::Walking if self.kind == PILE_DRIVER => self.step_pile_driver(level, player),
+            EnemyState::Walking if self.kind == GREEN_CHEEP => self.step_green_cheep(level, frame),
             // Main 0x08051A08 in any other state (knocked out: state 6) breaks it into four
             // pieces (0x080518F8 -> 0x080518A8, sound 0x5D) and frees the slot; the game
             // makes the pieces (`shattered`).
@@ -823,6 +848,65 @@ impl Enemy {
             self.vx = -self.vx;
             self.facing_right = !self.facing_right;
         }
+    }
+
+    /// Green Cheep Cheep, main 0x0805455C: +0x3A +1 a frame (the swim cycle), the bob, then
+    /// x and y by the speed (0x08049DE0, 0x08049E80). At either turn point 0x08054540 turns
+    /// it (speed negated, two steps back across); elsewhere the probe 0x08045E00 runs (the
+    /// Goomba's: wall point by last frame's floor bit, the floor snaps it, the water flag)
+    /// and a wall (+0x13 bits 0-1) turns it the same way.
+    fn step_green_cheep(&mut self, level: &Level, frame: u32) {
+        self.walk_count = self.walk_count.wrapping_add(1);
+        if frame & 7 == 0 {
+            let i = (self.hops & 1) as usize;
+            let v = ((self.vy / 16) as i8).wrapping_add(CHEEP_BOB[i]);
+            self.vy = v as i32 * 16;
+            if v == CHEEP_BOB_TURN[i] {
+                self.hops = self.hops.wrapping_add(1);
+            }
+        }
+        self.x += self.vx;
+        let old_bottom = self.px().1 + SIZE;
+        self.y += self.vy;
+        let turn = self.turn_px.contains(&((self.x >> 8) as u8)) || {
+            let wall = self.vx != 0 && self.slope_wall(level);
+            let probe = self.px();
+            self.floor_bit(level, old_bottom);
+            self.water(level, probe);
+            wall
+        };
+        if turn {
+            self.vx = -self.vx;
+            self.x += 2 * self.vx;
+        }
+        // 0x0804A204 (in the draw): the facing follows the speed.
+        if self.vx != 0 {
+            self.facing_right = self.vx > 0;
+        }
+    }
+
+    /// The OBJ entries of a Green Cheep Cheep's draw (0x080544B8), at the camera `camera`.
+    pub fn green_cheep_sprites(&self, camera: (i32, i32)) -> Vec<crate::obj::ObjSprite> {
+        use crate::obj::ObjSprite;
+        let (x, y) = self.px();
+        let (sx, sy) = (x - camera.0, y - camera.1);
+        if !matches!(self.state, EnemyState::Walking | EnemyState::Dead) || !(-0x20..0x100).contains(&sx) {
+            return Vec::new();
+        }
+        let tail = CHEEP_TAIL[(self.walk_count >> 3 & 1) as usize];
+        let (left, right) = if self.facing_right { (tail, CHEEP_HEAD) } else { (CHEEP_HEAD, tail) };
+        let tall = |x: i32, tile: u16| ObjSprite {
+            x,
+            y: sy + 1,
+            tile,
+            shape: 2,
+            pal: CHEEP_PAL,
+            prio: 1,
+            hflip: self.facing_right,
+            vflip: self.state == EnemyState::Dead,
+            ..ObjSprite::default()
+        };
+        vec![tall(sx, left), tall(sx + 8, right)]
     }
 
     /// The OBJ entries of a Pile Driver's draw (0x08051904), at the camera `camera`; brick
@@ -1531,6 +1615,27 @@ impl Enemy {
         level.at(x.div_euclid(TILE_PX), (py + dy).div_euclid(TILE_PX)) == TileKind::Solid
     }
 
+    /// 0x08045ABC's floor test for an object whose main does its own landing (the Green
+    /// Cheep Cheep): it only sets the floor bit (+0x13 bit 2, `grounded`) and the slope
+    /// follow +0x33; falling (rising takes the ceiling branch) with no floor and a follow
+    /// pending, it moves y down by it (0x0804545C) and tests again. Nothing is snapped and
+    /// the speed is kept.
+    fn floor_bit(&mut self, level: &Level, old_bottom: i32) {
+        let mut test = *self;
+        self.grounded = test.land(level, old_bottom);
+        if level.has_slopes() {
+            self.floor = test.floor;
+            if self.grounded {
+                self.slope_drop = test.slope_drop;
+            } else if self.vy >= 0 && self.slope_drop != 0 {
+                self.y += self.slope_drop * SUB;
+                self.slope_drop = 0;
+                let mut test = *self;
+                self.grounded = test.slope_floor(level);
+            }
+        }
+    }
+
     /// Moves by `vy` and lands on the ground below.
     fn drop(&mut self, level: &Level) -> bool {
         let old_bottom = self.px().1 + self.height();
@@ -1673,6 +1778,8 @@ impl Enemy {
         match self.state {
             // +0x64 bit 0x1000: 0x08048F80 sends even a landing to 0x08048D88, which hurts.
             EnemyState::Plant { .. } => Contact::HurtPlayer,
+            // 0x0816A516[0x77] = 0x1001: the Green Cheep Cheep only hurts.
+            EnemyState::Walking if self.kind == GREEN_CHEEP => Contact::HurtPlayer,
             EnemyState::Walking if stomp => {
                 self.grace = STOMP_GRACE;
                 match self.kind {
@@ -3384,5 +3491,56 @@ mod tests {
         assert!(!e.shattered);
         e.step(&lvl, &p0, 1);
         assert!(e.shattered, "0x080518F8 the next frame");
+    }
+
+    fn cheep(col: u16, p: &Player) -> Enemy {
+        Enemy::spawn(&EnemySpawn { kind: GREEN_CHEEP, col, row: 5, ..Default::default() }, p)
+    }
+
+    #[test]
+    fn green_cheep_swims_between_its_turn_points_and_bobs() {
+        let lvl = crate::level::test_pool();
+        let right = player_at(15 * TILE_PX);
+        // x 0x80: turns at the low bytes 0xB0 and 0x10.
+        let mut e = cheep(8, &right);
+        assert_eq!(e.vx, WALK_SPEED, "0x0816E56A: toward the player");
+        let (mut xs, mut vys) = (Vec::new(), Vec::new());
+        for f in 0..600 {
+            e.step(&lvl, &right, f);
+            xs.push(e.px().0);
+            vys.push(e.vy / 16);
+        }
+        assert_eq!(*xs.iter().max().unwrap(), 0xAF, "turned at 0xB0, two steps back");
+        assert_eq!(*xs.iter().min().unwrap(), 0x11, "and at 0x10 (x 0x10.8, back to 0x11.8)");
+        assert_eq!((*vys.iter().min().unwrap(), *vys.iter().max().unwrap()), (-4, 4));
+        assert!(e.in_water && e.splash.is_none());
+        // x 0xA0: its right turn point (0xD0) is past the wall at 192 px: the wall turns it.
+        let mut e = cheep(10, &right);
+        let mut most = 0;
+        for f in 0..100 {
+            e.step(&lvl, &right, f);
+            most = most.max(e.px().0);
+        }
+        assert!(most < 12 * TILE_PX - TILE_PX + 2, "{most}");
+        assert!(e.vx < 0);
+    }
+
+    #[test]
+    fn green_cheep_only_hurts_fire_knocks_it_out_and_it_is_drawn_from_obj_vram() {
+        let lvl = crate::level::test_pool();
+        let left = player_at(0);
+        let mut e = cheep(8, &left);
+        e.step(&lvl, &left, 1);
+        let (ex, ey) = e.px();
+        let sprites = e.green_cheep_sprites((0, 0));
+        assert_eq!(sprites.iter().map(|o| (o.x, o.y, o.tile, o.hflip)).collect::<Vec<_>>(), [
+            (ex, ey + 1, CHEEP_HEAD, false),
+            (ex + 8, ey + 1, CHEEP_TAIL[0], false)
+        ]);
+        let above = Player::spawn(ex, ey + 4 - 16);
+        assert_eq!(e.contact(&above), Contact::HurtPlayer, "0x0816A516[0x77] = 0x1001");
+        assert_eq!(e.fireball_hit((ex + 4, ey + 4), 1, false), Some(true));
+        assert_eq!(e.state, EnemyState::Dead);
+        assert!(e.green_cheep_sprites((0, 0)).iter().all(|o| o.vflip));
     }
 }

@@ -1481,6 +1481,10 @@ impl Game {
         for e in self.enemies.iter().filter(|e| e.kind == enemies::PILE_DRIVER) {
             self.obj_sprites.extend(e.pile_driver_sprites(camera, self.frame));
         }
+        // Green Cheep Cheeps (0x080544B8): drawn from the level's OBJ VRAM.
+        for e in self.enemies.iter().filter(|e| e.kind == enemies::GREEN_CHEEP) {
+            self.obj_sprites.extend(e.green_cheep_sprites(camera));
+        }
         // A `COIN_LIVES` Advance Coin's reward (0x08076DF4).
         self.obj_sprites.extend(self.advance_coins.iter().filter_map(|c| c.reward_sprite()));
     }

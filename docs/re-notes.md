@@ -3286,3 +3286,37 @@ waits out the text and leaves for the airship.
 * Port: `enemies::PILE_DRIVER`, `Enemy::step_pile_driver`, `Enemy::pile_driver_sprites`
   (drawn through `Game::obj_sprites` from the level's OBJ bank); knocked out it becomes
   `shattered` the next frame and `Game::shatter_grab_blocks` breaks it.
+
+## Green Cheep Cheep (type 0x77, World 2-2: level 0x5B, list 0x6B)
+* World 2-2 is map node (row 1, col 8) of World 2 (the "2" panel): level 0x5B (tileset 3,
+  slopes, pools; goal room 0x192), list 0x6B: the coin quota 0x1A8, 0xCD, a Goomba 0x72,
+  0xA4, 0xA6, 0x26, five 0x77 (cols 56, 72, 85, 95, 103) and three 0x80. 0x190 has one 0x77.
+* Init 0x080533C4: +0x32 + 1 (it starts in the water), speed +0x10 = 0x0816E56A[side] (8
+  with the player right, -8 left; side from 0x08049F48), +0x1C = 0, turn points +0x41 =
+  pixel x low byte + 0x30, +0x42 = - 0x70.
+* Main 0x0805455C, state 2: palette (0x08049CE8); objects not paused (+0xBD1): +0x3A + 1;
+  when 0x03003AE8 & 7 == 0, speed byte +0x12 += 0x0816E5CE[+0x3B & 1] (1, -1) and at
+  0x0816E5D0[+0x3B & 1] (4, -4) +0x3B + 1. x, y by the speeds (0x08049DE0, 0x08049E80).
+  With +0x1C == 0: pixel x low byte at +0x41 or +0x42 -> 0x08054540 (speed negated,
+  0x0804A01C flips +0x1A bit 6, x moved twice: two steps back); otherwise the probe
+  0x08045E00 (0x08045ABC class 6) and +0x13 bits 0-1 -> 0x08054540. Then 0x080493AC
+  (contact), 0x0804A1A8 (off screen), 0x08048198, draw 0x080544B8. Other states: draw only
+  (+0x17 = 5 if +0x1C); the object loop moves the knocked-out body.
+* The probe 0x08045ABC (also the Goomba's): wall point 0x0816A2BB[type] & 0xF8 | 4 (+2
+  moving right), with slopes and last frame's floor bit (0x03007848 + 0xBE7) 0x68 instead;
+  falling, the floor only sets +0x13 bit 2, the slope follow +0x33 and 0xBD9 (the landing
+  snap is each main's own: 0x080453E8 / the slope branch never move y); with no floor,
+  0x0804545C moves y down by +0x33 once. Rising (speed < 0) it takes the ceiling branch: no
+  floor bit, no follow. The water flag (0x08046358 -> 0x080462A0, +0x32) as for any object.
+* Tables: 0x0816A2BB[0x77] = 9 (class 8), 0x0816A516 = 0x1001 (box 1, the Goomba's; bit
+  0x1000: it only hurts; no 0x200: fire knocks it out), 0x0816A770 = 2 (palette 2).
+* Draw 0x080544B8 (Unicorn, level 0x5B): +0x17 = (+0x3A >> 3) & 1 (+3 with +0x1C); 0x0804A204
+  sets +0x1A bit 6 from the speed's sign; two 8x16 OBJs at (x, y + 1) and (x + 8, y + 1),
+  priority 1, palette 2: facing left head 0x143 then tail 0x144 / 0x145 by the frame,
+  facing right both h-flipped and swapped. Knocked out: the same, v-flipped.
+* Checked in Unicorn: the five 0x77 of 2-2 and the one of 0x190, the ROM's init and main
+  next to `Enemy::step` for 1500 frames each with the player at four places: x, y with
+  subpixels and both speeds equal on every frame (the harness must set 0x03003CF1, or the
+  water flag reads dry and the first frame's splash zeroes the speed).
+* Port: `enemies::GREEN_CHEEP`, `Enemy::step_green_cheep`, `Enemy::floor_bit`,
+  `Enemy::green_cheep_sprites` (through `Game::obj_sprites` from the level's OBJ bank).

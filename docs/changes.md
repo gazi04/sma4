@@ -54,7 +54,8 @@ be re-run (the level magic is now `SMA4LV1A`).
 | 45 | The music box | committed, `2f12340` |
 | 46 | Walls: the stop a frame later, and 1-1's push-out | committed, `8e2c739` |
 | 47 | World 2's levels extracted; the tilesets' own pre-fill | committed, `7d353be` |
-| 48 | World 2-1: the Pile Driver Micro-Goombas | not committed |
+| 48 | World 2-1: the Pile Driver Micro-Goombas | committed, `2c0412e` |
+| 49 | World 2-2: the Green Cheep Cheeps | not committed |
 | 54 | World 2's fortress: spikes and munchers by tileset class | committed, `7ddabc2` |
 
 `fbf9330` referenced code that was not committed (`spade`, `title`, `FortressSheet` /
@@ -878,6 +879,25 @@ breaks into four pieces; fireballs only burst on it. 2-1's Fire Snakes are next.
   equal on every frame. The draw's OAM entries were read off the ROM's draw on 2-1's OBJ
   VRAM. `cargo test --workspace` passes. Not compared: the pieces (drawn as a brick's, as
   for the grab block), and a whole run of 2-1 in mGBA.
+
+### 49. World 2-2: the Green Cheep Cheeps
+World 2-2 is level 0x5B. Its Green Cheep Cheeps swim to and fro across their pools,
+bobbing up and down, and turn at the ends of their stretch or at a wall. Touching one
+hurts, even from above; a fireball, the tail, a shell or the star knocks it out. The
+pool fish of level 0x190 is the same kind. 2-2's 0x80, 0x26, 0xA6 are next.
+
+- `sma4-core/src/enemies.rs`: `GREEN_CHEEP` (0x77) in `SUPPORTED`; it starts in the water;
+  `step_green_cheep` (init 0x080533C4 / main 0x0805455C: turn points, bob, the Goomba's
+  probe), `floor_bit` (0x08045ABC's floor test without the snap),
+  `green_cheep_sprites` (draw 0x080544B8 as OAM entries), hurt-only contact; two tests.
+- `sma4-core/src/lib.rs`: its OAM entries in `obj_sprites` (drawn by `sma4-bevy` from the
+  level's OBJ bank; no new assets, no re-extraction).
+- `docs/re-notes.md` ("Green Cheep Cheep"), `docs/world2.md` (2-2 is 0x5B), `README.md`,
+  `CLAUDE.md` (2-2's level id).
+- Checked in Unicorn: 2-2's five 0x77 and 0x190's one, the ROM's init and main next to the
+  port for 1500 frames each with the player at four places: x / y with subpixels and both
+  speeds equal on every frame. OAM entries read off the ROM's draw. `cargo test
+  --workspace` passes. Not compared: a whole run of 2-2 in mGBA.
 
 ### 54. World 2's fortress: spikes and munchers by tileset class
 The desert fortress (0x18E / 0x18F, tileset 9) is class 8, not World 1's class 1, and its

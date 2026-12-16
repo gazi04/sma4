@@ -31,7 +31,7 @@ cargo clippy --workspace --all-targets
   a map cell), `--items <hex,...>` (inventory; `Q` is L in scripts), `--progress <n>` (game
   beaten: the Advance Coin).
 - Level ids: 1-1 0x22, 1-2 0x4B, 1-3 0x0C, 1-4 0xD2, 1-5 0x82, 1-6 0xD1, fortress 0x1CB,
-  1-5's sky room 0x154, Hammer Bro arenas 0x4E / 0x4F. World 2: 2-1 0x189.
+  1-5's sky room 0x154, Hammer Bro arenas 0x4E / 0x4F. World 2: 2-1 0x189, 2-2 0x5B.
 - Ghidra: `tools/ghidra/run_headless.sh --export` re-exports decompiled C to
   `tools/ghidra/export/functions/<addr>_<name>.c` (git-ignored). Functions reached only through
   pointer tables are missing until registered: `run_headless.sh --ptr-tables <table hex> <count>`.
