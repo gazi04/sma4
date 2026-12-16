@@ -73,6 +73,9 @@ pub const GREEN_CHEEP: u16 = 0x77;
 /// Fire Snake (World 2-1, 2-3; init 0x0807037C, main 0x080706E0): a flame that hops at
 /// the player trailing four sparks.
 pub const FIRE_SNAKE: u16 = 0x59;
+/// Chain Chomp (World 2-5; init 0x08070B4C, main 0x08071600, phases 0x0816F590): chained
+/// to the post it starts on, it lunges at the player and bounces about the post.
+pub const CHAIN_CHOMP: u16 = 0x89;
 /// Enemy-list type of the Goomba pipe opening to the right (types >= 0x190 are
 /// generators, 0x0804B768 -> 0x0804B460: generator kind = type - 0x18F = 6).
 pub const GOOMBA_PIPE: u16 = 0x195;
@@ -89,7 +92,8 @@ pub const FIRE_PIRANHA: u16 = 0xA4;
 /// 0xA5 / 0xA7 and the red Venus Fire Trap 0xA6 are not ported yet).
 pub const PIRANHA_TYPES: [u16; 4] = [PIRANHA, RED_PIRANHA, CEILING_PIRANHA, FIRE_PIRANHA];
 /// Enemy types implemented so far.
-pub const SUPPORTED: [u16; 18] = [
+pub const SUPPORTED: [u16; 19] = [
+    CHAIN_CHOMP,
     PILE_DRIVER,
     GREEN_CHEEP,
     FIRE_SNAKE,
@@ -348,10 +352,44 @@ const SNAKE_PAL: u8 = 5;
 /// last two); two 8x16 OBJs at (x, y + 1), (x + 8, y + 1): tiles 0xD0 0xD1 / 0xD2 0xD3,
 /// swapped when flipped. Palette 0x0816A770[0x59] & 7 = 5, priority 1.
 const SNAKE_HEAD: [u16; 2] = [0xD0, 0xD2];
+/// 0x080711B0: |v| / n rounded down, with v's sign.
+fn chomp_div(v: i8, n: u8) -> i8 {
+    let q = (v.unsigned_abs() / n) as i8;
+    if v < 0 { -q } else { q }
+}
+
 /// Spark contact (0x0806FCD8, spark k on frames where k + 0x03003AE8 is even, not with the
 /// star): (spark x + 8 - frame x) < 0x10 and (spark y - frame y + 8 - 0x0816F520[big]) <
 /// 0x0816F522[big] (small 0x12 / 0x0E, big 4 / 0x18).
 const SNAKE_SPARK_DY: [i32; 2] = [0x12, 4];
+/// Chain Chomp. Init 0x08070B4C: the post is its spawn pixel (x +0x4A, y low byte +0x45);
+/// it stays within x post - 0x2C .. post + 0x2C (+0x46, +0x48) and, lunging, below y post
+/// - 0x38 (+0x35:+0x43); the four links (0x03007848 + 0xCD4 / 0xD4C + 0x1E k) start there.
+const CHOMP_REACH: i32 = 0x2C;
+const CHOMP_RISE: i32 = 0x38;
+/// Phase 0 (0x080710F8): with the player within 0x40 px (0x08049F48's low byte) the
+/// lunge i = distance >> 4, else random & 3: speed byte y 0x0816F584[i], x
+/// 0x0816F588[i] toward the player, +0x3E = i, +0x23 = 0x28, +0x1C + 1.
+const CHOMP_LUNGE_VY: [i8; 4] = [-0x20, -0x40, -0x30, -0x50];
+const CHOMP_LUNGE_VX: [i8; 4] = [0x50, 0x30, 0x40, 0x20];
+const CHOMP_LUNGE_TIME: u8 = 0x28;
+/// After this many lunges 0x08070BF8 lets it loose (type 0x4F; not ported: it stays).
+const CHOMP_LOOSE: u8 = 0x32;
+/// From this many lunges on the links' palette cycles (0x08070F60).
+const CHOMP_FLASH: u8 = 0x2F;
+/// The links' spacing limits by +0x3E (0x08070CC0): x 0x0816F580, y 0x0816F57C.
+const CHOMP_LINK_X: [i32; 4] = [0x0C, 0x0A, 0x0A, 0x08];
+const CHOMP_LINK_Y: [i32; 4] = [3, 0x0D, 8, 0x0D];
+/// Phase 2 (0x080713F0) landing: unless +0x3C & 0x0816F58C[near] the speed x
+/// 0x0816F58E[near] toward the post; gravity 3 a frame; landing above 0x27 bounces 0xE8.
+const CHOMP_TURN_MASK: [u8; 2] = [0x1F, 0x0F];
+const CHOMP_SLIDE: [i8; 2] = [0x10, 0x20];
+const CHOMP_GRAVITY: i8 = 3;
+const CHOMP_HEAD: u16 = 0x90;
+const CHOMP_LINK_TILE: u16 = 0x96;
+const CHOMP_PAL: u8 = 5;
+const CHOMP_BOUNCE_FROM: u8 = 0x27;
+const CHOMP_BOUNCE: i8 = -0x18;
 const SNAKE_SPARK_H: [i32; 2] = [0x0E, 0x18];
 const CHEEP_TAIL: [u16; 2] = [0x144, 0x145];
 const CHEEP_PAL: u8 = 2;
@@ -403,6 +441,39 @@ pub enum EnemyState {
     Puff(u8),
     /// Dry Bones in a heap: +0x3A (9 down to 1) and timer +0x23.
     Collapsed { step: u8, timer: u8 },
+}
+
+/// A Chain Chomp's own bytes (main 0x08071600).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Chomp {
+    /// +0x3A: 0 set up a lunge, 1 lunge, 2 bounce about the post.
+    pub phase: u8,
+    /// +0x3B (frame +0x17 = bit 3), +0x3C (the landing's turn counter).
+    pub anim: u8,
+    count: u8,
+    /// +0x3E: the lunge's (and link spacing's) index.
+    spacing: u8,
+    /// +0x3F: landed since the lunge: the links sink to the post's height.
+    settled: bool,
+    /// +0x1C: lunges so far.
+    pub lunges: u8,
+    /// The post: pixel x, y.
+    pub post: (i32, i32),
+    /// The four links' pixel positions, nearest the Chomp first.
+    pub links: [(i16, i16); 4],
+    /// +0x17 (the frame, set from +0x3B mid-main).
+    frame: u8,
+    /// What the draw 0x08071050 shows this frame: it runs before the update, so the
+    /// position, frame, facing and links as the last frame left them.
+    drawn: ChompDrawn,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct ChompDrawn {
+    at: (i32, i32),
+    frame: u8,
+    flip: bool,
+    links: [(i16, i16); 4],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -512,6 +583,7 @@ pub struct Enemy {
     pub trail: [(i16, i16); SNAKE_TRAIL],
     drop_through: u8,
     frame_seen: u8,
+    pub chain: Chomp,
 }
 
 /// What touching an enemy did this frame.
@@ -572,7 +644,7 @@ impl Enemy {
             y: y * SUB,
             // The Bro's init (0x08068E80), the Pile Driver's (0x0804381C) and the Fire
             // Snake's (0x0807037C) leave the speed at 0.
-            vx: if is_bro(kind) || matches!(kind, PILE_DRIVER | FIRE_SNAKE) { 0 } else { toward(player, x * SUB) * WALK_SPEED },
+            vx: if is_bro(kind) || matches!(kind, PILE_DRIVER | FIRE_SNAKE | CHAIN_CHOMP) { 0 } else { toward(player, x * SUB) * WALK_SPEED },
             vy: 0,
             state: EnemyState::Walking,
             age: 0,
@@ -602,7 +674,8 @@ impl Enemy {
             walk_acc: 0,
             walk_count: 0,
             phase: 0,
-            facing_right: toward(player, x * SUB) > 0,
+            // 0x08070B4C leaves +0x1A at 0 (facing left).
+            facing_right: kind != CHAIN_CHOMP && toward(player, x * SUB) > 0,
             drift: 0,
             body: 0,
             dropped: None,
@@ -626,6 +699,12 @@ impl Enemy {
             trail: [(x as i16, y as i16); SNAKE_TRAIL],
             drop_through: 0,
             frame_seen: 0,
+            chain: Chomp {
+                post: (x, y),
+                links: [(x as i16, y as i16); 4],
+                drawn: ChompDrawn { at: (x, y), links: [(x as i16, y as i16); 4], ..ChompDrawn::default() },
+                ..Chomp::default()
+            },
         }
     }
 
@@ -689,6 +768,7 @@ impl Enemy {
             trail: [(0, 0); SNAKE_TRAIL],
             drop_through: 0,
             frame_seen: 0,
+            chain: Chomp::default(),
         }
     }
 
@@ -748,6 +828,7 @@ impl Enemy {
             EnemyState::Walking if self.kind == PILE_DRIVER => self.step_pile_driver(level, player),
             EnemyState::Walking if self.kind == GREEN_CHEEP => self.step_green_cheep(level, frame),
             EnemyState::Walking if self.kind == FIRE_SNAKE => self.step_fire_snake(level, player, frame),
+            EnemyState::Walking if self.kind == CHAIN_CHOMP => self.step_chain_chomp(player),
             // Main 0x08051A08 in any other state (knocked out: state 6) breaks it into four
             // pieces (0x080518F8 -> 0x080518A8, sound 0x5D) and frees the slot; the game
             // makes the pieces (`shattered`).
@@ -986,6 +1067,190 @@ impl Enemy {
         self.trail.copy_within(0..SNAKE_TRAIL - 1, 1);
         let (x, y) = self.px();
         self.trail[0] = (x as i16, y as i16);
+    }
+
+    /// Chain Chomp, main 0x08071600 (state 2, objects not paused): the facing from the
+    /// speed (0x0804A204), +0x3C + 1, +0x3B + 1, then the phase 0x0816F590[+0x3A].
+    fn step_chain_chomp(&mut self, player: &Player) {
+        // +0x23 is counted down by the object loop before the main.
+        self.hop_timer = self.hop_timer.saturating_sub(1);
+        let at = (self.x >> 8, self.y >> 8);
+        let c = &mut self.chain;
+        c.drawn = ChompDrawn { at, frame: c.frame, flip: self.facing_right, links: c.links };
+        if self.vx != 0 {
+            self.facing_right = self.vx > 0;
+        }
+        c.count = c.count.wrapping_add(1);
+        c.anim = c.anim.wrapping_add(1);
+        c.frame = c.anim >> 3 & 1;
+        // 0x08049F48: the player's pixel x minus ours, low byte (0x03003AE3).
+        let frame_x = player.frame().0 * SUB + player.x.rem_euclid(SUB);
+        let dx = ((frame_x - self.x) >> 8) as u8 as i8;
+        match self.chain.phase {
+            0 => self.chomp_set_up(dx),
+            1 => self.chomp_lunge(),
+            _ => self.chomp_bounce(dx),
+        }
+    }
+
+    /// The OBJ entries of a Chain Chomp's draw 0x08071050 at the camera `camera` on frame
+    /// `frame` (0x03003CF6): the head (generic 0x080484D4: two 8x16 OBJs at (x, y + 1),
+    /// tiles 0x90 0x91 / 0x92 0x93 by +0x17, swapped and h-flipped facing right; palette
+    /// 0x0816A770[0x89] & 7 = 5, priority 1), then the links (0x08070F60, while the head's
+    /// y - camera + 0x40 < 0x100): an 8x16 OBJ (shape 2, size left 0) at (link + 4), tile
+    /// 0x96, priority 1, palette 5 or, from +0x1C = 0x2F on, (0x03003CF6 >> 1) & 3; each
+    /// one OAM entry lower than the last, so the one at the post is in front.
+    pub fn chain_chomp_sprites(&self, camera: (i32, i32), frame: u32) -> Vec<crate::obj::ObjSprite> {
+        use crate::obj::ObjSprite;
+        let d = &self.chain.drawn;
+        let (sx, sy) = (d.at.0 - camera.0, d.at.1 - camera.1);
+        let dead = self.state == EnemyState::Dead;
+        if !matches!(self.state, EnemyState::Walking | EnemyState::Dead) || !(-0x20..0x100).contains(&sx) {
+            return Vec::new();
+        }
+        let obj = |x: i32, y: i32, tile: u16, pal: u8, hflip: bool| ObjSprite { x, y, tile, shape: 2, pal, prio: 1, hflip, vflip: dead, ..ObjSprite::default() };
+        let tile = CHOMP_HEAD + 2 * d.frame as u16;
+        let (left, right) = if d.flip { (tile + 1, tile) } else { (tile, tile + 1) };
+        let mut out = vec![obj(sx, sy + 1, left, CHOMP_PAL, d.flip), obj(sx + 8, sy + 1, right, CHOMP_PAL, d.flip)];
+        if ((sy + 0x40) as u16) < 0x100 && !dead {
+            let pal = if self.chain.lunges < CHOMP_FLASH { CHOMP_PAL } else { (frame >> 1 & 3) as u8 };
+            out.extend(d.links.iter().rev().map(|&(x, y)| (x as i32 + 4 - camera.0, y as i32 + 4 - camera.1)).filter(|&(_, y)| {
+                ((y + 0x20) as u16) < 0xE0
+            }).map(|(x, y)| obj(x, y, CHOMP_LINK_TILE, pal, false)));
+        }
+        out
+    }
+
+    /// 0x080710F8.
+    fn chomp_set_up(&mut self, dx: i8) {
+        if self.hop_timer != 0 {
+            return;
+        }
+        let d = dx.unsigned_abs();
+        let i = if d < 0x40 { d >> 4 } else { self.rand & 3 } as usize;
+        let c = &mut self.chain;
+        c.spacing = i as u8;
+        self.vy = CHOMP_LUNGE_VY[i] as i32 * 16;
+        self.vx = if dx < 0 { -(CHOMP_LUNGE_VX[i] as i32) } else { CHOMP_LUNGE_VX[i] as i32 } * 16;
+        self.hop_timer = CHOMP_LUNGE_TIME;
+        c.phase += 1;
+        c.lunges = c.lunges.wrapping_add(1);
+        // At CHOMP_LOOSE 0x08070BF8 would turn it into type 0x4F (not ported).
+        let _ = CHOMP_LOOSE;
+    }
+
+    /// 0x08071340: lunging while inside its box; when the time is up, back toward the post.
+    fn chomp_lunge(&mut self) {
+        let post = self.chain.post;
+        if self.hop_timer == 0 {
+            self.hop_timer = (self.rand & 0x3F) | 0x20;
+            self.chain.phase += 1;
+            self.vy = 0;
+            self.vx = if self.px().0 < post.0 { 8 * 16 } else { -8 * 16 };
+            return;
+        }
+        // (x << 8) >> 16: the pixel x as a signed 16-bit value.
+        let x = self.px().0 as i16 as i32;
+        if (post.0 - CHOMP_REACH..post.0 + CHOMP_REACH).contains(&x) && (post.1 - CHOMP_RISE) - self.px().1 < 0 {
+            self.chomp_move();
+        }
+        // 0x0807120C: the links evenly between the Chomp and the post.
+        let c = &mut self.chain;
+        c.anim = c.anim.wrapping_add(2);
+        let (x, y) = (self.x >> 8, self.y >> 8);
+        let sx = chomp_div((post.0 as u8).wrapping_sub(x as u8) as i8, 4) as i32;
+        let sy = chomp_div((post.1 as u8).wrapping_sub(y as u8) as i8, 5) as i32;
+        for (k, l) in c.links.iter_mut().enumerate() {
+            let k = k as i32 + 1;
+            *l = ((x as i16).wrapping_add((sx * k) as i16), (y as i16).wrapping_add((sy * k) as i16));
+        }
+    }
+
+    /// 0x080713F0: bouncing about the post; back to a lunge once the time is up with the
+    /// player within 0x60 px.
+    fn chomp_bounce(&mut self, dx: i8) {
+        let near = (dx as u8).wrapping_add(0x60) < 0xC0;
+        if near {
+            self.chain.anim = self.chain.anim.wrapping_add(1);
+            if self.hop_timer == 0 {
+                self.chain.phase = 0;
+                self.chain.settled = false;
+                return;
+            }
+        }
+        let near = near as usize;
+        self.chomp_move();
+        self.vy = ((self.vy / 16) as i8).wrapping_add(CHOMP_GRAVITY) as i32 * 16;
+        let post = self.chain.post;
+        let post_y = post.1 as u8;
+        if self.chain.settled {
+            for l in &mut self.chain.links {
+                if (l.1 as u8) < post_y {
+                    l.1 += 2;
+                }
+            }
+        }
+        if post_y > (self.y >> 8) as u8 {
+            return;
+        }
+        self.chain.settled = true;
+        let v = (self.vy / 16) as i8 as u8;
+        // 0x08045384: on its tile (0xBD9 is 0 off slopes), speed 0.
+        self.y &= !0xFFF;
+        self.vy = 0;
+        if v > CHOMP_BOUNCE_FROM {
+            self.vy = CHOMP_BOUNCE as i32 * 16;
+            self.chain.count = 0;
+        }
+        self.chain.spacing = if near == 0 { 3 } else { 0 };
+        let slide = CHOMP_SLIDE[near] as i32 * 16;
+        let x = self.px().0 as i16 as i32;
+        if CHOMP_TURN_MASK[near] & self.chain.count == 0 {
+            self.vx = if post.0 < x { -slide } else { slide };
+        }
+        if self.rand & 0xD5 == 0 {
+            self.vx = 0;
+        }
+        // +0x1A bit 6 (last frame's facing): turned back at the box's edges.
+        if !self.facing_right {
+            if x < post.0 + CHOMP_REACH {
+                return;
+            }
+            self.vx = -slide;
+        } else {
+            if post.0 - CHOMP_REACH <= x {
+                return;
+            }
+            self.vx = slide;
+        }
+        self.chomp_move();
+    }
+
+    /// 0x08070CC0: y then x by the speeds; each link follows the one ahead once more than
+    /// 0x0816F580 / 0x0816F57C[+0x3E] px behind it, by this frame's pixel step.
+    fn chomp_move(&mut self) {
+        let (oy, ox) = (self.y >> 8, self.x >> 8);
+        self.y += self.vy;
+        let dy = (self.y >> 8) - oy;
+        self.x += self.vx;
+        let dx = (self.x >> 8) - ox;
+        let i = self.chain.spacing as usize & 3;
+        let (head_x, head_y) = (self.x >> 8, self.y >> 8);
+        let links = &mut self.chain.links;
+        let drag = |links: &mut [(i16, i16); 4], head: i32, back: bool, gap: i32, step: i32, get: fn(&mut (i16, i16)) -> &mut i16| {
+            let mut ahead = head;
+            for l in links.iter_mut() {
+                let v = get(l);
+                let follow = if back { ahead <= *v as i32 - gap } else { *v as i32 + gap < ahead };
+                if !follow {
+                    return;
+                }
+                *v = v.wrapping_add(step as i16);
+                ahead = *v as i32;
+            }
+        };
+        drag(links, head_x, self.vx < 0, CHOMP_LINK_X[i], dx, |l| &mut l.0);
+        drag(links, head_y, self.vy < 0, CHOMP_LINK_Y[i], dy, |l| &mut l.1);
     }
 
     /// The sparks of a Fire Snake: their top-left in px, nearest the head first.
@@ -1931,8 +2196,8 @@ impl Enemy {
         match self.state {
             // +0x64 bit 0x1000: 0x08048F80 sends even a landing to 0x08048D88, which hurts.
             EnemyState::Plant { .. } => Contact::HurtPlayer,
-            // 0x0816A516[0x59] = 0x1201: the Fire Snake only hurts.
-            EnemyState::Walking if self.kind == FIRE_SNAKE => Contact::HurtPlayer,
+            // 0x0816A516[0x59] = [0x89] = 0x1201: the Fire Snake and the Chain Chomp only hurt.
+            EnemyState::Walking if matches!(self.kind, FIRE_SNAKE | CHAIN_CHOMP) => Contact::HurtPlayer,
             // 0x0816A516[0x77] = 0x1001: the Green Cheep Cheep only hurts.
             EnemyState::Walking if self.kind == GREEN_CHEEP => Contact::HurtPlayer,
             EnemyState::Walking if stomp => {
@@ -2079,8 +2344,8 @@ impl Enemy {
         // 0x0816A516[0x78] = 0x201: Bullet Bills are fire-proof too. Hammers (type 2) knock
         // them out all the same (none has bit 0x400).
         // 0x0816A516[0x6B] = 0x20C: the Pile Driver too.
-        // 0x0816A516[0x59] = 0x1201: the Fire Snake too.
-        if !hammer && matches!(self.kind, BUZZY | DRY_BONES | PILE_DRIVER | FIRE_SNAKE | crate::ship::BULLET_BILL) {
+        // 0x0816A516[0x59] = [0x89] = 0x1201: the Fire Snake and the Chain Chomp too.
+        if !hammer && matches!(self.kind, BUZZY | DRY_BONES | PILE_DRIVER | FIRE_SNAKE | CHAIN_CHOMP | crate::ship::BULLET_BILL) {
             return Some(false);
         }
         if self.is_plant() {
@@ -3753,5 +4018,49 @@ mod tests {
         assert_eq!(e.contact(&small), Contact::HurtPlayer, "spark 1 (entry 31)");
         e.frame_seen = 2;
         assert_eq!(e.contact(&small), Contact::None, "tested every other frame");
+    }
+
+    #[test]
+    fn chain_chomp_lunges_from_its_post_trails_its_links_and_only_hurts() {
+        let lvl = level();
+        let p0 = far_player();
+        let mut e = Enemy::spawn(&enemy(CHAIN_CHOMP, 8), &p0);
+        let post = e.chain.post;
+        assert!(!e.facing_right, "0x08070B4C leaves +0x1A at 0");
+        // Frame 0 sets up a lunge at once (+0x23 starts at 0).
+        e.step(&lvl, &p0, 0);
+        assert_eq!(e.chain.phase, 1);
+        assert_eq!(e.chain.lunges, 1);
+        assert!(e.vy < 0, "it leaps up");
+        let (mut min_x, mut max_x, mut min_y) = (i32::MAX, i32::MIN, i32::MAX);
+        for f in 1..2000 {
+            e.rand = (f as u8).wrapping_mul(37) ^ 0x5A;
+            e.step(&lvl, &p0, f);
+            let (x, y) = e.px();
+            min_x = min_x.min(x);
+            max_x = max_x.max(x);
+            min_y = min_y.min(y);
+            // The links stay about the post.
+            for l in e.chain.links {
+                assert!((l.0 as i32 - post.0).abs() <= CHOMP_REACH + 8 && (l.1 as i32) <= post.1 + 1, "f{f} link {l:?} at {x}");
+            }
+        }
+        assert!(min_x >= post.0 - CHOMP_REACH - 8 && max_x <= post.0 + CHOMP_REACH + 8, "{min_x}..{max_x} about {}", post.0);
+        assert!(min_y >= post.1 - CHOMP_RISE - 8, "{min_y}");
+        assert_eq!(e.chain.lunges, 1, "with the player 0x60 px or more away it only bounces");
+        let p = player_at(8 * 16 + 0x30);
+        for f in 2000..3000 {
+            e.rand = (f as u8).wrapping_mul(37) ^ 0x5A;
+            e.step(&lvl, &p, f);
+        }
+        assert!(e.chain.lunges > 3, "near, it lunges again and again");
+        // Hurts only; fire bursts on it (0x0816A516[0x89] = 0x1201).
+        let (ex, ey) = e.px();
+        assert_eq!(e.contact(&Player::spawn(ex, ey + 4 - 16)), Contact::HurtPlayer);
+        assert_eq!(e.fireball_hit((ex + 4, ey + 4), 1, false), Some(false));
+        // Drawn from OBJ VRAM: the head's two halves, then four links.
+        let spr = e.chain_chomp_sprites((ex - 0x70, ey - 0x80), 0);
+        assert_eq!(spr.len(), 6);
+        assert!(spr[2..].iter().all(|o| o.tile == CHOMP_LINK_TILE));
     }
 }

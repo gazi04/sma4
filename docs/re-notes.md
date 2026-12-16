@@ -3371,3 +3371,50 @@ waits out the text and leaves for the airship.
 * Port: `enemies::FIRE_SNAKE`, `Enemy::step_fire_snake`, `trail` (world px instead of the
   screen-relative buffer), `snake_sparks`, `spark_hits`, `fire_snake_sprites`. Not ported:
   the 4-slot limit, the 0xF3 knock-out, the knocked-out script (it falls like any enemy).
+
+## Chain Chomp (type 0x89, World 2-5: level 0x18B)
+* World 2-5 is map node 40 of World 2 (the "5" panel, map row 7, col 16): level 0x18B
+  (tileset 9, 160x27; junction 0x18C), list 0xC6: four 0x89 (cols 9, 25, 52, 154, all row
+  25, each on a wood block), six red Koopas 0x6D, four Goombas 0x72, goal 0x41. Its dark
+  sand gaps (cols 41-44) are plain pits (metatile 0x80): in mGBA Mario falls in and stops
+  at y 488 as in the port. No quicksand here.
+* Init 0x08070B4C: the four links' x / y pixels live in the object block at 0xCD4, 0xCF2,
+  0xD10, 0xD2E / 0xD4C, 0xD6A, 0xD88, 0xDA6 (+ slot * 2), all starting at the spawn pixel;
+  +0x4A = x (the post), +0x46 / +0x48 = x -/+ 0x2C, +0x45 = y low byte, +0x35:+0x43 = y -
+  0x38. +0x1A stays 0 (facing left).
+* Main 0x08071600: draw 0x08071050 first (so last frame's state), then unless paused
+  (0xBD1): contact 0x080493AC, off-screen 0x0804A1A8, facing from vx 0x0804A204, +0x3C + 1,
+  +0x3B + 1, +0x17 = +0x3B >> 3 & 1, then phase 0x0816F590[+0x3A] (registered with
+  `--ptr-tables 0816f590 3`):
+  * 0 (0x080710F8) when +0x23 = 0: d = |player x - x| low byte (0x08049F48 -> 0x03003AE3);
+    i = d >> 4 if d < 0x40, else random & 3; +0x3E = i; vy = 0x0816F584[i] (E0 C0 D0 B0),
+    vx = 0x0816F588[i] (50 30 40 20) toward the player; +0x23 = 0x28; phase 1; +0x1C + 1,
+    and at 0x32 0x08070BF8 frees it (type 0x4F; not ported).
+  * 1 (0x08071340): while +0x23 runs and x in [+0x46, +0x48) and y below +0x35:+0x43:
+    move 0x08070CC0; then 0x0807120C (+0x3B + 2; the links evenly spaced between it and
+    the post: (post - x) / 4 and (post y - y) / 5 by 0x080711B0, truncated). Time up: +0x23
+    = random & 0x3F | 0x20, phase 2, vy 0, vx 8 toward the post.
+  * 2 (0x080713F0): near = (d + 0x60) & 0xFF < 0xC0: +0x3B + 1, and if +0x23 = 0 back to
+    phase 0 (+0x3F = 0). Otherwise move, vy + 3; after the first landing (+0x3F) each
+    link's y + 2 while below the post's y low byte. Landing (post y <= y low byte): snap
+    0x08045384, vy 0, a landing faster than 0x27 bounces (vy 0xE8, +0x3C = 0); +0x3E = 0
+    near / 3 far; unless +0x3C & 0x0816F58C[near] (1F / 0F), vx = 0x0816F58E[near] (10 /
+    20) toward the post; random & 0xD5 == 0 stops it; at the box's edge (by +0x1A) it is
+    turned back and moved once more.
+* Move 0x08070CC0: y by vy, x by vx (0x08049E80 / 0x08049DE0, the pixel steps in 0xBD2);
+  link k follows by the same step while it is more than 0x0816F580[+0x3E] (0C 0A 0A 08) px
+  behind the one ahead in x (moving left: ahead <= link - gap), 0x0816F57C (03 0D 08 0D)
+  in y; the first that does not stops the rest.
+* Draw: head by 0x080484D4 (two 8x16 at (x, y + 1), tiles 0x90 0x91 / 0x92 0x93 by +0x17,
+  swapped and h-flipped facing right, palette 5, priority 1); links 0x08070F60 while (y -
+  camera + 0x40) < 0x100: each an 8x16 at (link + 4), tile 0x96, priority 1, palette 5,
+  or (0x03003CF6 >> 1) & 3 from 0x2F lunges on, the post's link first (in front).
+* Tables: 0x0816A2BB[0x89] = 9, 0x0816A516 = 0x1201 (box 1; fire-proof; only hurts),
+  0x0816A770 = 5.
+* Checked in Unicorn: all four of 2-5's 0x89, the ROM's init and main next to
+  `Enemy::step` for 3000 frames each with the player at four paths (random byte fed to
+  both): x, y with subpixels, speeds, +0x23, phase, the four links, and the six OAM entries
+  equal on every frame.
+* Port: `enemies::CHAIN_CHOMP`, `Chomp` (`Enemy::chain`), `step_chain_chomp`,
+  `chomp_set_up` / `chomp_lunge` / `chomp_bounce` / `chomp_move`, `chain_chomp_sprites`.
+  Not ported: breaking loose after 0x32 lunges (type 0x4F).

@@ -1485,6 +1485,10 @@ impl Game {
         for e in self.enemies.iter().filter(|e| e.kind == enemies::GREEN_CHEEP) {
             self.obj_sprites.extend(e.green_cheep_sprites(camera));
         }
+        // Chain Chomps (0x08071050): drawn from the level's OBJ VRAM.
+        for e in self.enemies.iter().filter(|e| e.kind == enemies::CHAIN_CHOMP) {
+            self.obj_sprites.extend(e.chain_chomp_sprites(camera, self.frame));
+        }
         // Fire Snakes (0x08047400, 0x0806FDC8): drawn from the level's OBJ VRAM.
         for e in self.enemies.iter().filter(|e| e.kind == enemies::FIRE_SNAKE) {
             self.obj_sprites.extend(e.fire_snake_sprites(camera, self.frame));

@@ -57,7 +57,8 @@ be re-run (the level magic is now `SMA4LV1A`).
 | 48 | World 2-1: the Pile Driver Micro-Goombas | committed, `2c0412e` |
 | 49 | World 2-2: the Green Cheep Cheeps | committed, `f997c82` |
 | 50 | World 2-1 and 2-3: the Fire Snakes | committed, `d319164` |
-| 51 | World 2-4; backgrounds line up in a taller window | not committed |
+| 51 | World 2-4; backgrounds line up in a taller window | committed, `4a446bf` |
+| 52 | World 2-5: the Chain Chomp | not committed |
 | 54 | World 2's fortress: spikes and munchers by tileset class | committed, `7ddabc2` |
 
 `fbf9330` referenced code that was not committed (`spade`, `title`, `FortressSheet` /
@@ -941,6 +942,21 @@ The parallax is now worked out from the GBA screen's camera and continued around
   no gaps. The 0x77 on 2-4's row 10 swims in the air above the camera in the ROM too
   (x 350 -> 288, y 160-168). `cargo test --workspace` passes.
 
+### 52. World 2-5: the Chain Chomp
+World 2-5 is level 0x18B, the "5" panel. Its four Chain Chomps (type 0x89) sit chained to
+wood blocks: one lunges at Mario when he comes near, its chain stretching behind, then
+bounces about the post until the next lunge. Touching it hurts; fire only bursts on it.
+
+- `sma4-core/src/enemies.rs`: `CHAIN_CHOMP`, the `Chomp` state (`Enemy::chain`: phase,
+  counters, post, four links, what the draw shows), `step_chain_chomp` with the three
+  phases of 0x0816F590 and the link drag 0x08070CC0, `chain_chomp_sprites` (draw
+  0x08071050 as OAM entries), contact (hurts only) and fire-proof; a test.
+- `sma4-core/src/lib.rs`: the Chomps' sprites into `obj_sprites`.
+- `docs/re-notes.md` ("Chain Chomp"), `docs/world2.md`, `README.md`, `CLAUDE.md`.
+- Checked in Unicorn: all four Chomps, 3000 frames, four player paths: position, speeds,
+  timer, phase, links and OAM equal on every frame. In mGBA 2-5's dark sand gaps are
+  plain pits (Mario falls in there too). `cargo test --workspace` passes.
+
 ### 54. World 2's fortress: spikes and munchers by tileset class
 The desert fortress (0x18E / 0x18F, tileset 9) is class 8, not World 1's class 1, and its
 spikes are other tiles (0x7E / 0x7D, not 0xE3 / 0xE2). Standing on spikes now hurts in any
@@ -985,6 +1001,7 @@ in every class; the crushing ceiling's spikes use the class's tiles.
 - Audio: no music. Off the screen a positioned effect follows the driver's measured gain
   but not its per-sample rounding (error 0.06 median, ~0.3 at volume 0x08, below the
   first measured volume).
+- The Chain Chomp never breaks loose (after 0x32 lunges the ROM frees it as type 0x4F).
 - Maps: Worlds 3-8's levels are not extracted (World 2's are, group 47, most of its
   enemies not ported: `docs/world2.md`); Worlds 5 and 8 don't scroll (their own
   vertical scheme), nor does any map vertically.
