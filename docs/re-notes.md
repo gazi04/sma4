@@ -3257,3 +3257,32 @@ waits out the text and leaves for the airship.
   `shatter_grab_blocks`), from the decompile, with tests (pull-out, puff, wall break, a
   cannonball against it). Drawn with the level's metatile 0x32; its four pieces are drawn
   as a brick's (projectile 0x13 itself is not ported).
+
+## Pile Driver Micro-Goomba (type 0x6B, World 2-1: level 0x189, list 0xC5)
+* World 2-1 is map node (row 5, col 4) of World 2: level 0x189 (junction 0x18A), list 0xC5,
+  with nine 0x6B, three Fire Snakes 0x59 (not ported), a red Koopa 0x6D, Goombas 0x72 and
+  two Piranha Plants 0xA0. (0x18B, list 0xC6, is the unnumbered desert level.)
+* Init 0x0804381C is an empty routine: speeds 0. Main 0x08051A08 (type table 0x08168AB8):
+  state 2 and objects not paused (0x03007848 + 0xBD1): 0x0804A1C0 (off-screen removal);
+  +0x3A == 0: with +0x23 == 0 and 0x08049F48's pixel difference ((player x - x) >> 8, low
+  byte 0x03003AE3) + 0x30 < 0x60, +0x3A = 0x28; else +0x3A - 1, and at 0: speed byte +0x12 =
+  0xA0, +0x23 = 0x70, +0x10 = 0x0816E4F6[side] (0x10 player right / 0xF0 left). Then
+  0x08049DE0 (x) and 0x08049E80 (y) by the old speeds, then its own gravity: v < 0x70 ->
+  v + |v| >> 4 + 1 (v < 0) or v + v >> 2 + 1, else 0x70. Probes 0x08045DF4 (+0x13): bit 3
+  (ceiling) -> speed 1; bit 2 (floor) -> sound 0x6B at its screen x if speed > 0x1F,
+  0x08045384 (snap, speed 0) and +0x10 = 0; bits 0-1 (wall) -> 0x0804A028. Draw 0x08051904.
+  Paused: draw only. Any other state: 0x080518F8 -> 0x080518A8(obj, 4): sound 0x5D, state 0,
+  four pieces 0x080517F8 (projectile 0x13, like the grab block).
+* Tables: 0x0816A2BB[0x6B] = 9 (probe class 8, bit 0: a stomp knocks it out with sound 0x7F,
+  state 6), 0x0816A89D = 9, 0x0816A516 = 0x020C (box 0x08169F44[0x0C] = dx 1, w 14, dy -2,
+  h 13; bit 0x200: fireballs burst), 0x0816A770 = 0x20 (palette 0).
+* Draw (run in Unicorn on 2-1's OBJ VRAM): the brick is two 8x16 OBJs side by side, tiles
+  0xC6 / 0xC7 (0x0816B4A0[0x6B], frame 0, via 0x0804821C), palette 0, priority 1, 1 px
+  below the object. While +0x3A != 0 or rising, both are raised by 0x0816E4F8[+0x3A >> 3]
+  (1 0 2 4 5 2) / 0x0816E4F8[2], and an 8x8 OBJ after them (behind) shows the Micro-Goomba:
+  tile 0x16F, palette 1, at (x + 4, y + 7), h-flipped while 0x03003CF6 bit 4 is set.
+* Checked in Unicorn: each of 2-1's nine 0x6B run by the ROM's main next to `Enemy::step`
+  for 700 frames with the player passing by: x, y (subpixels), both speed bytes and +0x3A equal on every frame.
+* Port: `enemies::PILE_DRIVER`, `Enemy::step_pile_driver`, `Enemy::pile_driver_sprites`
+  (drawn through `Game::obj_sprites` from the level's OBJ bank); knocked out it becomes
+  `shattered` the next frame and `Game::shatter_grab_blocks` breaks it.

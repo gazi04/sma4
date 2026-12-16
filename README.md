@@ -305,7 +305,12 @@ drifts right off the screen (re-run `sma4-extract` for its art). World 9 shows i
 WARP ZONE!" sign and the world numbers over its pipes, and each pipe leads to its world's map (Worlds 2-8), which starts with its "WORLD n" panel;
 maps wider than the screen scroll by half a screen when Mario stands near an edge. World
 2's levels load and can be walked through (the desert's sand floor included), but most of
-their enemies are not ported yet (see `docs/world2.md`). Spikes hurt Mario where he
+their enemies are not ported yet (see `docs/world2.md`). In World 2-1 the Pile Driver
+Micro-Goombas sit among the bricks looking like bricks: with Mario within three tiles
+across, one lifts its brick (the Micro-Goomba's feet show), then hops at him with a thud
+when it lands hard, and rests a while before the next hop. Stomped, or hit by the tail, a
+shell or the star, it breaks into four pieces like a brick; fireballs only burst on it
+(`--level 189`). Spikes hurt Mario where he
 stands on them (with one foot on safe ground he is spared) and munchers hurt in any
 level; World 2's fortress (`--level 18e`) has its own spikes. Worlds 3-8's levels are not
 extracted: entering one leaves you on the map. After a life lost in

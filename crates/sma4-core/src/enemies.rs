@@ -64,6 +64,9 @@ pub const BOOMERANG_BRO: u16 = 0x82;
 pub const HAMMER_BRO: u16 = 0x81;
 /// Dry Bones (the mini-fortress; init 0x0804EFD4, main 0x0806EDE8, contact 0x0806EE40).
 pub const DRY_BONES: u16 = 0x3F;
+/// Pile Driver Micro-Goomba (World 2-1): a Micro-Goomba under a brick that hops at the
+/// player (init 0x0804381C does nothing; main 0x08051A08, draw 0x08051904).
+pub const PILE_DRIVER: u16 = 0x6B;
 /// Enemy-list type of the Goomba pipe opening to the right (types >= 0x190 are
 /// generators, 0x0804B768 -> 0x0804B460: generator kind = type - 0x18F = 6).
 pub const GOOMBA_PIPE: u16 = 0x195;
@@ -80,7 +83,8 @@ pub const FIRE_PIRANHA: u16 = 0xA4;
 /// 0xA5 / 0xA7 and the red Venus Fire Trap 0xA6 are not ported yet).
 pub const PIRANHA_TYPES: [u16; 4] = [PIRANHA, RED_PIRANHA, CEILING_PIRANHA, FIRE_PIRANHA];
 /// Enemy types implemented so far.
-pub const SUPPORTED: [u16; 15] = [
+pub const SUPPORTED: [u16; 16] = [
+    PILE_DRIVER,
     WALKER,
     KOOPA,
     RED_KOOPA,
@@ -278,6 +282,32 @@ const DRY_BONES_FRAME_MASK: u32 = 8;
 const DRY_BONES_COLLAPSE_FRAMES: [u8; 9] = [8, 1, 2, 3, 3, 3, 3, 3, 2];
 const DRY_BONES_COLLAPSE_TIMES: [u8; 9] = [2, 0x10, 0x0A, 6, 6, 6, 6, 0xFF, 0x0A];
 const DRY_BONES_COLLAPSE: u8 = 9;
+/// Pile Driver (main 0x08051A08): with its hop timer +0x23 at 0 and the player within
+/// 0x30 px across (0x08049F48's pixel difference, low byte, + 0x30 < 0x60) it counts +0x3A
+/// down from 0x28; at 0 it hops: speed byte 0xA0 up, 0x0816E4F6[side] = 0x10 / -0x10 toward
+/// the player, +0x23 = 0x70 (counted down by the object loop 0x08044AF0).
+const PILE_DRIVER_REACH: u8 = 0x30;
+const PILE_DRIVER_WAIT: u8 = 0x28;
+const PILE_DRIVER_HOP: i32 = -0x60 * 16;
+const PILE_DRIVER_ACROSS: i32 = 0x10 * 16;
+const PILE_DRIVER_REST: u8 = 0x70;
+/// Its own gravity: below 0x70 the speed byte v becomes v + |v| / 16 + 1 rising, v + v / 4
+/// + 1 falling; from 0x70 it stays 0x70.
+const PILE_DRIVER_MAX_FALL: i8 = 0x70;
+/// Landing faster than this plays sound 0x6B (from its screen x).
+const PILE_DRIVER_THUD_SPEED: i8 = 0x1F;
+pub const PILE_DRIVER_SOUND: u8 = 0x6B;
+/// Contact box 0x08169F44[0x0816A516[0x6B] & 0x3F] (0x020C: box 0x0C, fire-proof bit 0x200).
+const PILE_DRIVER_BOX: (i32, i32, i32, i32) = (1, 14, -2, 13);
+/// Draw 0x08051904 (checked in Unicorn on 2-1's OBJ VRAM): the brick is two 8x16 OBJs,
+/// tiles 0xC6 / 0xC7 (0x0816B4A0[0x6B] frame 0, 0x0804821C), palette 0, 1 px below the
+/// object; the Micro-Goomba (8x8, tile 0x16F, palette 1, h-flipped while frame counter bit 4
+/// is set) sits at (4, 7) behind it, shown only while the brick is lifted: during the count
+/// by 0x0816E4F8[+0x3A >> 3] px, while rising by 0x0816E4F8[2].
+const PILE_DRIVER_TILES: [u16; 2] = [0xC6, 0xC7];
+const PILE_DRIVER_GOOMBA_TILE: u16 = 0x16F;
+const PILE_DRIVER_LIFT: [i32; 6] = [1, 0, 2, 4, 5, 2];
+const PILE_DRIVER_RISING_LIFT: i32 = 2;
 /// Fireball knockout (0x0808B2F0): speed 0xCC up, 0x0C across in the fireball's direction;
 /// the box of Goombas and Koopas (0x0816A516[type] = 1 -> 0x08169F44[1]: dx 1, w 13, dy 2,
 /// h 8).
@@ -415,6 +445,8 @@ pub struct Enemy {
     /// Went into or out of the water this frame (0x0804A224): the game makes the splash,
     /// and a bubble when it was falling in.
     pub splash: Option<bool>,
+    /// Pile Driver: landed hard this frame (sound `PILE_DRIVER_SOUND`).
+    pub thud: bool,
 }
 
 /// What touching an enemy did this frame.
@@ -473,8 +505,9 @@ impl Enemy {
             kind,
             x: x * SUB,
             y: y * SUB,
-            // The Bro's init (0x08068E80) leaves the speed at 0.
-            vx: if is_bro(kind) { 0 } else { toward(player, x * SUB) * WALK_SPEED },
+            // The Bro's init (0x08068E80) and the Pile Driver's (0x0804381C) leave the speed
+            // at 0.
+            vx: if is_bro(kind) || kind == PILE_DRIVER { 0 } else { toward(player, x * SUB) * WALK_SPEED },
             vy: 0,
             state: EnemyState::Walking,
             age: 0,
@@ -521,6 +554,7 @@ impl Enemy {
             rand: 0,
             in_water: false,
             splash: None,
+            thud: false,
         }
     }
 
@@ -579,6 +613,7 @@ impl Enemy {
             rand: 0,
             in_water: false,
             splash: None,
+            thud: false,
         }
     }
 
@@ -623,6 +658,7 @@ impl Enemy {
         self.dropped = None;
         self.thrown = None;
         self.splash = None;
+        self.thud = false;
         match self.state {
             EnemyState::Squished(t) => {
                 self.state = EnemyState::Squished(t - 1);
@@ -634,6 +670,14 @@ impl Enemy {
             EnemyState::Walking if self.kind == MICRO_PARAGOOMBA => self.step_micro_paragoomba(level, player),
             EnemyState::Walking if self.kind == BOOMERANG_BRO => self.step_bro(level, player, frame),
             EnemyState::Walking if self.kind == HAMMER_BRO => self.step_hammer_bro(level, player, frame),
+            EnemyState::Walking if self.kind == PILE_DRIVER => self.step_pile_driver(level, player),
+            // Main 0x08051A08 in any other state (knocked out: state 6) breaks it into four
+            // pieces (0x080518F8 -> 0x080518A8, sound 0x5D) and frees the slot; the game
+            // makes the pieces (`shattered`).
+            EnemyState::Dead if self.kind == PILE_DRIVER => {
+                self.shattered = true;
+                return true;
+            }
             EnemyState::Walking if self.kind == DRY_BONES => {
                 // 0x0804F318: move and fall, reverse at walls; 0x0806ED1C sets the speed.
                 let landed = self.move_and_turn(level);
@@ -728,6 +772,90 @@ impl Enemy {
             }
         }
         self.px().1 < level.pixel_height() + TILE_PX
+    }
+
+    /// Pile Driver main 0x08051A08 (state 2, objects not paused): the hop count (+0x3A),
+    /// then x += speed (0x08049DE0), y += speed (0x08049E80), its gravity, and the probes
+    /// 0x08045DF4: a ceiling sets the speed byte to 1, the floor snaps it (0x08045384) and
+    /// stops it across (playing sound 0x6B when the speed byte was above 0x1F), a wall
+    /// turns it (0x0804A028).
+    fn step_pile_driver(&mut self, level: &Level, player: &Player) {
+        // +0x23 is counted down by the object loop before the main.
+        self.hop_timer = self.hop_timer.saturating_sub(1);
+        if self.wait == 0 {
+            // 0x08049F48: (player x - x) >> 8, its low byte (0x03003AE3).
+            let frame_x = player.frame().0 * SUB + player.x.rem_euclid(SUB);
+            let dx = ((frame_x - self.x) >> 8) as u8;
+            if self.hop_timer == 0 && dx.wrapping_add(PILE_DRIVER_REACH) < 2 * PILE_DRIVER_REACH {
+                self.wait = PILE_DRIVER_WAIT;
+            }
+        } else {
+            self.wait -= 1;
+            if self.wait == 0 {
+                self.vy = PILE_DRIVER_HOP;
+                self.hop_timer = PILE_DRIVER_REST;
+                self.vx = toward(player, self.x) * PILE_DRIVER_ACROSS;
+            }
+        }
+        self.x += self.vx;
+        let old_bottom = self.px().1 + SIZE;
+        self.y += self.vy;
+        let v = (self.vy / 16) as i8;
+        let v = if v >= PILE_DRIVER_MAX_FALL {
+            PILE_DRIVER_MAX_FALL
+        } else if v < 0 {
+            v.wrapping_add((v.unsigned_abs() >> 4) as i8).wrapping_add(1)
+        } else {
+            v.wrapping_add(v >> 2).wrapping_add(1)
+        };
+        self.vy = v as i32 * 16;
+        if self.vy < 0 && self.ceiling(level) {
+            self.vy = 16;
+        }
+        let hard = (self.vy / 16) as i8 > PILE_DRIVER_THUD_SPEED;
+        if self.land(level, old_bottom) {
+            self.thud = hard;
+            self.vx = 0;
+        }
+        let (px, py) = self.px();
+        let dx = if self.vx > 0 { WALL_PROBE.2 } else { WALL_PROBE.1 };
+        if self.vx != 0 && level.at((px + dx).div_euclid(TILE_PX), (py + WALL_PROBE.0).div_euclid(TILE_PX)) == TileKind::Solid {
+            self.vx = -self.vx;
+            self.facing_right = !self.facing_right;
+        }
+    }
+
+    /// The OBJ entries of a Pile Driver's draw (0x08051904), at the camera `camera`; brick
+    /// first (the lower OAM entries, in front).
+    pub fn pile_driver_sprites(&self, camera: (i32, i32), frame: u32) -> Vec<crate::obj::ObjSprite> {
+        use crate::obj::ObjSprite;
+        let (x, y) = self.px();
+        let (sx, sy) = (x - camera.0, y - camera.1);
+        // 0x0804821C: only while x + 0x20 is on the 0x120 px band.
+        if self.state != EnemyState::Walking || !(-0x20..0x100).contains(&sx) {
+            return Vec::new();
+        }
+        let lift = if self.vy < 0 {
+            Some(PILE_DRIVER_RISING_LIFT)
+        } else if self.wait != 0 {
+            Some(PILE_DRIVER_LIFT[(self.wait >> 3) as usize])
+        } else {
+            None
+        };
+        let tall = |x: i32, tile: u16| ObjSprite { x, y: sy + 1 - lift.unwrap_or(0), tile, shape: 2, prio: 1, ..ObjSprite::default() };
+        let mut out = vec![tall(sx, PILE_DRIVER_TILES[0]), tall(sx + 8, PILE_DRIVER_TILES[1])];
+        if lift.is_some() {
+            out.push(ObjSprite {
+                x: sx + 4,
+                y: sy + 7,
+                tile: PILE_DRIVER_GOOMBA_TILE,
+                pal: 1,
+                prio: 1,
+                hflip: frame & 0x10 != 0,
+                ..ObjSprite::default()
+            });
+        }
+        out
     }
 
     /// 0x0806ED9C: the heap of bones, then up again facing the player.
@@ -1503,8 +1631,8 @@ impl Enemy {
             let bh = if matches!(self.kind, RED_PIRANHA | CEILING_PIRANHA) { RED_PLANT_BOX_H } else { PLANT_BOX_H };
             return ex + dx < x + w && x < ex + dx + bw && ey + dy < y + h && y < ey + dy + bh;
         }
-        if is_bro(self.kind) {
-            let (dx, bw, dy, bh) = BRO_BOX;
+        if is_bro(self.kind) || self.kind == PILE_DRIVER {
+            let (dx, bw, dy, bh) = if self.kind == PILE_DRIVER { PILE_DRIVER_BOX } else { BRO_BOX };
             return ex + dx < x + w && x < ex + dx + bw && ey + dy < y + h && y < ey + dy + bh;
         }
         ex + 2 < x + w && x < ex + SIZE - 2 && ey + 2 < y + h && y < ey + SIZE
@@ -1568,7 +1696,7 @@ impl Enemy {
                         self.was_para = true;
                     }
                     // 0x08048B3C, 0x0816A2BB[type] bit 0: knocked out (state 6, sound 0x7F).
-                    BOOMERANG_BRO | HAMMER_BRO | crate::ship::BULLET_BILL => {
+                    BOOMERANG_BRO | HAMMER_BRO | PILE_DRIVER | crate::ship::BULLET_BILL => {
                         self.state = EnemyState::Dead;
                         self.vx = 0;
                         self.vy = 0;
@@ -1676,6 +1804,8 @@ impl Enemy {
             (dx, w, dy, if matches!(self.kind, RED_PIRANHA | CEILING_PIRANHA) { RED_PLANT_BOX_H } else { PLANT_BOX_H })
         } else if is_bro(self.kind) {
             BRO_BOX
+        } else if self.kind == PILE_DRIVER {
+            PILE_DRIVER_BOX
         } else {
             FIRE_BOX
         };
@@ -1686,7 +1816,8 @@ impl Enemy {
         }
         // 0x0816A516[0x78] = 0x201: Bullet Bills are fire-proof too. Hammers (type 2) knock
         // them out all the same (none has bit 0x400).
-        if !hammer && matches!(self.kind, BUZZY | DRY_BONES | crate::ship::BULLET_BILL) {
+        // 0x0816A516[0x6B] = 0x20C: the Pile Driver too.
+        if !hammer && matches!(self.kind, BUZZY | DRY_BONES | PILE_DRIVER | crate::ship::BULLET_BILL) {
             return Some(false);
         }
         if self.is_plant() {
@@ -3195,4 +3326,63 @@ mod tests {
         assert!(matches!(e.state, EnemyState::Puff(_)));
     }
 
+    #[test]
+    fn pile_driver_waits_0x28_frames_near_the_player_then_hops_toward_him() {
+        let lvl = level();
+        let far = player_at(2 * TILE_PX);
+        let mut e = Enemy::spawn(&enemy(PILE_DRIVER, 10), &far);
+        run(&mut e, &lvl, &far, 30);
+        assert_eq!((e.vx, e.vy, e.wait), (0, 0, 0), "too far: it stays put");
+        assert!(e.pile_driver_sprites((0, 0), 0).len() == 2, "a brick alone");
+        // 0x20 px to the left: inside the 0x30 px reach.
+        let near = player_at(10 * TILE_PX - 0x20);
+        e.step(&lvl, &near, 0);
+        assert_eq!(e.wait, PILE_DRIVER_WAIT);
+        let sprites = e.pile_driver_sprites((0, 0), 0);
+        assert_eq!(sprites.len(), 3, "the Micro-Goomba peeks out");
+        assert_eq!(sprites[0].y, e.px().1 + 1 - 2, "lifted by 0x0816E4F8[5]");
+        for _ in 1..PILE_DRIVER_WAIT {
+            e.step(&lvl, &near, 0);
+            assert_eq!(e.vy, 0);
+        }
+        e.step(&lvl, &near, 0);
+        // The hop's speed byte 0xA0 became 0xA0 + 6 + 1 after the move.
+        assert_eq!(e.vy, (-0x60 + 6 + 1) * 16);
+        assert_eq!(e.vx, -PILE_DRIVER_ACROSS);
+        let y0 = 6 * TILE_PX;
+        let mut top = y0;
+        let mut frames = 0;
+        let mut thud = false;
+        while frames < 200 {
+            e.step(&lvl, &near, 0);
+            top = top.min(e.px().1);
+            thud |= e.thud;
+            frames += 1;
+            if e.vy == 0 && e.vx == 0 {
+                break;
+            }
+        }
+        assert!(thud, "a hard landing plays sound 0x6B");
+        assert_eq!(e.px().1, y0, "back on the floor");
+        assert!(top < y0 - 2 * TILE_PX, "{top}");
+        // +0x23 = 0x70: it rests before the next count.
+        e.step(&lvl, &near, 0);
+        assert_eq!(e.wait, 0);
+    }
+
+    #[test]
+    fn a_stomped_pile_driver_shatters_and_fire_only_bursts_on_it() {
+        let lvl = level();
+        let p0 = far_player();
+        let mut e = Enemy::spawn(&enemy(PILE_DRIVER, 8), &p0);
+        e.step(&lvl, &p0, 0);
+        let (ex, ey) = e.px();
+        assert_eq!(e.fireball_hit((ex + 4, ey + 4), 1, false), Some(false));
+        let player = Player::spawn(ex, ey + 4 - 16);
+        assert_eq!(e.contact(&player), Contact::Stomped);
+        assert_eq!(e.state, EnemyState::Dead);
+        assert!(!e.shattered);
+        e.step(&lvl, &p0, 1);
+        assert!(e.shattered, "0x080518F8 the next frame");
+    }
 }

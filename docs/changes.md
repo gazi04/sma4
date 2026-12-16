@@ -49,11 +49,13 @@ be re-run (the level magic is now `SMA4LV1A`).
 | 40 | The P-switch shakes the screen, pressed by the ROM's foot probes | committed, `1ac60cf` |
 | 41 | The map card's flip: its priority checked | committed, `869e532` |
 | 42 | A shaken-off Micro-Goomba flies off to a random side | committed, `e466141` |
-| 43 | Sound pan and volume by position | not committed |
-| 44 | The item's palette checked: nothing to port | not committed |
-| 45 | The music box | not committed |
-| 46 | Walls: the stop a frame later, and 1-1's push-out | not committed |
-| 47 | World 2's levels extracted; the tilesets' own pre-fill | not committed |
+| 43 | Sound pan and volume by position | committed, `f5f033a` |
+| 44 | The item's palette checked: nothing to port | committed, `a6bf66b` |
+| 45 | The music box | committed, `2f12340` |
+| 46 | Walls: the stop a frame later, and 1-1's push-out | committed, `8e2c739` |
+| 47 | World 2's levels extracted; the tilesets' own pre-fill | committed, `7d353be` |
+| 48 | World 2-1: the Pile Driver Micro-Goombas | not committed |
+| 54 | World 2's fortress: spikes and munchers by tileset class | committed, `7ddabc2` |
 
 `fbf9330` referenced code that was not committed (`spade`, `title`, `FortressSheet` /
 `CHEST_SHEET`); groups 1-3 supplied it, so `HEAD` builds again.
@@ -855,6 +857,27 @@ enemies are not ported yet (`docs/world2.md`).
   the other tilesets' pre-fills (Toad House, throne room rows 25-26, sky rooms, airship).
   The airship deck's debug start (`--level 205`) loses a life in 150 idle frames with the
   old and the new extraction alike.
+
+### 48. World 2-1: the Pile Driver Micro-Goombas
+World 2-1 (level 0x189) has its Pile Driver Micro-Goombas: bricks that, with Mario within
+three tiles across, lift to show a Micro-Goomba's feet, hop at him, land with a thud and
+rest before the next hop. Stomped, or hit by the tail, a shell, a slide or the star, one
+breaks into four pieces; fireballs only burst on it. 2-1's Fire Snakes are next.
+
+- `sma4-core/src/enemies.rs`: `PILE_DRIVER` (0x6B) in `SUPPORTED`; `step_pile_driver` (main
+  0x08051A08: the 0x28-frame count, the hop, its own gravity, ceiling / floor / wall
+  probes, `thud`), `pile_driver_sprites` (draw 0x08051904 as OAM entries), its contact box
+  0x08169F44[0x0C], fire-proof; knocked out it is `shattered` the next frame; two tests.
+- `sma4-core/src/lib.rs`: the stomp's knock-out sound 0x7F, the landing sound 0x6B, its
+  OAM entries in `obj_sprites` (drawn by `sma4-bevy` from the level's OBJ bank; no new
+  assets, no re-extraction).
+- `docs/re-notes.md` ("Pile Driver Micro-Goomba"), `docs/world2.md` (2-1 is 0x189; the map
+  sprite item closed), `README.md`, `CLAUDE.md` (2-1's level id).
+- Checked in Unicorn: all nine of 2-1's 0x6B, the ROM's main next to the port for 700
+  frames each with the player walking by: x / y with subpixels, both speeds and the count
+  equal on every frame. The draw's OAM entries were read off the ROM's draw on 2-1's OBJ
+  VRAM. `cargo test --workspace` passes. Not compared: the pieces (drawn as a brick's, as
+  for the grab block), and a whole run of 2-1 in mGBA.
 
 ### 54. World 2's fortress: spikes and munchers by tileset class
 The desert fortress (0x18E / 0x18F, tileset 9) is class 8, not World 1's class 1, and its

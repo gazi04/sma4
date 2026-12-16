@@ -1477,6 +1477,10 @@ impl Game {
             self.statue_burst = None;
         }
         self.obj_sprites.extend(burst);
+        // Pile Drivers (0x08051904): drawn from the level's OBJ VRAM.
+        for e in self.enemies.iter().filter(|e| e.kind == enemies::PILE_DRIVER) {
+            self.obj_sprites.extend(e.pile_driver_sprites(camera, self.frame));
+        }
         // A `COIN_LIVES` Advance Coin's reward (0x08076DF4).
         self.obj_sprites.extend(self.advance_coins.iter().filter_map(|c| c.reward_sprite()));
     }
@@ -2612,6 +2616,10 @@ impl Game {
         });
         self.step_carried(b_held);
         for e in &self.enemies {
+            // 0x08051A08: a Pile Driver landing hard, from its screen x.
+            if e.thud {
+                self.sounds.push_at(enemies::PILE_DRIVER_SOUND, e.px().0 - camera.0);
+            }
             if let Some(falling) = e.splash {
                 // 0x0804A224: slots 1 and 2 in turn.
                 self.splash_turn = self.splash_turn.wrapping_add(1);
@@ -2818,6 +2826,10 @@ impl Game {
                 // Stomps (0x08048B3C) and kicks from above (0x08048E58) score the chain.
                 Contact::Stomped => {
                     self.sounds.push_at(sound::STOMP, ex);
+                    // 0x08048B3C: 0x0816A2BB[type] bit 0 knocks it out (sound 0x7F).
+                    if e.kind == enemies::PILE_DRIVER {
+                        self.sounds.push_at(sound::KICK, ex);
+                    }
                     self.player.vy = enemies::STOMP_BOUNCE;
                     self.player.on_ground = false;
                     let (x, y) = e.px();
