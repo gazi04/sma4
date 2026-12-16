@@ -316,9 +316,12 @@ Four sparks trail behind it along the path its head took. The head and the spark
 hurt, and fireballs only burst on it. In World 2-2 (`--level 5b`) Green Cheep Cheeps swim
 to and fro across the pools, bobbing up and down, and turn at the ends of their stretch or
 at a wall; touching one hurts, even from above, and a fireball knocks it out (2-2's other
-fish and plants are not ported yet). Spikes hurt Mario where he
+fish and plants are not ported yet). World 2-4 (`--level 190`) has every enemy in place.
+Spikes hurt Mario where he
 stands on them (with one foot on safe ground he is spared) and munchers hurt in any
-level; World 2's fortress (`--level 18e`) has its own spikes. Worlds 3-8's levels are not
+level; World 2's fortress (`--level 18e`) has its own spikes. In a window taller or wider than the GBA screen, the far
+scenery lines up with the level as it does on the GBA, and continues past the screen's
+edges. Worlds 3-8's levels are not
 extracted: entering one leaves you on the map. After a life lost in
 the airship, the map's airship flies to another spot; walk onto it to board it again (the
 iris closes and you are thrown up onto its deck, without the throne room). Not ported: Worlds 5 and

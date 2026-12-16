@@ -56,7 +56,8 @@ be re-run (the level magic is now `SMA4LV1A`).
 | 47 | World 2's levels extracted; the tilesets' own pre-fill | committed, `7d353be` |
 | 48 | World 2-1: the Pile Driver Micro-Goombas | committed, `2c0412e` |
 | 49 | World 2-2: the Green Cheep Cheeps | committed, `f997c82` |
-| 50 | World 2-1 and 2-3: the Fire Snakes | not committed |
+| 50 | World 2-1 and 2-3: the Fire Snakes | committed, `d319164` |
+| 51 | World 2-4; backgrounds line up in a taller window | not committed |
 | 54 | World 2's fortress: spikes and munchers by tileset class | committed, `7ddabc2` |
 
 `fbf9330` referenced code that was not committed (`spade`, `title`, `FortressSheet` /
@@ -920,6 +921,25 @@ burst on it. This also finishes 2-1's enemies (its three Fire Snakes).
   speeds equal on every frame, the sparks' OAM positions equal to the port's. `cargo test
   --workspace` passes. Not ported: the 4-slot trail limit, the knock-out on tile 0xF3, the
   knocked-out script. Not compared: a whole run of 2-1 / 2-3 in mGBA.
+
+### 51. World 2-4; backgrounds line up in a taller window
+World 2-4 is level 0x190, the "4" panel. Every enemy type in it was already ported; the 0x77
+was the last, in group 49. Compared with the real game in mGBA, the desert's dunes sat
+about 28 px too high, with a dark band and a light-blue strip above the ground. Every
+level's background had the same fault whenever the window shows more than the GBA screen.
+The parallax is now worked out from the GBA screen's camera and continued around it.
+
+- `sma4-bevy/src/level.rs`: `sync_background` takes the BG2 / BG3 scroll from
+  `Game::camera()` (plus the shake as before) and anchors it at the GBA screen's
+  top-left, not the window's; `spawn_wrapped` covers the whole view from any anchor (the
+  room-set `bg_scroll` path uses it too).
+- `docs/world2.md` (2-4 is 0x190, map row 1, col 18; checked in mGBA), `CLAUDE.md`
+  (the backgrounds' anchor), `README.md`.
+- Checked in mGBA: 2-4 entered from the fortress node with 0x190 poked in. At the start,
+  BG2's y shadow 0x0300375C = 212 at camera y 272 (= the port's y - y / 4 + 8), and the
+  dunes now sit where the ROM draws them. Shots of 1-1, 1-5, 1-5's sky room and 2-2 show
+  no gaps. The 0x77 on 2-4's row 10 swims in the air above the camera in the ROM too
+  (x 350 -> 288, y 160-168). `cargo test --workspace` passes.
 
 ### 54. World 2's fortress: spikes and munchers by tileset class
 The desert fortress (0x18E / 0x18F, tileset 9) is class 8, not World 1's class 1, and its

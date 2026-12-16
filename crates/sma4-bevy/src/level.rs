@@ -863,19 +863,23 @@ fn far_scroll(camera: (i32, i32), mode: u8, bg2_y: i32) -> (i32, i32) {
     }
 }
 
-/// An image repeated every `w` x `h` px (the BG wraps) to cover the view, its pixel
-/// (hofs, vofs) at the view's top-left (`left`, `top`).
+/// An image repeated every `w` x `h` px (the BG wraps) to cover the view whose top-left
+/// is `corner`, with its pixel (hofs, vofs) at `anchor`.
 #[allow(clippy::too_many_arguments)]
 fn spawn_wrapped(
     commands: &mut Commands,
     image: &Handle<Image>,
     (w, h): (i32, i32),
-    (left, top): (i32, i32),
+    anchor: (i32, i32),
     (hofs, vofs): (i32, i32),
+    corner: (i32, i32),
     view: Vec2,
     z: f32,
 ) {
-    let (x0, y0) = (left - hofs.rem_euclid(w), top - vofs.rem_euclid(h));
+    // A copy's top-left lands on anchor - scroll (mod the size); start at the one at or
+    // left of / above the view's corner.
+    let x0 = corner.0 - (corner.0 - (anchor.0 - hofs)).rem_euclid(w);
+    let y0 = corner.1 - (corner.1 - (anchor.1 - vofs)).rem_euclid(h);
     let (nx, ny) = ((view.x as i32) / w + 2, (view.y as i32) / h + 2);
     for i in 0..nx {
         for j in 0..ny {
@@ -918,19 +922,24 @@ fn sync_background(
     // room that sets the scroll itself gives it for the GBA screen's top-left.
     if let Some((hofs, vofs)) = game.0.bg_scroll {
         let (cx, cy) = game.0.camera();
-        spawn_wrapped(&mut commands, &image, (size, size), (cx - size, cy - size), (hofs, vofs), view, Z_BACKGROUND);
+        spawn_wrapped(&mut commands, &image, (size, size), (cx, cy), (hofs, vofs), (left, top), view, Z_BACKGROUND);
         return;
     }
-    // The far layers mostly do not shake (BG2 / BG3 scroll from 0x0300375C, without
-    // 0x03003768; scene 0x12's clouds use BG1's shaken y): their scroll is the unshaken
-    // view's, drawn at the shaken view.
-    let still = if matches!(art.scroll, BackgroundScroll::Clouds) { top } else { top - game.0.shake_y };
-    let scroll = background_scroll((left, still), art.scroll);
-    spawn_wrapped(&mut commands, &image, (size, size), (left, top), scroll, view, Z_BACKGROUND);
+    // The scroll comes from the GBA screen's camera and is anchored at its top-left, so a
+    // view wider or taller than the GBA's continues the layer around it (the parallax
+    // factors applied to the bigger view's own corner would shift it by a fraction of the
+    // extra rows). The far layers mostly do not shake (BG2 / BG3 scroll from 0x0300375C,
+    // without 0x03003768; scene 0x12's clouds use BG1's shaken y): their scroll is the
+    // unshaken camera's, drawn at the shaken one.
+    let (gx, gy) = game.0.camera();
+    let shaken = gy + game.0.shake_y;
+    let still = if matches!(art.scroll, BackgroundScroll::Clouds) { shaken } else { gy };
+    let scroll = background_scroll((gx, still), art.scroll);
+    spawn_wrapped(&mut commands, &image, (size, size), (gx, shaken), scroll, (left, top), view, Z_BACKGROUND);
     if let Some(far) = &art.far {
         let (w, h) = (sma4_assets::FAR_BACKGROUND_W as i32, sma4_assets::FAR_BACKGROUND_H as i32);
         let z = if far.front { Z_FAR_FRONT } else { Z_FAR_BEHIND };
-        spawn_wrapped(&mut commands, &far.image, (w, h), (left, top), far_scroll((left, still), far.mode, scroll.1), view, z);
+        spawn_wrapped(&mut commands, &far.image, (w, h), (gx, shaken), far_scroll((gx, still), far.mode, scroll.1), (left, top), view, z);
     }
 }
 
