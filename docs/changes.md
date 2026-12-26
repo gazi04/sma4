@@ -1056,6 +1056,79 @@ frame, as on the GBA, instead of being stuck there until he dies.
 - Known: `--level 18f` starts with another camera than the door's (0x110), so its blocks
   swing elsewhere; enter through 0x18E's door.
 
+### 58. World 2-2: the flying green Paratroopas
+World 2-2's three type-0x80 enemies are green Paratroopas that fly left and right: they
+speed up to 1 px a frame, hold it a while, slow down and fly back, bobbing up and down and
+facing the way they fly. Stomped, one drops its wings and walks on as a green Koopa.
+
+- `sma4-core/src/enemies.rs`: `FLYING_PARATROOPA` (0x80) in `SUPPORTED` and `is_koopa`;
+  `fly_to_and_fro` (init 0x080533C0 does nothing, main 0x08053C04); stomp, tail and slide
+  knock-outs turn it into a green Koopa (0x0816966C[0x80] = 0x6C) walking the way it
+  faced; the red Paratroopa's cells; off the screen by 0x0804A1B4's limits (0x180 / 0x80);
+  a test.
+- `sma4-bevy/src/enemies.rs`: its sheet; mirrored by its facing, not its speed's sign.
+- `sma4-extract/src/objects.rs`, `main.rs`: `objects/koopa_80.png`, drawn by 0x080539E8
+  while 2-2 is loaded (**re-extract**).
+- `docs/re-notes.md` ("Flying green Paratroopa"), `docs/world2.md`, `README.md`.
+- Checked in Unicorn: 2-2's three, the ROM's init and main next to `Enemy::step` for 1500
+  frames each: x / y with subpixels, both speeds and the facing equal on every frame.
+  `cargo test --workspace` passes. Not compared: a whole run of 2-2 in mGBA, the stomp in
+  the ROM.
+
+### 59. World 2-2: the lift that moves right
+World 2-2's wooden lift over the pool waits until Mario lands on it, then speeds up to the
+right, up to 1 px a frame, and keeps going whether he stays on or not. It never falls.
+
+- `sma4-core/src/lifts.rs`: `RIGHT_LIFT` (0x26) as a second kind of `Lift` (init
+  0x0806B82C, main 0x0806B85C; the falling lift's contact and box), `Lift::step` takes the
+  frame counter (0x03003CF6), `Lift::sprites` (draw 0x0806B310 as OAM entries); a test.
+- `sma4-core/src/enemies.rs`: the spawner hands 0x26 to the lifts.
+- `sma4-core/src/lib.rs`: passes the frame to the lifts; 0x26's OAM entries into
+  `obj_sprites` (from the level's OBJ bank, no new assets).
+- `sma4-bevy/src/enemies.rs`: the sheet-drawn lift is World 1-4's 0x36 only.
+- `docs/re-notes.md` ("Right-moving lift"), `docs/world2.md`, `README.md`.
+- Checked in Unicorn: 2-2's one, the ROM's init and main next to `Lift::step` for 600
+  frames each with three stand-on patterns: x / y with subpixels and the speed equal on
+  every frame; the draw's OAM entries equal `Lift::sprites` at six camera offsets. `cargo
+  test --workspace` passes. Not compared: the stand-on contact itself in 2-2 (it is the
+  falling lift's, checked in World 1-4), a whole run in mGBA.
+
+### 60. World 2-2: the red Venus Fire Trap
+The red Venus Fire Trap in 2-2's sand dip rises higher than the green one (0x21 px), turns
+its head toward Mario and spits fire, twice each time it comes out past World 1, like the
+green one. Fire, the tail, a shell or the star puffs it away.
+
+- `sma4-core/src/enemies.rs`: `RED_FIRE_PIRANHA` (0xA6) in `SUPPORTED` and
+  `PIRANHA_TYPES`; `is_red_plant` (reach 0x21, box 0x100A) and `is_fire_plant` cover it; a
+  test; the spawner test's unsupported example is now 0xA7.
+- `sma4-extract/src/objects.rs`, `main.rs`: `extract_fire_piranha` takes the type;
+  `objects/piranha_a6.png` rendered with 2-2 loaded (**re-extract**).
+- `sma4-bevy`: no change (it loads every `PIRANHA_TYPES` sheet).
+- `docs/re-notes.md` ("Piranha Plant"), `docs/world2.md`, `README.md`.
+- Checked in Unicorn: 2-2's one, init and main next to `Enemy::step` for 1200 frames at
+  four player places, World 2's two spits: position, phase, timer, facing, spit frames and
+  the fireballs equal on every frame. `cargo test --workspace` passes. Not compared: a
+  whole run of 2-2 in mGBA. A `--level 5b` start counts as World 1 (one spit; `docs/world2.md`
+  7h).
+
+### 61. World 2-2's coin quota: the white Toad House with the Anchor
+World 2-2's quota is 30 coins (its quota entry's row byte 0x1E), with the same reward as
+World 1-4's: the white Toad House on the map. Its chest depends on the world: the P-Wing in
+Worlds 1, 3, 5 and 7, the Anchor in Worlds 2, 4, 6 and 8, so 2-2 gives the Anchor.
+
+- `sma4-core/src/toad_house.rs`: `white_house_choice(world)` (0x0813AFA4[world]'s second
+  byte, 2 or 0x0A) replaces the constant `WHITE_HOUSE_CHOICE`; the item table runs on into
+  0x08173794 as the ROM reads it (choice 0x0A: the Anchor, it used to clamp to the last
+  item); a test.
+- `sma4-core/src/world_map.rs`: the house is entered with its world's choice.
+- `sma4-core/src/lib.rs`, `advance_coin.rs`: tests (2-2's quota entry; World 2's house:
+  29 coins nothing, 30 the house and the Anchor).
+- `docs/re-notes.md` ("Advance Coin", map reward), `docs/world2.md`, `README.md`.
+- Checked in Unicorn: 0x08009DB4 for worlds 0-7 and the chest routine 0x080A7B9C for
+  choices 1-10 with all 16 random bytes, equal to the port. `cargo test --workspace`
+  passes. Not compared: a real clear of 2-2 with 30 coins in mGBA; the coin counting itself
+  is World 1-4's (checked there).
+
 ## Documentation
 
 ### 9. Docs

@@ -93,6 +93,8 @@ const HAMMER_BRO_LEVEL: u16 = 0x4E;
 const BUZZY_LEVEL: u16 = 0x82;
 /// World 1-4 (level 0xD2), with the falling lifts and the red Paratroopa.
 const LIFT_LEVEL: u16 = 0xD2;
+/// World 2-2.
+const WORLD2_2: u16 = 0x5B;
 /// World 1's mini-fortress (level 0x1CB) and its other area (0x1CC).
 const FORTRESS_LEVEL: u16 = 0x1CB;
 const FORTRESS_ROOMS: u16 = 0x1CC;
@@ -208,6 +210,11 @@ fn run(args: &Args) -> Result<(), String> {
         }
         if id == FORTRESS_ROOMS {
             objects::extract_fortress_chest(&rom, &mut m, &args.out).map_err(|e| e.0)?;
+        }
+        // World 2-2's flying Paratroopas and red Venus Fire Trap, with 2-2's graphics.
+        if id == WORLD2_2 {
+            objects::extract_flying_paratroopa(&rom, &mut m, &args.out).map_err(|e| e.0)?;
+            objects::extract_fire_piranha(&rom, &mut m, &args.out, objects::RED_FIRE_PIRANHA).map_err(|e| e.0)?;
         }
         // World 1-4 loads the lift's graphics.
         if id == LIFT_LEVEL {

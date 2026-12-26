@@ -53,7 +53,7 @@ struct EnemySprite;
 fn load_art(mut commands: Commands, dir: Res<crate::AssetDir>, mut images: ResMut<Assets<Image>>) {
     let mut art = HashMap::new();
     art.insert(enemies::WALKER, load_cells(&walker_path(&dir.0), 16, 16, &mut images));
-    for kind in [enemies::KOOPA, enemies::RED_KOOPA, enemies::PARATROOPA, enemies::RED_PARATROOPA, enemies::BUZZY] {
+    for kind in [enemies::KOOPA, enemies::RED_KOOPA, enemies::PARATROOPA, enemies::RED_PARATROOPA, enemies::FLYING_PARATROOPA, enemies::BUZZY] {
         art.insert(kind, load_cells(&koopa_path(&dir.0, kind), KOOPA_CELL_W, KOOPA_CELL_H, &mut images));
     }
     for kind in [enemies::PARAGOOMBA, enemies::MICRO_PARAGOOMBA] {
@@ -256,7 +256,8 @@ fn sync_enemies(
     // Lifts: the object's position at LIFT_ORIGIN in the cell.
     if let Some(image) = art.0.get(&sma4_core::lifts::LIFT).and_then(|c| c.first()) {
         let ((w, h), (ox, oy)) = (sma4_assets::LIFT_CELL, sma4_assets::LIFT_ORIGIN);
-        for l in &game.0.lifts {
+        // World 2-2's lifts come from the level's OBJ bank (`Game::obj_sprites`).
+        for l in game.0.lifts.iter().filter(|l| l.kind == sma4_core::lifts::LIFT) {
             let (x, y) = l.px();
             let (cx, cy) = (x - ox + w as i32 / 2, y - oy + h as i32 / 2);
             commands.spawn((EnemySprite, Sprite::from_image(image.clone()), Transform::from_xyz(cx as f32, -(cy as f32), Z_ENEMY)));
@@ -300,7 +301,10 @@ fn sync_enemies(
             (x + 8, y + 8)
         } else {
             // Koopa art faces left; walking right mirrors it (0x080539E8 shifts the head).
-            sprite.flip_x = e.is_koopa() && e.state == EnemyState::Walking && e.vx > 0;
+            // The flying Paratroopa faces by +0x1A (kept while its speed passes 0).
+            sprite.flip_x = e.is_koopa()
+                && e.state == EnemyState::Walking
+                && if e.kind == enemies::FLYING_PARATROOPA { e.facing_right } else { e.vx > 0 };
             let (w, h) = (KOOPA_CELL_W as i32, KOOPA_CELL_H as i32);
             // The Bro's cells sit BRO_RAISE px higher (its body hangs below its y).
             let raise = if enemies::is_bro(kind) { sma4_assets::BRO_RAISE } else { 0 };

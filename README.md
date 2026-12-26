@@ -315,8 +315,12 @@ Mario. Sometimes one drops straight through the ledge it lands on, down to the n
 Four sparks trail behind it along the path its head took. The head and the sparks both
 hurt, and fireballs only burst on it. In World 2-2 (`--level 5b`) Green Cheep Cheeps swim
 to and fro across the pools, bobbing up and down, and turn at the ends of their stretch or
-at a wall; touching one hurts, even from above, and a fireball knocks it out (2-2's other
-fish and plants are not ported yet). World 2-4 (`--level 190`) has every enemy in place.
+at a wall; touching one hurts, even from above, and a fireball knocks it out. Green
+Paratroopas fly left and right over and through the pools, bobbing as they go; stomp one
+and it walks on as a Koopa. A wooden lift over the first pool waits for Mario, then carries
+him off to the right, speeding up to a steady glide. In a sand dip a red Venus Fire Trap
+rises higher than the green one, watches Mario and spits fire at him, twice each time it
+comes out. World 2-4 (`--level 190`) has every enemy in place.
 In World 2-5 (`--level 18b`) Chain Chomps are chained to wood blocks: one lunges at
 Mario when he comes close, its four links stretching behind it, then bounces about its
 post until the next lunge. It only hurts, and fireballs burst on it. It never breaks loose
@@ -385,7 +389,9 @@ white Toad House on the map, on the spot Mario cleared before 1-4, with its own 
 as it appears (the game's sound 9, extracted from your ROM); it sways like the Hammer
 Bro. Walking onto it closes the iris on Toad's shop ("Hello! You found my shop of strange
 and wonderful things!") with one chest holding a P-Wing (item 8); afterwards the house is
-gone and does not come back in that world (checked in mGBA).
+gone and does not come back in that world (checked in mGBA). World 2-2 has a quota of 30
+coins with the same reward; World 2's white house (like those of Worlds 4, 6 and 8) holds
+an Anchor instead.
 Its art is extracted from your ROM (re-run `sma4-extract` for Toad's shop message). Not
 ported: the coin ship that other quotas leave.
 Debug: `--level d2` starts World 1-4 (`--spawn-col` puts Mario ahead of the scroll);

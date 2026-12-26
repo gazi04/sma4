@@ -538,6 +538,12 @@ mod tests {
     }
 
     #[test]
+    fn world_2_2_quota_is_30_coins_for_the_white_house() {
+        // List 0x6B's first record: 0x1A8 at col 0, row byte 0x1E.
+        assert_eq!(quota(&EnemySpawn { kind: QUOTA, col: 0, row: 0x1E, ..Default::default() }), (30, 1));
+    }
+
+    #[test]
     fn world_1_4_quota_is_44_coins() {
         let (q, kind) = quota(&EnemySpawn { kind: QUOTA, col: 1, row: 44, ..Default::default() });
         assert_eq!((q, kind), (44, 1));

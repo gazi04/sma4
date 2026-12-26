@@ -604,7 +604,7 @@ pub fn extract_piranhas(
             .map_err(|e| ExtractError(e.to_string()))?;
         println!("  piranha {kind:#x}: {} frames", poses.len());
     }
-    extract_fire_piranha(rom, m, out_dir)?;
+    extract_fire_piranha(rom, m, out_dir, FIRE_PIRANHA)?;
     extract_fireball(rom, m, out_dir)?;
     extract_player_hammer(m, out_dir)
 }
@@ -689,10 +689,15 @@ const PLAYER_Y_BYTE: u32 = PLAYER_SCRATCH + 5;
 const ABOVE: u8 = 0;
 const BELOW: u8 = 0xA0;
 
-fn extract_fire_piranha(
+/// The red Venus Fire Trap 0xA6 (World 2-2): the same draw and cells, palette
+/// 0x0816A770[0xA6] = 1; rendered with 2-2 loaded.
+pub const RED_FIRE_PIRANHA: u16 = 0xA6;
+
+pub fn extract_fire_piranha(
     rom: &Rom,
     m: &mut Machine,
     out_dir: &std::path::Path,
+    kind: u16,
 ) -> Result<(), ExtractError> {
     use sma4_assets::{FIRE_PIRANHA_LOOKS, PIRANHA_FRAMES, fire_piranha_cell, piranha_path};
     let mut bytes = Vec::new();
@@ -729,7 +734,7 @@ fn extract_fire_piranha(
         .iter()
         .zip(&globals)
         .map(|(b, g)| Pose {
-            kind: FIRE_PIRANHA,
+            kind,
             state: 2,
             draw: FN_DRAW_PIRANHA,
             bytes: b,
@@ -737,9 +742,9 @@ fn extract_fire_piranha(
         })
         .collect();
     oam::render(m, rom.bytes(), &poses)?
-        .write_png(&piranha_path(out_dir, FIRE_PIRANHA))
+        .write_png(&piranha_path(out_dir, kind))
         .map_err(|e| ExtractError(e.to_string()))?;
-    println!("  piranha {FIRE_PIRANHA:#x}: {} frames", poses.len());
+    println!("  piranha {kind:#x}: {} frames", poses.len());
     Ok(())
 }
 
@@ -1902,8 +1907,24 @@ pub fn extract_lift(rom: &Rom, m: &mut Machine, out_dir: &std::path::Path) -> Re
     Ok(())
 }
 
+/// World 2-2's flying green Paratroopa (0x80, main 0x08053C04): the red one's cells, drawn
+/// by 0x080539E8 straight (the walker draw 0x08053664 sends types >= 0x7A to 0x080480F8)
+/// in its own palette (0x0816A770[0x80] & 7 = 2), with 2-2's graphics.
+const FN_DRAW_KOOPA: u32 = 0x0805_39E8;
+pub fn extract_flying_paratroopa(rom: &Rom, m: &mut Machine, out_dir: &std::path::Path) -> Result<(), ExtractError> {
+    let bytes: Vec<[(u32, u8); 2]> = (0..RED_PARATROOPA_CELLS).map(|k| [(0x17, ((2 * k) >> 3) & 1), (0x3A, 2 * k)]).collect();
+    let poses: Vec<Pose> =
+        bytes.iter().map(|b| Pose { kind: FLYING_PARATROOPA, state: 2, draw: FN_DRAW_KOOPA, bytes: b, globals: &[] }).collect();
+    oam::render(m, rom.bytes(), &poses)?
+        .write_png(&koopa_path(out_dir, FLYING_PARATROOPA))
+        .map_err(|e| ExtractError(e.to_string()))?;
+    println!("  flying paratroopa");
+    Ok(())
+}
+
 const RED_PARATROOPA: u16 = 0x6F;
 const RED_PARATROOPA_CELLS: u8 = 8;
+const FLYING_PARATROOPA: u16 = 0x80;
 
 
 /// One Koopa-like sheet (walk 0 / 1, shell, waking shell, spin 0-3) for `kind`; also the

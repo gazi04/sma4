@@ -986,7 +986,7 @@ impl WorldMap {
                             x: self.x,
                             tileset: TOAD_HOUSE_TILESET,
                             level: crate::toad_house::WHITE_HOUSE,
-                            enemies: 0x8000 | (crate::toad_house::WHITE_HOUSE_CHOICE as u16) << 8,
+                            enemies: 0x8000 | (crate::toad_house::white_house_choice(self.world) as u16) << 8,
                         });
                         self.phase = MapPhase::Entering(IRIS_START);
                         self.sounds.play_all(&sound::MAP_ENTER);

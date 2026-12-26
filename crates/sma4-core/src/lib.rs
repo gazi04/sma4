@@ -1583,6 +1583,10 @@ impl Game {
         for e in self.enemies.iter().filter(|e| e.kind == enemies::GREEN_CHEEP) {
             self.obj_sprites.extend(e.green_cheep_sprites(camera));
         }
+        // World 2-2's lifts (0x0806B310): drawn from the level's OBJ VRAM.
+        for l in self.lifts.iter().filter(|l| l.kind == lifts::RIGHT_LIFT) {
+            self.obj_sprites.extend(l.sprites(camera));
+        }
         // A `COIN_LIVES` Advance Coin's reward (0x08076DF4).
         self.obj_sprites.extend(self.advance_coins.iter().filter_map(|c| c.reward_sprite()));
     }
@@ -2666,11 +2670,11 @@ impl Game {
             self.spawn_fortress(&s);
         }
         self.lifts.extend(self.spawner.take_lifts().iter().map(lifts::Lift::spawn));
-        let (camera, level_h) = (self.camera(), self.level.pixel_height());
+        let (camera, level_h, frame) = (self.camera(), self.level.pixel_height(), self.frame);
         let player = &mut self.player;
         player.riding = None;
         self.lifts.retain_mut(|l| {
-            let (alive, contact) = l.step(player, camera, level_h);
+            let (alive, contact) = l.step(player, camera, level_h, frame);
             // 0x030038C5: the object the player stands on, for the crouch (0x0809F0F4).
             if contact.standing {
                 player.riding = Some(l.speed());
@@ -3705,6 +3709,62 @@ mod tests {
         let map = g.world_map.as_ref().unwrap();
         assert!(!map.objects.has(map_objects::WHITE_HOUSE) && !g.white_house);
         assert_eq!(((map.y, map.x), map.tile(4, 1)), ((0x20, 0x40), 0x00));
+    }
+
+    /// World 2-2's quota (30 coins, kind 1): the white house too, but World 2's chest
+    /// choice 0x0A (0x0813AFA4[1] = 0x0813AFA2) gives the Anchor.
+    #[test]
+    fn world_2_2s_quota_gives_the_white_house_and_the_anchor() {
+        use toad_house::{TOAD, WHITE_HOUSE};
+        let mut g = Game::new();
+        let mut map = world_map::tests::world1();
+        map.world = 1;
+        (map.y, map.x) = (0x20, 0x40);
+        map.clear_here();
+        (map.y, map.x) = (0x20, 0x80);
+        g.world_map = Some(map);
+        let (quota, kind) = advance_coin::quota(&sma4_assets::EnemySpawn { kind: advance_coin::QUOTA, col: 0, row: 0x1E, ..Default::default() });
+        (g.coin_reward, g.coin_quota) = (kind, quota);
+        g.level_coins = 29;
+        g.finish_level();
+        assert!(!g.world_map.as_ref().unwrap().objects.has(map_objects::WHITE_HOUSE), "29 of 30");
+        let map = g.world_map.as_mut().unwrap();
+        map.white_house_given = false;
+        (map.y, map.x) = (0x20, 0x40);
+        map.clear_here();
+        (map.y, map.x) = (0x20, 0x80);
+        g.level_coins = 30;
+        g.finish_level();
+        let map = g.world_map.as_mut().unwrap();
+        assert!(map.objects.has(map_objects::WHITE_HOUSE));
+        (map.y, map.x) = (0x20, 0x40);
+        for _ in 0..300 {
+            g.step(Buttons::empty());
+        }
+        assert_eq!((g.pending_house.take(), g.house_choice), (Some(WHITE_HOUSE), Some(0x0A)));
+        let (w, h) = (16, 27);
+        let mut m = vec![SKY; w * h];
+        m[24 * w..25 * w].fill(0x53);
+        for y in 22..24 {
+            m[y * w + 6..y * w + 9].fill(0x81);
+        }
+        let list = [sma4_assets::EnemySpawn { kind: TOAD, col: 0x0D, row: 0x13, ..Default::default() }];
+        g.enter_map_house(Level::new(w, h, m, TEST_SOLIDITY, BlockRules::default()).with_start_camera_y(h as i32 * TILE_PX - SCREEN_H as i32), &list, vec![0x10, 0xFF]);
+        for _ in 0..toad_house::ARRIVAL_FREEZE {
+            g.step(Buttons::empty());
+        }
+        g.player = Player::spawn(0x70 + 2, 24 * TILE_PX - 16);
+        for _ in 0..10 {
+            g.step(Buttons::empty());
+        }
+        g.step(Buttons::B);
+        let mut frames = 0;
+        while g.screen == Screen::Level {
+            g.step(Buttons::empty());
+            frames += 1;
+            assert!(frames < 500);
+        }
+        assert_eq!(g.inventory.as_slice(), [inventory::ANCHOR]);
     }
 
     /// mGBA, World 1's spade: A at frame 0, the iris on Toad's room starts growing at frame

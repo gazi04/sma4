@@ -51,17 +51,33 @@ pub const HIDDEN_CHOICE: u8 = 1;
 pub const MAP_HOUSE: u16 = 0x102;
 /// The white Toad House a coin quota leaves on the map (map object 10, 0x08009DB4): World
 /// 1-8's level 0x106 (0x0813AF90[world]) with the map houses' list 0x0816BA4C, whose Toad
-/// (kind 1) speaks message 2 there (+1: entered from a map object, 0x03003AF7), and chest
-/// choice 2 (mGBA: 0x03003CAF = 2 once loaded) -> item 8.
+/// (kind 1) speaks message 2 there (+1: entered from a map object, 0x03003AF7), and the
+/// chest choice `white_house_choice`.
 pub const WHITE_HOUSE: u16 = 0x106;
-pub const WHITE_HOUSE_CHOICE: u8 = 2;
+/// 0x08009DB4 points 0x03003B10 at 0x0813AFA4[world] = 0x0813AFA0 (Worlds 1, 3, 5, 7) or
+/// 0x0813AFA2 (2, 4, 6, 8), and the level start 0x08017170 takes the chest choice
+/// 0x03003CAF from its second byte (+0x03003CAE from the first, 0): 2 (the P-Wing; mGBA,
+/// World 1: 0x03003CAF = 2 once loaded) or 0x0A (the Anchor, World 2-2's house).
+const WHITE_HOUSE_CHOICES: [u8; 2] = [2, 0x0A];
+
+/// The white Toad House's chest choice in world `world` (0x03002A69, 0-based).
+pub fn white_house_choice(world: u8) -> u8 {
+    WHITE_HOUSE_CHOICES[(world & 1) as usize]
+}
 /// Toad's kind in a house entered from a map object (0x0806E2B8: +1 with 0x03003AF7).
 pub const MAP_OBJECT_TOAD: u8 = 1;
 
 /// Chest items (0x080A7B9C): choice c, index c - 1; from index 5 on, the index is
-/// 0x08173794[index] + 0x08173775[0x03003879 & 0xF]; item = 0x08173785[index].
+/// 0x08173794[index] + 0x08173775[0x03003879 & 0xF]; item = 0x08173785[index] (+1 in the
+/// ROM, whose item numbers start at 1 there). The item table runs on into 0x08173794's:
+/// choice 10 (index 9 -> 0x11 + 0..2) reads 0x08173796..98 = 0x0A, the Anchor.
 const ITEM_RANDOM: [u8; 16] = [0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2, 0];
-const ITEMS: [u8; 15] = [0x0C, 0x08, 0x04, 0x05, 0x06, 0x04, 0x05, 0x06, 0x01, 0x02, 0x03, 0x04, 0x02, 0x03, 0x05];
+/// 0x08173785..0x0817379D: the items, then 0x08173794's ten bytes.
+const ITEMS: [u8; 25] = [
+    0x0C, 0x08, 0x04, 0x05, 0x06, 0x04, 0x05, 0x06, 0x01, 0x02, 0x03, 0x04, 0x02, 0x03, 0x05, //
+    0x02, 0x03, 0x0A, 0x0A, 0x0A, 0x05, 0x08, 0x0B, 0x0E, 0x11,
+];
+/// 0x08173794 (= `ITEMS[15..]`).
 const ITEM_BASE: [u8; 10] = [0x02, 0x03, 0x0A, 0x0A, 0x0A, 0x05, 0x08, 0x0B, 0x0E, 0x11];
 
 /// 0x080A7B9C: the chest's item for chest choice `choice` and the random byte 0x03003879.
@@ -454,6 +470,11 @@ mod tests {
         assert_eq!(chest_item(7, 0x5A), 2);
         let got: Vec<u8> = (0..16).map(|r| chest_item(7, r)).collect();
         assert_eq!(got, [1, 2, 3, 1, 2, 3, 1, 2, 3, 1, 2, 3, 1, 2, 3, 1]);
+        // The white houses: the P-Wing in odd worlds, the Anchor in even ones (World 2-2).
+        assert_eq!(chest_item(white_house_choice(0), 0x5A), inventory::P_WING);
+        for r in 0..16 {
+            assert_eq!(chest_item(white_house_choice(1), r), inventory::ANCHOR);
+        }
     }
 
     #[test]

@@ -1140,7 +1140,19 @@ Object tables: init 0x08168604[type], main 0x08168AB8[type] (state 2), state han
 0x0816948C[state]. 1-1 has 0xA2 (red, col 22), 0xA0 (green, col 112), 0xA4 (col 116).
 SMB3 numbering: A0/A1 green, A2/A3 red, A4/A5 green fire, A6/A7 red Venus Fire Trap; odd
 types hang from the ceiling (init: y + 8/16, +0x1A = 0x80). Flags 0x0816E56E[type] -> +0x1D
-(bit 0 ceiling, bit 7 spits fire). Ported: 0xA0, 0xA2, 0xA4.
+(bit 0 ceiling, bit 7 spits fire). Ported: 0xA0, 0xA2, 0xA3, 0xA4, 0xA6.
+* 0xA6, the red Venus Fire Trap (World 2-2: level 0x5B, col 38, row 25, in a sand dip):
+  init 0x08055184 = 0x080550DC with 0x21 (the red plants' reach), flags 0x80 (spits, not
+  ceiling), box 0x0816A516[0xA6] = 0x100A (the red plants'), palette 0x0816A770 = 1; the
+  phase timer is 0x60 (0x08055914: type >= 0xA4). Nothing else in the main, the handlers
+  or the spit 0x08055938 tests the type. Checked in Unicorn: init and main next to
+  `Enemy::step` for 1200 frames at four player places with 0x03002A69 = 1 (World 2: two
+  spits, timers 0x40 / 0x10): position, phase, timer, facing, every spit's frame and the
+  fireball's position and speeds equal. Harness notes: the main sets +0x14 = 1 while
+  hidden and the object loop clears it (an on-screen object); without that 0x0808C950
+  (0x08049D00: +0x1B | +0x14) refuses the slot; 0x080A39EC's OAM index 0x03003B20 counts
+  down per call and must be reset each frame; the fireball's slot shows as +0x0E = 5.
+  Sheet `objects/piranha_a6.png`, rendered with 2-2 loaded.
 * List row = the pipe's top row; init 0x080550DC: x + 8 (centred on the 2-column pipe),
   home y +0x35:+0x3A = y, reach +0x3F = 0x19 (A0/A4) / 0x21 (A2/A6), +0x1C = reach - 16.
 * Phase +0x3B & 3 through 0x0816E61C (ceiling plants use phase + 2 for the hidden test):
@@ -1741,9 +1753,17 @@ area switch (0x03003CA0 = 3).
     iris (map modes 0x12-0x15, 42 frames of 0x13) and 0x08135B2C[10] = 0x08009DB4: level
     0x0813AF90[world] (0x106 in Worlds 1-8, 0x200 in World 9), tileset 7. Loaded: list
     0x0816BA4C (the map houses'; Toad kind 1 + 1 for 0x03003AF7 -> message 2, "Hello! You
-    found my shop of strange and wonderful things!"), chest choice 0x03003CAF = 2 (the
-    routine writes 10, something later 2), one chest -> item 8. Mario at frame (0x18,
-    0x130).
+    found my shop of strange and wonderful things!"), one chest. Chest choice: 0x08009DB4
+    writes 0x03003CAF = 10 and 0x03003B10 = 0x0813AFA4[world] (0x0813AFA0 in Worlds 1, 3,
+    5, 7; 0x0813AFA2 in 2, 4, 6, 8); the level start 0x08017170 (tileset 7) then sets
+    0x03003CAE / 0x03003CAF from its two bytes (0, 2 or 0, 0x0A) and points 0x03003B10 at
+    the list 0x0816BA4C. Choice 2 -> item 8 (P-Wing), choice 0x0A -> item 0x0A (Anchor):
+    0x080A7B9C's index 9 -> 0x08173794[9] = 0x11 + 0x08173775[rand] (0-2), and 0x08173785
+    [0x11..0x13] runs past the 15 items into 0x08173794's bytes (0x0A each). Checked in
+    Unicorn: 0x08009DB4 for worlds 0-7, and 0x080A7B9C for choices 1-10 x 16 random bytes,
+    equal to `toad_house::white_house_choice` / `chest_item`. Mario at frame (0x18, 0x130).
+  - World 2-2's quota entry (list 0x6B's first record, col 0, row 0x1E): 30 coins, kind 1,
+    so 2-2 leaves this white house too, with the Anchor.
   - After the visit (mode 0x1C -> map sub-state 7, 0x11): sub-state 9 empties the slot;
     Mario stays on the cell, which is not marked cleared; 0x03002CDA keeps a second house
     from appearing.
@@ -1819,6 +1839,27 @@ area switch (0x03003CA0 = 3).
   against a wall). Else below: rising -> speed byte 0x10, sound 0x60.
 * Port: `sma4-core/src/lifts.rs` (the player's hitbox instead of 0x08169624's boxes).
 
+## Right-moving lift (type 0x26, World 2-2: level 0x5B, list 0x6B)
+* 2-2 has one, at (col 51, row 20), over the pool after the first hill.
+* Init 0x0806B82C (the falling lift's nudge alone): y - 2 (y & 0xFF00 == 0) or - 1; the x
+  speed stays 0.
+* Main 0x0806B85C: draw / off-screen 0x0806B46C (0x0804A1EC, draw 0x0806B310); unless
+  0xBD1: x += speed (0x08049DE0), contact 0x0806B530 (the falling lift's, box
+  0x0816A516[0x26] = 0x508 like 0x36); speed 0: + 1 when the contact says the player
+  stands on it; else + 1 on frames with 0x03003CF6 odd, up to 0x10 (1 px a frame to the
+  right), ridden or not. No y speed: it never falls.
+* Draw 0x0806B310 (via 0x08046D58: screen x, screen y + 1, palette +0x21 =
+  0x0816A770[0x26] & 7 = 6): only while screen x + 0x30 < 0x150 (u16) and 0x03003AD8 bit 0
+  is clear; six 8x16 OBJs at x + 8k, tiles 0x0816B4A0[0x26] = 0x9A, 0x9B x 4, 0x9C,
+  priority 1, no flips. 2-2's OBJ bank has a wooden block there (World 1-4's lift tiles
+  differ), so the port draws it from the level's OBJ VRAM.
+* Checked in Unicorn: the ROM's init and main next to `Lift::step` for 600 frames, stood on
+  for 1, 73 and 1 frames at different times (0x0806B530 replaced by a stub returning a RAM
+  flag; rewriting the stub's code between frames does not work, Unicorn keeps the old
+  translation): x, y with subpixels and the speed equal on every frame. The draw's six OAM
+  entries equal `Lift::sprites` at six camera offsets, both cut-off edges included.
+* Port: `lifts::RIGHT_LIFT`, `Lift::step` (its branch), `Lift::sprites`.
+
 ## Red Paratroopa (type 0x6F, init 0x080533A0, main 0x08053CDC)
 * +0x3A += 1, frame +0x17 = (+0x3A >> 3) & 1; y += speed * 16 (0x08049E80). With +0x23
   at 0: +0x3B += 1, every 4th: speed += 0x0816E578[+0x3C & 1] (1 / -1); at
@@ -1826,6 +1867,29 @@ area switch (0x03003CA0 = 3).
   Contact 0x080493AC; stomped it becomes 0x0816966C[0x6F] = 0x6D (red Koopa). Draw
   0x080539E8: Koopa body, wing tile 0x107 / 0x108 by (+0x3A + 2) & 4.
 * Checked in the emulator: the real 0x08053CDC and the port, 600 frames, same y.
+
+## Flying green Paratroopa (type 0x80, World 2-2: level 0x5B, list 0x6B)
+* 2-2's three: (col 57, row 19), (96, 19), (105, 18), in and over the pools. NES-style name
+  from its behaviour: the red Paratroopa's flight (above) on the x axis.
+* Init 0x080533C0 is `bx lr`: speed, +0x1A (facing left) and +0x12 stay 0.
+* Main 0x08053C04 (shares the red one's draw 0x080539E8 and steps 0x0816E578 / 0x0816E57A):
+  off-screen test 0x0804A1B4 = 0x0804A0C4 param 2 (0x08169DA8[2] / [3]: camera + 0x180 /
+  - 0x80); the draw; objects not paused (+0xBD1): with the x speed byte +0x10 != 0, +0x1A =
+  0x40 for > 0, 0 for < 0 (kept while it is 0); +0x3A + 1, +0x17 = (+0x3A >> 3) & 1; x, y
+  by the speeds (0x08049DE0, 0x08049E80); with +0x23 at 0: +0x3B + 1 and every 4th, +0x10
+  += 0x0816E578[+0x3C & 1] (1 / -1), at 0x0816E57A[+0x3C & 1] (0x10 / -0x10) +0x3C + 1 and
+  +0x23 = 0x30. Then, paused or not, +0x12 = 2 while +0x3A bit 5 is clear, else -2 (the bob,
+  used next frame). Contact 0x080493AC.
+* Tables: 0x0816A516[0x80] = 1 (the Koopas' box), 0x0816A770 = 0x32 (the green
+  Paratroopa's palette), 0x0816966C = 0x6C: stomped (0x08048B3C: type, +0x12 = 0) it is a
+  green Koopa; the Koopa main 0x08053704 sets the speed from +0x1A, so it walks the way it
+  last faced. Type 0x6F (the red one) has main 0x08053CDC, init 0x080533A0.
+* Checked in Unicorn: 2-2's three, the ROM's init and main next to `Enemy::step` for 1500
+  frames each: x, y with subpixels, both speeds and the facing equal on every frame.
+* Port: `enemies::FLYING_PARATROOPA`, `Enemy::fly_to_and_fro`; sheet `objects/koopa_80.png`
+  (the red one's cells in 0x80's palette, extracted with 2-2 loaded). The sheet must be
+  drawn by 0x080539E8 itself: the walker draw 0x08053664 sends types >= 0x7A to
+  0x080480F8, which scrambles the pieces.
 
 ## Goal card and course clear (object type 0x41)
 The level ends at the roulette card from the enemy list (1-1: type 0x41 at col 0xA8, row
@@ -3322,7 +3386,8 @@ waits out the text and leaves for the airship.
 ## Green Cheep Cheep (type 0x77, World 2-2: level 0x5B, list 0x6B)
 * World 2-2 is map node (row 1, col 8) of World 2 (the "2" panel): level 0x5B (tileset 3,
   slopes, pools; goal room 0x192), list 0x6B: the coin quota 0x1A8, 0xCD, a Goomba 0x72,
-  0xA4, 0xA6, 0x26, five 0x77 (cols 56, 72, 85, 95, 103) and three 0x80. 0x190 has one 0x77.
+  0xA4, 0xA6, 0x26 (a lift, see "Right-moving lift"), five 0x77 (cols 56, 72, 85, 95,
+  103) and three 0x80 (see "Flying green Paratroopa"). 0x190 has one 0x77.
 * Init 0x080533C4: +0x32 + 1 (it starts in the water), speed +0x10 = 0x0816E56A[side] (8
   with the player right, -8 left; side from 0x08049F48), +0x1C = 0, turn points +0x41 =
   pixel x low byte + 0x30, +0x42 = - 0x70.

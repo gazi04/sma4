@@ -54,6 +54,9 @@ pub const PARATROOPA: u16 = 0x6E;
 pub const BUZZY: u16 = 0x70;
 /// Red Paratroopa (World 1-4): flies up and down in place (main 0x08053CDC).
 pub const RED_PARATROOPA: u16 = 0x6F;
+/// Green Paratroopa that flies to and fro (World 2-2; init 0x080533C0 does nothing, main
+/// 0x08053C04): the red one's flight on the x axis, bobbing; stomped, a green Koopa.
+pub const FLYING_PARATROOPA: u16 = 0x80;
 /// Paragoomba: hops and flutters; loses its wings when stomped.
 pub const PARAGOOMBA: u16 = 0x73;
 /// Brown Paragoomba that drops Micro-Goombas (World 1-2).
@@ -94,11 +97,16 @@ pub const RED_PIRANHA: u16 = 0xA2;
 pub const CEILING_PIRANHA: u16 = 0xA3;
 /// Green Venus Fire Trap (SMB3's 0xA4, flags 0x80): comes 0x19 px out and spits fire.
 pub const FIRE_PIRANHA: u16 = 0xA4;
-/// Types that live in a pipe and are listed at its top row (ceiling variants 0xA1 / 0xA3 /
-/// 0xA5 / 0xA7 and the red Venus Fire Trap 0xA6 are not ported yet).
-pub const PIRANHA_TYPES: [u16; 4] = [PIRANHA, RED_PIRANHA, CEILING_PIRANHA, FIRE_PIRANHA];
+/// Red Venus Fire Trap (World 2-2; init 0x08055184, flags 0x80): comes 0x21 px out and
+/// spits fire, the red plant's reach and box with the green Venus' behaviour.
+pub const RED_FIRE_PIRANHA: u16 = 0xA6;
+/// Types that live in a pipe and are listed at its top row (ceiling variants 0xA1 / 0xA5 /
+/// 0xA7 are not ported yet).
+pub const PIRANHA_TYPES: [u16; 5] = [PIRANHA, RED_PIRANHA, CEILING_PIRANHA, FIRE_PIRANHA, RED_FIRE_PIRANHA];
 /// Enemy types implemented so far.
-pub const SUPPORTED: [u16; 21] = [
+pub const SUPPORTED: [u16; 23] = [
+    RED_FIRE_PIRANHA,
+    FLYING_PARATROOPA,
     WHIRLWIND,
     ANGRY_SUN,
     CHAIN_CHOMP,
@@ -173,6 +181,8 @@ const HOP_LIFT: i32 = 16;
 /// Red Paratroopa top speed (0x0816E57A: speed byte +/-0x10) and the hold at each end.
 const FLY_SPEED: i32 = 0x10 * 16;
 const FLY_HOLD: u8 = 0x30;
+/// 0x08053C04: the flying green Paratroopa's y speed byte, +/-2 by +0x3A bit 5.
+const FLY_BOB: i32 = 2 * 16;
 /// Paragoomba (0x08053E9C): on the ground with timer +0x23 at 0, it hops (speed byte
 /// 0xF0) and counts the hop in +0x3B; the fourth is high (0xD0), resets the count and
 /// sets the timer to 0x50. Gravity is the Paratroopa's (+3 - 1).
@@ -255,6 +265,10 @@ const SLIDE_KNOCKOUT: i32 = -0x4C;
 /// two-column pipe), home y (+0x35:+0x3A) = spawn y, reach +0x3F = 0x19 / 0x21 px.
 const PLANT_X: i32 = 8;
 const PLANT_REACH: i32 = 0x19;
+/// The red plants (init 0x080550DC with 0x21: 0xA2, 0xA3, 0xA6; box 0x0816A516 = 0x100A).
+fn is_red_plant(kind: u16) -> bool {
+    matches!(kind, RED_PIRANHA | CEILING_PIRANHA | RED_FIRE_PIRANHA)
+}
 const RED_PLANT_REACH: i32 = 0x21;
 /// Each phase change (0x08055914) sets timer +0x23 to 0x30 (types below 0xA4; the
 /// fire-spitting ones wait 0x60). The object loop counts it down every frame.
@@ -801,12 +815,12 @@ impl Enemy {
             kind,
             x: x * SUB,
             y: y * SUB,
-            // The Bro's init (0x08068E80), the Pile Driver's (0x0804381C) and the Fire
-            // Snake's (0x0807037C) leave the speed at 0.
+            // The Bro's init (0x08068E80), the Pile Driver's (0x0804381C), the Fire
+            // Snake's (0x0807037C) and the flying Paratroopa's (0x080533C0) leave the speed at 0.
             vx: if kind == WHIRLWIND {
                 // 0x0806084C: toward the player, by 0x08049F48's side.
                 WIND_DRIFT[(player.frame().0 * SUB + player.x.rem_euclid(SUB) < x * SUB) as usize] as i32 * 16
-            } else if is_bro(kind) || matches!(kind, PILE_DRIVER | FIRE_SNAKE | CHAIN_CHOMP | ANGRY_SUN) { 0 } else { toward(player, x * SUB) * WALK_SPEED },
+            } else if is_bro(kind) || matches!(kind, PILE_DRIVER | FIRE_SNAKE | CHAIN_CHOMP | ANGRY_SUN | FLYING_PARATROOPA) { 0 } else { toward(player, x * SUB) * WALK_SPEED },
             vy: 0,
             state: EnemyState::Walking,
             age: 0,
@@ -835,8 +849,8 @@ impl Enemy {
             walk_acc: 0,
             walk_count: 0,
             phase: 0,
-            // 0x08070B4C leaves +0x1A at 0 (facing left).
-            facing_right: !matches!(kind, CHAIN_CHOMP | ANGRY_SUN) && toward(player, x * SUB) > 0,
+            // 0x08070B4C (and the no-op 0x080533C0) leave +0x1A at 0 (facing left).
+            facing_right: !matches!(kind, CHAIN_CHOMP | ANGRY_SUN | FLYING_PARATROOPA) && toward(player, x * SUB) > 0,
             drift: 0,
             body: 0,
             dropped: None,
@@ -894,7 +908,7 @@ impl Enemy {
             knockouts: 0,
             shattered: false,
             home_y: y,
-            reach: if matches!(kind, RED_PIRANHA | CEILING_PIRANHA) { RED_PLANT_REACH } else { PLANT_REACH },
+            reach: if is_red_plant(kind) { RED_PLANT_REACH } else { PLANT_REACH },
             chomp: 0,
             looks_right: false,
             looks_up: false,
@@ -962,13 +976,13 @@ impl Enemy {
         self.kind == CEILING_PIRANHA
     }
 
-    /// Spits fire (flags 0x0816E56E bit 7).
+    /// Spits fire (flags 0x0816E56E bit 7: 0xA4-0xA7).
     pub fn is_fire_plant(&self) -> bool {
-        self.kind == FIRE_PIRANHA
+        matches!(self.kind, FIRE_PIRANHA | RED_FIRE_PIRANHA)
     }
 
     pub fn is_koopa(&self) -> bool {
-        matches!(self.kind, KOOPA | RED_KOOPA | PARATROOPA | RED_PARATROOPA | BUZZY)
+        matches!(self.kind, KOOPA | RED_KOOPA | PARATROOPA | RED_PARATROOPA | FLYING_PARATROOPA | BUZZY)
     }
 
     /// Can hurt, be stomped or be knocked out.
@@ -1007,6 +1021,7 @@ impl Enemy {
             }
             EnemyState::Walking if self.kind == RED_KOOPA => self.walk_red(level),
             EnemyState::Walking if self.kind == RED_PARATROOPA => self.fly_up_and_down(),
+            EnemyState::Walking if self.kind == FLYING_PARATROOPA => self.fly_to_and_fro(),
             EnemyState::Walking if self.kind == PARAGOOMBA => self.step_paragoomba(level, player),
             EnemyState::Walking if self.kind == MICRO_PARAGOOMBA => self.step_micro_paragoomba(level, player),
             EnemyState::Walking if self.kind == BOOMERANG_BRO => self.step_bro(level, player, frame),
@@ -2039,6 +2054,35 @@ impl Enemy {
         }
     }
 
+    /// Flying green Paratroopa main 0x08053C04, the red one's (0x08053CDC) on the x axis:
+    /// with the speed byte +0x10 not 0, +0x1A = 0x40 (facing right) for > 0, 0 for < 0;
+    /// +0x3A counts frames; x, y += speeds (0x08049DE0, 0x08049E80); with the timer +0x23
+    /// out, every 4th frame (+0x3B) +0x10 steps by 0x0816E578[+0x3C & 1] (+1 / -1) and on
+    /// reaching 0x0816E57A[+0x3C & 1] (0x10 / -0x10) +0x3C flips and +0x23 = 0x30. Last,
+    /// the y speed byte +0x12 = 2 while +0x3A bit 5 is clear, else -2 (the bob; 0 on the
+    /// first frame, the init leaves it).
+    fn fly_to_and_fro(&mut self) {
+        if self.vx != 0 {
+            self.facing_right = self.vx > 0;
+        }
+        self.walk_count = self.walk_count.wrapping_add(1);
+        self.x += self.vx;
+        self.y += self.vy;
+        self.hop_timer = self.hop_timer.saturating_sub(1);
+        if self.hop_timer == 0 {
+            self.hops = self.hops.wrapping_add(1);
+            if self.hops & 3 == 0 {
+                let left = self.wings & 1 != 0;
+                self.vx += if left { -16 } else { 16 };
+                if self.vx == if left { -FLY_SPEED } else { FLY_SPEED } {
+                    self.wings = self.wings.wrapping_add(1);
+                    self.hop_timer = FLY_HOLD;
+                }
+            }
+        }
+        self.vy = if self.walk_count & 0x20 == 0 { FLY_BOB } else { -FLY_BOB };
+    }
+
     /// Micro-Goomba Paragoomba main 0x0805425C. The draw (body frame from +0x3A & 8, wings
     /// from +0x3C) runs before the phase handler.
     fn step_micro_paragoomba(&mut self, level: &Level, player: &Player) {
@@ -2667,7 +2711,7 @@ impl Enemy {
         let (ex, ey) = self.px();
         if self.is_plant() {
             let (dx, bw, dy) = PLANT_BOX;
-            let bh = if matches!(self.kind, RED_PIRANHA | CEILING_PIRANHA) { RED_PLANT_BOX_H } else { PLANT_BOX_H };
+            let bh = if is_red_plant(self.kind) { RED_PLANT_BOX_H } else { PLANT_BOX_H };
             return ex + dx < x + w && x < ex + dx + bw && ey + dy < y + h && y < ey + dy + bh;
         }
         if is_bro(self.kind) || matches!(self.kind, PILE_DRIVER | ANGRY_SUN) {
@@ -2684,7 +2728,7 @@ impl Enemy {
     fn overlaps(&self, player: &Player) -> bool {
         if matches!(
             self.kind,
-            WALKER | KOOPA | RED_KOOPA | PARATROOPA | RED_PARATROOPA | BUZZY | PARAGOOMBA | MICRO_PARAGOOMBA | DRY_BONES | CHAIN_CHOMP | FIRE_SNAKE | GREEN_CHEEP
+            WALKER | KOOPA | RED_KOOPA | PARATROOPA | RED_PARATROOPA | FLYING_PARATROOPA | BUZZY | PARAGOOMBA | MICRO_PARAGOOMBA | DRY_BONES | CHAIN_CHOMP | FIRE_SNAKE | GREEN_CHEEP
         ) {
             return self.touches(player);
         }
@@ -2781,6 +2825,13 @@ impl Enemy {
                         self.kind = RED_KOOPA;
                         self.vy = 0;
                     }
+                    // 0x0816966C[0x80] = 0x6C; the Koopa main 0x08053704 then takes its speed
+                    // from the facing (+0x1A bit 6), whatever the flight's speed was.
+                    FLYING_PARATROOPA => {
+                        self.kind = KOOPA;
+                        self.vy = 0;
+                        self.vx = if self.facing_right { WALK_SPEED } else { -WALK_SPEED };
+                    }
                     // 0x08048B3C: 0x0816966C[0x73] = 0x72, speed byte 0; the palette stays.
                     PARAGOOMBA => {
                         self.kind = WALKER;
@@ -2870,6 +2921,9 @@ impl Enemy {
             if self.kind == RED_PARATROOPA {
                 self.kind = RED_KOOPA;
             }
+            if self.kind == FLYING_PARATROOPA {
+                self.kind = KOOPA;
+            }
             self.state = EnemyState::Shell(SHELL_TIMER);
             self.flipped = true;
         } else {
@@ -2893,7 +2947,7 @@ impl Enemy {
         let (ex, ey) = self.px();
         let (dx, w, dy, h) = if self.is_plant() {
             let (dx, w, dy) = PLANT_BOX;
-            (dx, w, dy, if matches!(self.kind, RED_PIRANHA | CEILING_PIRANHA) { RED_PLANT_BOX_H } else { PLANT_BOX_H })
+            (dx, w, dy, if is_red_plant(self.kind) { RED_PLANT_BOX_H } else { PLANT_BOX_H })
         } else if is_bro(self.kind) {
             BRO_BOX
         } else if self.kind == PILE_DRIVER {
@@ -2929,7 +2983,7 @@ impl Enemy {
     /// speed; contact ignored for 12 frames. Paratroopas lose their wings (0x0816966C).
     fn slide_knock_out(&mut self, player: &Player) {
         match self.kind {
-            PARATROOPA => self.kind = KOOPA,
+            PARATROOPA | FLYING_PARATROOPA => self.kind = KOOPA,
             RED_PARATROOPA => self.kind = RED_KOOPA,
             _ => {}
         }
@@ -2980,7 +3034,7 @@ impl Enemy {
             (EnemyState::Walking, PARATROOPA) => ((self.age >> 2) & 3) as usize,
             // 0x08053CDC / 0x080539E8: cells by +0x3A >> 1 (body (+0x3A >> 3) & 1, wing by
             // (+0x3A + 2) & 4).
-            (EnemyState::Walking, RED_PARATROOPA) => ((self.walk_count >> 1) & 7) as usize,
+            (EnemyState::Walking, RED_PARATROOPA | FLYING_PARATROOPA) => ((self.walk_count >> 1) & 7) as usize,
             // 0x08053E9C: body frame (frame counter >> 3) & 1; 0x08053D88 wings 0x107 while
             // +0x3C bit 3 is set, else 0x108.
             (EnemyState::Walking, PARAGOOMBA) => {
@@ -3094,6 +3148,9 @@ const OFFSCREEN_RIGHT: i32 = 0x120;
 const OFFSCREEN_LEFT: i32 = 0x40;
 const OFFSCREEN_RIGHT_WIDE: i32 = 0x140;
 const OFFSCREEN_LEFT_WIDE: i32 = 0x60;
+/// 0x08169DA8[2] / [3]: the flying green Paratroopa's (0x0804A1B4).
+const OFFSCREEN_RIGHT_FAR: i32 = 0x180;
+const OFFSCREEN_LEFT_FAR: i32 = 0x80;
 /// 0x0804B768: list objects take the highest free slot from here down (0xF: goal card).
 const LIST_SLOT_TOP: u8 = 0xE;
 
@@ -3150,13 +3207,16 @@ impl Enemy {
     /// The off-screen test of the mains the port knows (0x0804A0C4 with 0x08169DA8[param]):
     /// the Goomba / Koopa / Paratroopa main 0x08053704 calls 0x0804A1A8 (param 4: the
     /// camera plus 0x140 / minus 0x60), the red Koopa 0x080538FC, red Paratroopa 0x08053CDC
-    /// and Piranha Plant 0x08055C88 mains 0x0804A1C0 (param 0: 0x120 / 0x40). mGBA, 0x59: a Venus
+    /// and Piranha Plant 0x08055C88 mains 0x0804A1C0 (param 0: 0x120 / 0x40), the flying green
+    /// Paratroopa 0x08053C04 0x0804A1B4 (param 2: 0x180 / 0x80). mGBA, 0x59: a Venus
     /// Fire Trap left behind is freed and comes back with its column.
     // TODO(re): the other mains and states (shells) have their own.
     pub fn list_leaves(&self, camera_x: i32, counter: u32) -> bool {
         let limits = match (self.state, self.kind) {
             (EnemyState::Walking, WALKER | KOOPA | PARATROOPA) => (OFFSCREEN_RIGHT_WIDE, OFFSCREEN_LEFT_WIDE),
             (EnemyState::Walking, RED_KOOPA | RED_PARATROOPA) | (EnemyState::Plant { .. }, _) => (OFFSCREEN_RIGHT, OFFSCREEN_LEFT),
+            // 0x08053C04: 0x0804A1B4 (param 2).
+            (EnemyState::Walking, FLYING_PARATROOPA) => (OFFSCREEN_RIGHT_FAR, OFFSCREEN_LEFT_FAR),
             _ => return false,
         };
         self.record.is_some() && self.leaves_by(camera_x, counter, limits)
@@ -3199,7 +3259,7 @@ impl Spawner {
         // TODO(re): other enemy types.
         let wanted = |k: &u16| {
             SUPPORTED.contains(k)
-                || [GOOMBA_PIPE, crate::goal::GOAL, crate::autoscroll::AUTOSCROLL, crate::lifts::LIFT, crate::advance_coin::COIN, crate::advance_coin::QUOTA].contains(k)
+                || [GOOMBA_PIPE, crate::goal::GOAL, crate::autoscroll::AUTOSCROLL, crate::lifts::LIFT, crate::lifts::RIGHT_LIFT, crate::advance_coin::COIN, crate::advance_coin::QUOTA].contains(k)
                 || crate::fortress::OBJECTS.contains(k)
                 || crate::ship::handles(*k)
         };
@@ -3244,7 +3304,7 @@ impl Spawner {
                 }
                 crate::goal::GOAL => goal = true,
                 crate::autoscroll::AUTOSCROLL => autoscroll = Some(s.row),
-                crate::lifts::LIFT => lifts.push(*s),
+                crate::lifts::LIFT | crate::lifts::RIGHT_LIFT => lifts.push(*s),
                 crate::advance_coin::COIN | crate::advance_coin::COIN_LIVES => advance.push(*s),
                 crate::advance_coin::QUOTA => *quota = Some(*s),
                 k if crate::fortress::OBJECTS.contains(&k) => fortress.push(*s),
@@ -3929,6 +3989,30 @@ mod tests {
         assert_eq!((e.kind, e.state), (KOOPA, EnemyState::Walking));
     }
 
+    /// 0x08053C04 (checked in Unicorn on 2-2's three, 1500 frames each): speed up to 1 px
+    /// a frame right, held 0x30 frames, back to 1 px left; the bob flips every 0x20 frames.
+    #[test]
+    fn flying_paratroopa_flies_to_and_fro() {
+        let lvl = level();
+        let p0 = far_player();
+        let mut e = Enemy::spawn(&enemy(FLYING_PARATROOPA, 8), &p0);
+        assert_eq!((e.vx, e.vy, e.facing_right), (0, 0, false), "0x080533C0 sets nothing");
+        let x0 = e.x;
+        run(&mut e, &lvl, &p0, 4 * 16);
+        assert_eq!((e.vx, e.hop_timer), (FLY_SPEED, FLY_HOLD), "+1 every 4th frame to 0x10");
+        assert!(e.facing_right && e.x > x0);
+        assert_eq!(e.vy, FLY_BOB, "+0x3A = 0x40: bit 5 clear");
+        run(&mut e, &lvl, &p0, FLY_HOLD as u32 + 4 * 16);
+        assert_eq!(e.vx, 0, "slowing down toward -0x10");
+        assert!(e.facing_right, "+0x1A kept while the speed is 0");
+        run(&mut e, &lvl, &p0, 4);
+        assert!(!e.facing_right);
+        // Stomped: a green Koopa (0x0816966C[0x80]) walking the way it faced.
+        let (ex, ey) = e.px();
+        assert_eq!(e.contact(&Player::spawn(ex, ey + 4 - 16)), Contact::Stomped);
+        assert_eq!((e.kind, e.vx, e.vy), (KOOPA, -WALK_SPEED, 0));
+    }
+
     /// Red Piranha Plant in a pipe whose top is row 6, columns 10-11.
     fn red_plant() -> Enemy {
         Enemy::spawn(&EnemySpawn { kind: RED_PIRANHA, col: 10, row: 6, ..Default::default() }, &far_player())
@@ -4028,6 +4112,32 @@ mod tests {
         player.vy = 2 * SUB;
         assert_eq!(e.contact(&player), Contact::Stomped, "a second stomp flattens the Goomba");
         assert!(matches!(e.state, EnemyState::Squished(_)));
+    }
+
+    /// 0xA6 (checked in Unicorn against 2-2's one, 1200 frames at four player places): the
+    /// red plant's reach and box, the green Venus' 0x60 waits and spits.
+    #[test]
+    fn red_venus_comes_out_0x21_px_and_spits_twice_past_world_1() {
+        let lvl = level();
+        let p = far_player();
+        let mut e = Enemy::spawn(&EnemySpawn { kind: RED_FIRE_PIRANHA, col: 10, row: 6, ..Default::default() }, &p);
+        e.spits_twice = true;
+        assert!(e.is_fire_plant() && e.is_plant() && !e.is_ceiling_plant());
+        let mut f = 0;
+        while phase(&e) != 2 {
+            e.step(&lvl, &p, f);
+            f += 1;
+        }
+        assert_eq!(e.px().1, e.home_y - RED_PLANT_REACH);
+        let mut spits = 0;
+        let mut frames = 0;
+        while phase(&e) == 2 {
+            e.step(&lvl, &p, f);
+            spits += e.spit.is_some() as u32;
+            f += 1;
+            frames += 1;
+        }
+        assert_eq!((frames, spits), (FIRE_PLANT_WAIT as u32, 2), "0x60 frames, timers 0x40 and 0x10");
     }
 
     #[test]
@@ -4194,8 +4304,8 @@ mod tests {
 
     #[test]
     fn spawner_releases_supported_enemies_in_view_at_the_start_then_at_the_edge_once() {
-        // Columns 5, 0x11 (x 0x110: the last one of the start), 0x12, 0x40; 0xA6 unsupported.
-        let mut sp = Spawner::new(&[enemy(WALKER, 5), enemy(WALKER, 0x12), enemy(0xA6, 6), enemy(KOOPA, 0x11), enemy(WALKER, 0x40)]);
+        // Columns 5, 0x11 (x 0x110: the last one of the start), 0x12, 0x40; 0xA7 unsupported.
+        let mut sp = Spawner::new(&[enemy(WALKER, 5), enemy(WALKER, 0x12), enemy(0xA7, 6), enemy(KOOPA, 0x11), enemy(WALKER, 0x40)]);
         let player = Player::spawn(0, 0);
         let mut active = Vec::new();
         sp.spawn(0, &player, &mut active, &mut Vec::new());
