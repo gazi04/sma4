@@ -2188,7 +2188,13 @@ speeds (x += +0xA * 16, y += +8 * 16), +0xE type, +0x15 timer.
   the door drawn open (0x0809BE40).
 * Second-plane ids map through 0x0813E174[2]: 0x00 / 0x05 -> 0x43, 0x02 / 0x03 -> 0x42.
 * With the crushing ceiling running (+0xCC4, kind 3), only within 3 px of its top
-  (0x0817121E[1 | script << 1]).
+  (0x0817121E[1 | script << 1]). In mGBA at 0x18F (script 1, top 0x10F): Up at +0xBB4
+  0x110 and 0x10F goes through, at 0x102, 0xEF and 0x103 nothing.
+* Arrival (0x08005290): the pointer's place, except in level 399 (0x18F), where the frame
+  goes 0x1000 (0x10 px) lower: 0x18E's door pointer (0x20, 0x170) lands small and big Mario
+  at frame (0x20, 0x180), camera (0, 0x110); 0x18F's door back (0x9C0, 0x180) lands at
+  (0x9C0, 0x180), camera y 0x110 and x 0x940, 0x950 once the fade is over. The switch takes
+  45 frames after Up in both.
 
 ### Crushing ceiling (0x1A7 kind 3: start 0x0804B0A4, frame 0x08092BF0 -> 0x0809290C)
 * Start: +0xBB0..+0xBCF cleared (CpuSet 0x080EAA88, fill, 0x10 halfwords: the direction
@@ -2293,7 +2299,26 @@ speeds (x += +0xA * 16, y += +8 * 16), +0xE type, +0x15 timer.
   + 0x1F) & 0xFF7F == 0), +0x35 = 0x30 (0x18 past World 1): crouch (frame 0xB), every 4
   frames the speed toward 0 (-1, or +2 when negative), at 0 speed 0xA0 up and +/-0x10.
 * Phase 4 (0x0806DA98): +0x3C + 1 more; run; on the ground every 0x20 frames speed
-  0x0816F252[side + 2] = +/-0x18 (World 1).
+  0x0816F252[side + 2] = +/-0x18 (World 1), [side] = +/-0x20 past it.
+* Arenas (+0x43 from the level id in init 0x0806CB5C, 0x03003A2F clear): 0x1CB 0, 0x18E 1,
+  0x1CF 2, 0x1CE 3, 0x1DE 4, 0x1DF 5, 0x1D2 6, 0x1C7 7, 0x1D8 8, 0xC6 9, 0x1D6 0xA, 0x1DA
+  0xB, 0x1D5 0xC, 0x1E1 0xD; else 0xFF (phase 0 then locks at camera low byte 8, only in
+  levels 0x21B-0x21D; not ported). Per arena: intro steps 0x0816F26E (u16: 90 70 90 B0 90
+  90 90 90 90 70 90 90 70 50), block 0x0816F33E (u16: E4, 5D, E4 x7, 3A, E4 x4), rows
+  0x0816F2A1[arena * 6 + step], graphics table 0x0816F372 (5, 0xD, 5 x7, 6, 5 x4) for
+  0x0806E120's VRAM write. Block 0x5D also writes 0x5B 16 px left (table 0xD) and a second
+  puff (0x0806D21C(1): screen x 0x0816F38C[1] = 0, [0] = 8). The puff and sound 0x57 come
+  at +0x4E & 0x1F = 4, four frames before the block (the count runs down).
+* Arena 1 (World 2's fortress 0x18E, Boom Boom at col 173, row 0x18): camera locked at
+  0x9F8, 0x70 steps: blocks at rows 0x17, 0x18, 0x19 of col 0xA0 (0x5B in col 0x9F), 17,
+  49 and 81 frames after the lock; the slide to 0xA08 99-114 frames after; the fight 115.
+  Checked in mGBA (`target/mgba/bb18e.state`, Boom Boom just spawned; walk right 40
+  frames, then the player put above him when he can be stomped): 3001 frames replayed
+  through `BoomBoom::step` with the recorded player, camera, frame counter and stomps:
+  position, speeds, frame, phase, hit points, +0x3D, +0x35, +0x24, +0x1C, +0x3C equal on
+  every frame through phases 0-4; the crouch is 0x18 and phase 4 runs at 0x20. The intro's
+  cells read from mGBA's level buffer. The burst's +0xBEB = 0x20 / +0xBEC (5 in 0x18E,
+  4 in 0x21C/D, else 3; a backdrop effect, 0x0802659C) is not ported in any arena.
 * The star: 0x08048960 -> 0x080488E4 (state 6, star-chain points) unless +0x64 has 0x400
   (0x60D while frame 7 and phase < 2), then 0x0806C84C sees state 6 with the star: state 2,
   phase 5, +0x23 = 0, and the phase routine 0x0806DB34 bursts him the same frame. No
@@ -2431,6 +2456,50 @@ battle, a life lost in 1-1 (the sub-state after each frame, 0 the map's set-up f
   73 and up, so the flip (OAM 59) is over them. The port's card layer (`Z_CARD` in
   `sma4-bevy/src/worldmap.rs`) is that order. Tests: `a_clear_flips_the_card_then_the_bar_comes_
   up_and_input_waits_147_frames`, the battle and lost-life tests extended.
+
+### A fortress cleared: the crumble and the lock (sub-states 8 and 9)
+Recorded in mGBA after World 2's fortress (Boom Boom beaten in 0x18E, the ball touched;
+state `target/mgba/fortress_map.state` is the map's set-up frame; the frame after each step,
+0 the set-up frame):
+* Sub-state 8 (0x0800F8C8) with Mario's tile 0x67 / 0xEB: 0x03003AF8 stays 0 (those tiles
+  don't step it, and no sound 0x4B), so each frame 0x0800F6D4 draws OAM 59 from
+  0x0813D64C[0x0813D660[0x03003850]] at Mario's lower OBJ (y + offset), 0x03003850 + 1. The
+  frames: 0x246, 0x248, 0x24A (16x16, attr0 shape 0), 0x24C (16x8, y - 2), 0x26C (16x8, y -
+  4), palette 0, priority 0; 0x0813D660 = 5 frames each. At 10 (frame 24): the cell's BG is
+  redrawn as rubble (0x0813A7B4 entry 8), sound 0x19 and 0x0800F880 (0x03003BF4 = 1,
+  0x03003A54 = 0x0D, 0x03003DCF |= 0x10: not ported, no audible change). At 0x19 (frame 39):
+  0x03003AF8 = 7, 0x03003850 = 0. On the next frame with 0x03003AE8 & 3 = 0 (frame 40): the
+  tile 0x0813A7A3[8] = 0x60, the bit (0x0800F480), sub-state 9. The card (OAM 69) stays
+  drawn under the crumble. 8 after 14-38, 9 after 39 (a panel's: 8 after 14-23).
+* Sub-state 9 (0x0801087C) by 0x03003A75 (table 0x08135D3C): 0 (0x08010480) goes on unless
+  0x03003872 (the lock, set by the ball 0x0806DF60 from Boom Boom's +0x3B: init 0x0806CB5C
+  copies the u16 at +0x0A, the list row >> 4, then y |= 0x10000) -> 1. 1 (0x080104BC -> 0x0801022C): 0x03003850 = 0x2C, - 1 a
+  frame; pattern 0x0813D5C0[0x03003850] (index 0-0x2B: 2 x4, 3 x16, 2 x8, 1 x4, 2 x3, 3 x6,
+  2 x3): 2 copies 0x0813D038[world], 3 0x0813D59C[world] into BG palettes 1-2 and 4-7 (and
+  12 / 13 from 0x0813C02C / 0x0813C046 etc., 0x080100B8); 1 or 0 restores the map's own
+  (0x080082AC). At 0: 0x03003A75 = 4 (2 while 0x03003DAC is set: a circle round a lock off
+  the screen, not ported). 4 (0x08010628): sound 9, the entry 0x0813A9C7[0x0813A9E7[world]
+  + lock - 1] (World 1 lock 1: 0, World 2 lock 1: 1); its BG drawn from 0x0813A90C; if its
+  completion bit (0x0813A8EA[e * 2] column, [e * 2 + 1] bit; World 1: column 4 bit 0x10,
+  World 2: column 8 bit 0x01) is clear, set it, the grid cell (screen 0x0813A9A5[e] & 0xF,
+  0x0813A9A5[e] >> 4 | 0x0813A994[e]) = 0x0813A9B6[e] (0x46 for both), 0x03003AF8 = 1 and
+  handler 5 runs at once; else 0x03003872 = 0 and on as handler 0. 5 (0x08010578):
+  0x03003AF8 + 1 on frames with the counter & 3 = 0; at 5 done (0x03003872 = 0, sub-state
+  0x0A); else the puff (0x0800F61C, tile 0x0813A799[step], palette 3) at (0x0813A994[e],
+  0x0813A9A5[e] & 0xF0).
+* World 2's run: 0x03003A75 = 1 after 41, palettes flashing after 42-84 (the map's own after
+  54-57 and 85), the lock 0x54 -> 0x46 and its bit after 86, the puff tiles 0x16 after
+  86-87, 0x18 88-91, 0x1A 92-95, 0x1C 96-99; 0x0A after 100, 0x0B after 101-114, 0x0C from
+  115 (a panel's 0x0C from 40: 75 frames later).
+* Port: `MapPhase::Crumble` (entered from `Cleared` on frame 15 on a fortress tile; back to
+  `Cleared(24)` on frame 40) and `MapPhase::Lock` (from `Cleared` on frame 25 with
+  `WorldMap::lock` set; back to `Cleared(25)` when done); `WorldMap::crumble`, `flash`,
+  `lock_puff`. `BoomBoom::lock` -> `Ball::lock` -> `WorldMap::lock` when the ball is
+  touched. Art: `map/crumble.png` (`extract_map_crumble`), `map/world<n>_flash2.png` /
+  `_flash3.png` (the atlas again after 0x0801022C run with 0x03003850 = 0x2C and 0x29).
+  Before this the port flipped a card over the fortress and never opened a lock (World 1's
+  either). Test `a_cleared_fortress_crumbles_then_its_lock_opens` (World 1's lock, the
+  recorded frames). Debug: `--world 2 --map-at 8,5 --map-return 1`.
 
 
 ### Hammer Bro (type 0x81, init 0x08068C94, main 0x08068CF8)
@@ -3515,6 +3584,90 @@ waits out the text and leaves for the airship.
 * Port: `enemies::CHAIN_CHOMP`, `Chomp` (`Enemy::chain`), `step_chain_chomp`,
   `chomp_set_up` / `chomp_lunge` / `chomp_bounce` / `chomp_move`, `chain_chomp_sprites`.
   Not ported: breaking loose after 0x32 lunges (type 0x4F).
+
+## Thwomp (type 0x8A, World 2's fortress: level 0x18E)
+* Eight in 0x18E's list: cols 31 / 61 (row 0x11, alcoves over the lower route), 96 / 118
+  (row 1), 122 (row 2), 126 / 134 (row 3) over the upper route. All ground-only.
+* Init 0x0806E7F0: +0x3B = y's low byte (+9), x + 0x400 (4 px right of its column).
+* Main 0x0806E8F0: draw 0x0806E6E4 first (last frame's place), then unless paused (0xBD1)
+  and in state 2: off-screen 0x0804A1C0, contact 0x080493AC, phase 0x0816F458[+0x3A & 3]
+  (registered with `--ptr-tables 0816f458 3`). The object loop 0x08044958 counts +0x23..
+  +0x28 down and sets the off-screen masks before the main.
+  * 0 (0x0806E804): if 0x08049D00 (+0x1B | +0x14) is 0 and the player's x (after his move,
+    0x08049F48) less x, >> 8, low byte, + 0x24 is below 0x50 (dx in -0x24..0x2B): phase 1,
+    speed byte +0x12 = 0.
+  * 1 (0x0806E848): y += speed (0x08049E80), speed + 4 while below 0x70, probes 0x08045DF4
+    (class 0x0816A2BB[0x8A] & 0xF8 = 0x10: feet (dy 0x20, dx 8)). Landed (+0x13 bit 2):
+    0x08045384 snaps y to the tile (& ~0xFFF), speed 0; 0x03007820 + 0x0B = 0x18 (shake),
+    sound 0x6B, rumble 0x080AAA64(0x20) if the player is on the floor (+0x8C bit 0), +0x24
+    = 0x0C (dust), +0x23 = 0x40, phase 2.
+  * 2 (0x0806E8C0): when +0x23 is 0: y's low byte = +0x3B -> phase 0; else speed 0xF0 and
+    y += it (1 px up).
+* Off-screen masks (0x08044958 -> 0x08048200 / 0x08048198, 0x0816A18E[0x8A] = 0x54):
+  +0x14 (0x08048138, count (0x54 & 0x70) >> 4 = 5): bit 0x08169618[k] (80 40 20 10 08 04)
+  for each k in 0..=5 whose x + 0x08169616[k] (0, 8, .., 0x28) - camera x (0x03003750),
+  as u16, exceeds 0xEF; +0x1B (0x080481B4, count (0x54 & 0x0C) >> 2 = 1): y - 0x03003CE0
+  + 0x20, + 0x10 per k in 0..=1, as u16 above 0xEF. mGBA: +0x14 = 0 at screen x 199, 4 at
+  200, 0xFC past 240. The camera is the one already moved this frame.
+* Draw: 0x08047340 two rows, each a 16x16 and (0x0806E6E4's fix-up) an h-flipped 8x16 of
+  the same tile 16 px right: tiles 0xDA (top) / 0xDE (bottom), at screen (x, y + 1) and
+  (x, y + 0x11), palette 5 (0x0816A770), priority 1; read from mGBA's OAM at rest. Dust
+  0x0806E5FC while +0x24: two 16x16 at screen (x - 9, y + 0x18) and (x + 0x11, y + 0x18),
+  OAM slot 0x0C or 0x0E (0x08088E88, whichever is free; in front of the body), tile
+  0x0816F44C[min(+0x24, 0x0B) >> 2] (0x14, 0x216, 0x218), h-flip 0x0816F452 / 0x0816F455
+  (left 1 1 0, right 0 0 0), palette 0, priority 1.
+* Tables: 0x0816A516[0x8A] = 0x1234 (box 0x34 = (x + 4, 0x11 wide, y + 4, 0x13 high);
+  bit 0x1000 only hurts; 0x200 fire-proof; no 0x400, so a hammer knocks it out),
+  0x0816A3E8 = 0x85 (bit 7: the tail does nothing), 0x0816A2BB = 0x11, 0x0816AAF7 = 4.
+* Checked in mGBA (0x18E from its node, the other objects removed each frame and the
+  player's +0x3C held so he survives): six of the eight Thwomps (cols 31, 61, 118, 122,
+  126, 134), 1,640 frames, replayed through `Enemy::step` with the recorded player and
+  camera: x, y, speed, phase, +0x23 and +0x24 equal on every frame. Col 96 did not spawn
+  after the teleport. A drop from row 0x11: 29 frames to the floor (y 0x11000 to 0x17000),
+  rest 0x40, 0x60 frames up, phase 0 on the 160th frame after the landing.
+* Port: `enemies::THWOMP`, `Thwomp` (`Enemy::thwomp`), `step_thwomp`, `thwomp_on_screen`,
+  `thwomp_sprites`; the game sets the shake (`THWOMP_SHAKE`) and sound 0x6B on its `thud`.
+  Not ported: the rumble.
+
+## Boo (type 0x2F, World 2's fortress: levels 0x18E / 0x18F)
+* Four: 0x18E cols 66 (row 0x12) and 109 (row 1); 0x18F cols 12 and 30 (row 0x12). Init
+  0x0804381C does nothing (speed 0, +0x1A 0: facing left). Main 0x0804FC28 is shared with
+  type 0x12A, which scales the speed targets by +0x1C (0x0816E415[side] * +0x1C) and only
+  speeds up its y every other frame when the sign flips (not ported: no level here has it).
+* 0x0804F354 first, every frame: 0x0804A3AC sets 0x03003AE3 = 0x40 when (x - player x) >> 8
+  < 1 (the Boo at or left of him, subpixels included); if that equals the player's facing
+  bit (+0x60 & 0x40) he looks away and +0x3A stays, else it is 0; then +0x3A + 1 while
+  below 0x14. It moves when the old +0x3A was 0x14 or more (so 0x13 frames after he turns,
+  +0x3A being 1 while faced) and its pixel x differs from his.
+* Not moving: +0x10 = +0x12 = +0x17 = 0. Moving (unless objects are paused, +0xBD1): side =
+  0x08049F48 (1 when the player is left); +0x10 heads for 0x0816E40F[side] (0x0B / 0xF5) by
+  0x0816E411[side] (1 / 0xFF); +0x1A = 0x0816E413[side] (0x40 / 0); y: 0x0804A3D8, ((y -
+  player y) >> 10) as a byte, - 4, not negative (16 px or more below him) picks index 1
+  (up), else 0 (down); +0x12 heads the same way. Then x += speed (0x08049DE0), y += speed
+  (0x08049EA0, capped at 0x40 falling). When +0x17 was 0: sound 0x8B at its screen x. +0x17
+  = 1.
+* Then the contact 0x08048AC4 -> 0x08048960(param 0): with the star knocked out
+  (0x080488E4); else 0x08048B18 calls 0x081698C8[0x2F] = 0x08048AD4 -> 0x0804A5F4: hurts.
+  No stomp, no slide case. The box is +0x0C / +0x0E (last frame's draw) + 0x08169F44[1].
+  Off-screen 0x0804A1C0 (param 0: camera + 0x120 / - 0x40; mGBA: freed past + 0x120).
+* Draw (0x08047400 -> 0x0804705C -> 0x08046C04, then 0x08046C50 -> 0x08046970 and
+  0x08046C04 again): attributes 0x2A (0x6A with +0x1A set, 0xAA in state 6: v-flip),
+  palette 5, priority 1; tile 0xD4 still (0x08046AD0, the body only) or 0xD6 moving
+  (0x08046B2C: the body, then tile 0x98 at the trail points +0x46 / +0x4A unless +0x4E is 2
+  or 5 and +0x48 / +0x4C unless it is 1 or 3), all 16x16 through 0x080469CC (shown while
+  screen x + 0x10 < 0x100 and screen y + 0x10 < 0xB0; OBJ y = screen y + 1, from camera
+  0x03003750 / 0x03003754). 0x08046970 between the two draws: when +0x4E - 1 (signed) < 1,
+  the older point takes the newer and the newer the pixel position, +0x4E = 5; else +0x4E
+  - 1. So each frame has two bodies and up to four trail pieces.
+* Tables: 0x0816A516[0x2F] = 0x201 (box 1; fire-proof, no 0x400: a hammer knocks it out),
+  0x0816A3E8 = 0x81 (bit 7: the tail does nothing), 0x0816A2BB = 8, 0x0816AAF7 = 0x0C.
+* Checked in mGBA (0x18E, the col-66 Boo, `target/mgba/boo66.state`; other objects removed
+  and the player's +0x3C held): 820 frames of turning, waiting, jumping and being caught up
+  with, replayed through `Enemy::step` with the recorded player: x, y with subpixels, both
+  speeds, +0x17, +0x1A, +0x3A and the OAM entries (bodies and trail) equal on every frame.
+  Replay alignment: the ROM's row k + 1 player for step k, compared to row k + 1.
+* Port: `enemies::BOO`, `Boo` (`Enemy::boo`), `step_boo`, `boo_sprites`; the game plays
+  0x8B on `boo.started`.
 
 ## The sun's desert (level 0x59, World 2 map node 32)
 * Not a numbered level: the sand-square panel at map row 3, col 16 (node 32: y 0x40, x

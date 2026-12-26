@@ -130,6 +130,14 @@ pub enum MapPhase {
     /// shows cleared), 0x0A (0x080108A4), 0x0B (0x0800F3B8 again, 14); the frame since the
     /// map came back (0 on its set-up frame, as `Leaving`), up to `CLEARED_FRAMES`.
     Cleared(u8),
+    /// Back from a fortress (Mario on its tile 0x67 / 0xEB): sub-state 8 (0x0800F8C8)
+    /// crumbles it instead of flipping a card; the frame of it (1 = the map's frame 15),
+    /// up to `CRUMBLE_FRAMES` + 1, whose frame is a clear's frame `CLEARED_TILE_AT`.
+    Crumble(u8),
+    /// Sub-state 9 (0x0801087C) with a lock to open (0x03003872, `WorldMap::lock`): the
+    /// frame of it (1 = the frame a clear's sub-state 9 would end on), up to the puff's
+    /// end, whose frame is a clear's frame `CLEARED_TILE_AT` + 1.
+    Lock(u8),
     /// After the objects' move, BG0 (the status bar) scrolls back up into view (sub-state
     /// 0x12, 0x08011F04: VOFS 0xFF70 + 2 a frame to 0xFF88); its frames so far.
     BarRise(u8),
@@ -207,6 +215,77 @@ const CARD_FLIP: u32 = 1;
 /// 5 the slot is emptied (and sub-state 9 follows).
 pub const PUFF_STEPS: u8 = 5;
 
+/// A fortress's crumble (0x0800F8C8 with Mario on tile 0x67 / 0xEB, 0x03003AF8 = 0):
+/// 0x0800F6D4 draws OAM 59 from 0x0813D64C[0x0813D660[0x03003850]] over Mario's lower OBJ
+/// while 0x03003850 counts 0..0x18 (one a frame); at 10 the spot is redrawn as rubble
+/// (0x0813A7B4 entry 8) with sound 0x19; at 0x19, 0x03003AF8 = 7 and the next frame with
+/// the counter a multiple of 4 changes the tile (0x0813A7A3[8] = 0x60) and goes on to
+/// sub-state 9. Recorded in mGBA (World 2's fortress): 8 after frames 14-38, 9 after 39.
+pub const CRUMBLE_FRAMES: u8 = 0x19;
+const CRUMBLE_RUBBLE: u8 = 10;
+/// The frame counter 0x03003AE8 (0 on the map's set-up frame) less `MapPhase::Crumble`'s
+/// frame, and less `MapPhase::Lock`'s after a crumble (the only way to a lock).
+const CRUMBLE_FROM: u8 = FLIP_START - 2;
+const LOCK_FROM: u8 = CRUMBLE_FROM + CRUMBLE_FRAMES + 1;
+/// 0x0813D660: the frame's picture (`sma4_assets::map_crumble_path` cell).
+const CRUMBLE_STEP: [u8; CRUMBLE_FRAMES as usize] =
+    [0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 4, 4, 4, 4, 4];
+/// 0x0813D5EC.. +0 (the OBJ's y offset): tiles 0x246 / 0x248 / 0x24A 16x16, 0x24C / 0x26C
+/// 16x8 from 2 and 4 px higher.
+const CRUMBLE_DY: [i32; 5] = [0, 0, 0, -2, -4];
+pub const CRUMBLE_CELLS: u32 = 5;
+
+/// Fortress locks (0x0801087C's handlers by 0x03003A75, table 0x08135D3C). The ball of
+/// Boom Boom (0x0806DF60) leaves 0x03003872 = his +0x3B (the list row >> 4, init
+/// 0x0806CB5C): which of the world's locks to open. Handler 0 (0x08010480) goes on to
+/// 0x0A without one; 1 (0x080104BC) flashes the BG palettes for 0x2C frames (0x0801022C,
+/// 0x03003850 from 0x2C down: pattern 0x0813D5C0[0x03003850], 2 -> 0x0813D038[world],
+/// 3 -> 0x0813D59C[world], 1 or 0 the map's own); 4 (0x08010628): sound 9, entry
+/// 0x0813A9C7[0x0813A9E7[world] + lock - 1], its completion bit set (0x0813A8EA: column,
+/// bit; the tile turns as a cleared lock, 0x0813A9B6) and 0x03003AF8 = 1; 5 (0x08010578):
+/// the puff (0x0800F61C) at the lock's cell (0x0813A994 y, 0x0813A9A5 x), its step + 1 on
+/// frames with the counter a multiple of 4, done at 5 (sub-state 0x0A). An entry whose bit
+/// is set already skips the opening and the puff. (Handlers 2 and 3, a circle for a lock
+/// off the screen while 0x03003DAC is set, are not ported.) Recorded in mGBA (World 2's
+/// fortress, lock 1): 0x03003A75 = 1 after frame 41, the flash after 42-84, the lock open
+/// after 86, 0x0A after 100.
+const LOCK_FIRST: [u8; 9] = [0x00, 0x04, 0x08, 0x0C, 0x10, 0x14, 0x18, 0x1C, 0x20];
+const LOCK_ENTRY: [u8; 32] = [
+    0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x02, 0x03, 0x00, 0x00, 0x04, 0x05, 0x00, 0x00, 0x06, 0x07, 0x00,
+    0x00, 0x08, 0x09, 0x0A, 0x00, 0x0B, 0x0C, 0x00, 0x00, 0x0D, 0x0E, 0x0F, 0x10,
+];
+const LOCK_BIT: [(u8, u8); 17] = [
+    (0x04, 0x10),
+    (0x08, 0x01),
+    (0x09, 0x02),
+    (0x16, 0x10),
+    (0x13, 0x20),
+    (0x0B, 0x08),
+    (0x03, 0x08),
+    (0x17, 0x08),
+    (0x0D, 0x08),
+    (0x19, 0x80),
+    (0x25, 0x08),
+    (0x0D, 0x20),
+    (0x17, 0x04),
+    (0x08, 0x20),
+    (0x19, 0x10),
+    (0x2C, 0x08),
+    (0x35, 0x04),
+];
+const LOCK_Y: [u8; 17] = [0x50, 0x90, 0x80, 0x50, 0x40, 0x60, 0x60, 0x60, 0x60, 0x20, 0x60, 0x40, 0x70, 0x40, 0x50, 0x60, 0x70];
+/// Screen in the low nibble, the x in it in the high one.
+const LOCK_X: [u8; 17] = [0x40, 0x80, 0x90, 0x61, 0x31, 0xB0, 0x30, 0x71, 0xD0, 0x91, 0x52, 0xD0, 0x71, 0x80, 0x91, 0xC2, 0x53];
+const LOCK_WAIT: u8 = 1;
+const FLASH_FRAMES: u8 = 0x2C;
+/// 0x0813D5C0, by 0x03003850 after its decrement.
+const FLASH: [u8; FLASH_FRAMES as usize] = [
+    2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 2, 2, 2, 3, 3, 3, 3,
+    3, 3, 2, 2, 2,
+];
+/// The frame of `MapPhase::Lock` that opens it (handler 4).
+const LOCK_OPEN: u8 = LOCK_WAIT + FLASH_FRAMES + 1;
+
 /// Sub-state 3: 0x20 frames, the distance split as the game-over flight.
 pub const RETURN_FRAMES: u8 = 0x20;
 
@@ -267,6 +346,11 @@ pub struct WorldMap {
     pub white_house_given: bool,
     /// It was placed for this return: its jingle (sound 9) plays at sub-state 0x0A.
     reward_jingle: bool,
+    /// The fortress lock to open on this return (0x03003872, 1-based; 0 = none), and the
+    /// one being opened (a `LOCK_BIT` entry) with its puff's step (0x03003AF8).
+    pub lock: u8,
+    opening: Option<usize>,
+    lock_step: u8,
     /// The map object beaten in battle, to leave in a puff when the map is back (+0x62) and
     /// the puff's step (0x03003AF8).
     leaving: Option<usize>,
@@ -348,6 +432,9 @@ impl WorldMap {
             coin_spot: start,
             white_house_given: false,
             reward_jingle: false,
+            lock: 0,
+            opening: None,
+            lock_step: 0,
             leaving: None,
             puff_step: 0,
             bar_low: false,
@@ -627,7 +714,7 @@ impl WorldMap {
                 17..=20 => Some(CARD_FLIP + 1),
                 _ => Some(CARD_FLIP),
             }),
-            MapPhase::Cleared(_) | MapPhase::ObjectsMove(_) => Some(Some(0)),
+            MapPhase::Cleared(_) | MapPhase::Crumble(_) | MapPhase::Lock(_) | MapPhase::ObjectsMove(_) => Some(Some(0)),
             MapPhase::BarRise(k) if k < MARIO_BACK => Some(Some(0)),
             MapPhase::Leaving(n) if self.puff().is_none() => Some((n >= CARD_FROM).then_some(0)),
             _ => None,
@@ -864,6 +951,19 @@ impl WorldMap {
             }
             MapPhase::Cleared(t) => {
                 let t = t + 1;
+                // 0x0800F8C8 on a fortress's tile: the crumble, not the card.
+                if t == FLIP_START - 1
+                    && self.deferred_clear.is_some()
+                    && matches!(self.tile_at(self.y as i32, self.x as i32), 0x67 | 0xEB)
+                {
+                    self.phase = MapPhase::Crumble(1);
+                    return None;
+                }
+                // Sub-state 9 with a lock to open (0x08010480: 0x03003A75 = 1).
+                if t == CLEARED_TILE_AT + 1 && self.lock != 0 {
+                    self.phase = MapPhase::Lock(LOCK_WAIT);
+                    return None;
+                }
                 // 0x0800F8C8's first frame: the card flipping over a cleared panel (not the
                 // fortress's tiles 0x67 / 0x6A / 0xEB).
                 if t == FLIP_START - 1
@@ -882,6 +982,55 @@ impl WorldMap {
                 }
                 // Sub-state 0x0B ends on frame `CLEARED_FRAMES`: 0x0C from the next.
                 self.phase = if t >= CLEARED_FRAMES { MapPhase::ObjectsMove(false) } else { MapPhase::Cleared(t) };
+                None
+            }
+            MapPhase::Crumble(n) => {
+                let n = n + 1;
+                if n == CRUMBLE_RUBBLE
+                    && let Some((c, r)) = self.deferred_clear.take()
+                {
+                    self.sounds.play(sound::MAP_CRUMBLE);
+                    self.mark_cleared(c, r);
+                }
+                // The tile change on the next frame with the counter a multiple of 4.
+                self.phase = if n > CRUMBLE_FRAMES && (n + CRUMBLE_FROM) & 3 == 0 {
+                    MapPhase::Cleared(CLEARED_TILE_AT)
+                } else {
+                    MapPhase::Crumble(n)
+                };
+                None
+            }
+            MapPhase::Lock(n) => {
+                let n = n + 1;
+                if n == LOCK_OPEN {
+                    // Handler 4 (0x08010628).
+                    self.sounds.play(sound::LOCK_OPEN);
+                    let first = LOCK_FIRST[self.world.min(8) as usize] as usize;
+                    let e = LOCK_ENTRY[(first + self.lock as usize - 1).min(LOCK_ENTRY.len() - 1)] as usize;
+                    self.lock = 0;
+                    let (col, bit) = LOCK_BIT[e];
+                    let col = col as usize;
+                    if col < self.cols && self.cleared[col] & bit == 0 {
+                        self.cleared[col] |= bit;
+                        self.rebuild();
+                        self.opening = Some(e);
+                        self.lock_step = 1;
+                    } else {
+                        self.phase = MapPhase::Cleared(CLEARED_TILE_AT + 1);
+                        return None;
+                    }
+                }
+                // Handler 5 (0x08010578), from the opening's own frame.
+                if self.opening.is_some() && (n + LOCK_FROM) & 3 == 0 {
+                    self.lock_step += 1;
+                    if self.lock_step == PUFF_STEPS {
+                        self.opening = None;
+                        self.lock_step = 0;
+                        self.phase = MapPhase::Cleared(CLEARED_TILE_AT + 1);
+                        return None;
+                    }
+                }
+                self.phase = MapPhase::Lock(n);
                 None
             }
             MapPhase::BarRise(k) => {
@@ -1011,6 +1160,39 @@ impl WorldMap {
             self.leaving = Some(slot);
             self.move_checkpoint();
         }
+    }
+
+    /// The fortress's crumble over Mario's lower OBJ (`MapPhase::Crumble`): the cell of
+    /// `sma4_assets::map_crumble_path` and its y offset.
+    pub fn crumble(&self) -> Option<(u32, i32)> {
+        match self.phase {
+            MapPhase::Crumble(n) if n <= CRUMBLE_FRAMES => {
+                let c = CRUMBLE_STEP[n as usize - 1];
+                Some((c as u32, CRUMBLE_DY[c as usize]))
+            }
+            _ => None,
+        }
+    }
+
+    /// The BG palettes' flash before a lock opens (`MapPhase::Lock`): 2 or 3, the
+    /// palettes 0x0813D038 / 0x0813D59C (`sma4_assets::map_flash_path`).
+    pub fn flash(&self) -> Option<u8> {
+        match self.phase {
+            MapPhase::Lock(n) if n > LOCK_WAIT && n < LOCK_OPEN => {
+                let k = FLASH_FRAMES + LOCK_WAIT - n;
+                let p = FLASH[k as usize];
+                (k != 0 && p != 1).then_some(p)
+            }
+            _ => None,
+        }
+    }
+
+    /// The puff of a lock opening (0x08010578 -> 0x0800F61C): its step's cell of the map
+    /// puff (as `puff`) and the lock's map position (y, x).
+    pub fn lock_puff(&self) -> Option<(u32, u8, u16)> {
+        let e = self.opening?;
+        let x = LOCK_X[e];
+        Some((self.lock_step as u32 - 1, LOCK_Y[e], (x & 0xF0) as u16 | ((x & 0xF) as u16) << 8))
     }
 
     /// The puff of the map object leaving (0x0800F61C), shown in sub-state 8: its
@@ -1259,6 +1441,64 @@ pub(crate) mod tests {
             }
         }
         entered
+    }
+
+    #[test]
+    fn a_cleared_fortress_crumbles_then_its_lock_opens() {
+        // Recorded in mGBA after World 2's fortress (the frame after each step, 0 the map's
+        // set-up frame): the crumble over Mario after frames 15-39 (0x03003850 1-0x19, the
+        // rubble from 24), sub-state 9 after 39, the flash after 42-84, the lock open and
+        // its puff after 86-99 (steps 1-4 from 86, 88, 92, 96), 0x0A after 100, 0x0B after
+        // 101-114, the objects' move from 115. Here World 1's: the fortress at (5, 6), the
+        // lock (0x0813A994[0], 0x0813A9A5[0]) at row 4, column 4.
+        let mut m = world1();
+        (m.y, m.x) = (0x60, 0x60);
+        m.clear_here_later();
+        m.lock = 1;
+        m.show(Arrival::Walk);
+        let mut seen = vec![];
+        for f in 1..=115u32 {
+            m.step(Buttons::empty(), Buttons::empty());
+            seen.push((f, m.phase, m.crumble(), m.flash(), m.lock_puff().map(|p| p.0), m.tile(6, 5), m.tile(4, 4)));
+            let ids = m.sounds.take();
+            assert_eq!(ids.contains(&sound::MAP_CRUMBLE), f == 24, "frame {f}");
+            assert_eq!(ids.contains(&sound::LOCK_OPEN), f == 86, "frame {f}");
+            assert!(!ids.contains(&sound::PUFF), "no card flip");
+        }
+        let at = |f: u32| seen[f as usize - 1];
+        assert_eq!(at(14).2, None);
+        assert_eq!(at(15).2, Some((0, 0)));
+        assert_eq!(at(20).2, Some((1, 0)));
+        assert_eq!(at(30).2, Some((3, -2)));
+        assert_eq!(at(39).2, Some((4, -4)));
+        assert_eq!(at(40).2, None);
+        assert_eq!((at(23).5, at(24).5), (0x67, 0x60), "rubble from frame 24");
+        assert_eq!(at(41).1, MapPhase::Lock(1));
+        assert_eq!((at(41).3, at(42).3, at(45).3, at(54).3, at(84).3, at(85).3), (None, Some(2), Some(3), None, Some(2), None));
+        assert_eq!((at(85).6, at(86).6), (0x54, 0x46), "the lock opens on frame 86");
+        let puff: Vec<_> = (85..=100).map(|f| at(f).4).collect();
+        assert_eq!(puff, [None, Some(0), Some(0), Some(1), Some(1), Some(1), Some(1), Some(2), Some(2), Some(2), Some(2), Some(3), Some(3), Some(3), Some(3), None]);
+        assert_eq!(at(100).1, MapPhase::Cleared(CLEARED_TILE_AT + 1));
+        assert_eq!(at(114).1, MapPhase::Cleared(CLEARED_FRAMES - 1));
+        assert_eq!(at(115).1, MapPhase::ObjectsMove(false));
+        assert_eq!(m.lock, 0);
+        // Again with the lock open already: the flash, no puff.
+        let mut m = world1();
+        m.cleared[4] |= 0x10;
+        m.rebuild();
+        (m.y, m.x) = (0x60, 0x60);
+        m.clear_here_later();
+        m.lock = 1;
+        m.show(Arrival::Walk);
+        let mut end = 0;
+        for f in 1..=100u32 {
+            m.step(Buttons::empty(), Buttons::empty());
+            assert_eq!(m.lock_puff(), None);
+            if end == 0 && m.phase == MapPhase::Cleared(CLEARED_TILE_AT + 1) && f > 40 {
+                end = f;
+            }
+        }
+        assert_eq!(end, 86);
     }
 
     #[test]

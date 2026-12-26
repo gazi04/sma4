@@ -339,9 +339,18 @@ enemy rises exactly as on the GBA. Enemies that walk or fall into quicksand sink
 and vanish. Spikes hurt Mario where he
 stands on them (with one foot on safe ground he is spared) and munchers hurt in any
 level; World 2's fortress (`--level 18e`) has its own spikes. Its door near the end (`--level 18e --spawn-col 140 --spawn-row 9`,
-then Up) leads to a room of spiked blocks that come down a little and go back up; they
+then Up) leads to a room of spiked blocks that come down a little and go back up (its own
+door, back to the fortress, only opens while they are up); they
 stop while Mario shrinks from a hit, and caught under one he is pushed out sideways a
-pixel at a time, as in any level where Mario ends up inside a block. In every level the camera now trails Mario as on the GBA (it scrolls
+pixel at a time, as in any level where Mario ends up inside a block. The fortress's Thwomps wait
+in their alcoves until Mario comes close underneath, then drop, landing with a thud that shakes
+the screen and a puff of dust, rest a moment and climb back up. They only hurt: stomping, fire and
+the tail do nothing to them, but a hammer knocks them out. Its Boos drift after Mario
+while he looks away, speeding up with a laugh and a trail behind them, and freeze, hiding
+their faces, the moment he turns toward them; they only hurt, and only a hammer or the star
+gets rid of them. At its end Boom Boom closes his arena behind Mario
+with three pairs of blocks; outside World 1 he crouches only half as long before his big
+leap and runs faster once he has been stomped twice. In every level the camera now trails Mario as on the GBA (it scrolls
 at most a few pixels a frame, so a strong push leaves him a little ahead of centre),
 enemies touch Mario with the GBA's exact boxes, running down a slope into a Goomba or
 Koopa hurts instead of stomping it, a newly appeared enemy waits a frame before moving,
@@ -453,8 +462,10 @@ gets up and fights harder (crouching and jumping high, then running faster). Thr
 sparks into a ball, which bounces, and the clock stops; touching the ball plays the
 course-clear sequence: about four seconds later "LEVEL CLEARED!" appears, then the line
 "(clock) x 100 = ...", and the clock counts into the score (100 points per ten seconds, 10
-per second; you can still move meanwhile) before the game returns to the map with the
-fortress in rubble. Podoboos,
+per second; you can still move meanwhile) before the game returns to the map, where the
+fortress crumbles to rubble under Mario's card, the map flashes and the fortress's lock opens
+in a puff, clearing the path (`--world 2 --map-at 8,5 --map-return 1` shows it on World 2's
+map). Podoboos,
 Roto-Discs, Dry Bones, Boom Boom and his ball, and the crushing ceiling were checked frame
 by frame against the ROM's own routines; all their graphics are extracted from your ROM
 (`objects/fortress_*.png`; re-run `sma4-extract`: the level files now carry the tileset's

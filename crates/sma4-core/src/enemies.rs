@@ -79,6 +79,12 @@ pub const FIRE_SNAKE: u16 = 0x59;
 /// Chain Chomp (World 2-5; init 0x08070B4C, main 0x08071600, phases 0x0816F590): chained
 /// to the post it starts on, it lunges at the player and bounces about the post.
 pub const CHAIN_CHOMP: u16 = 0x89;
+/// Thwomp (World 2's fortress 0x18E; init 0x0806E7F0, main 0x0806E8F0, phases
+/// 0x0816F458): waits until the player is under it, drops, rests and climbs back.
+pub const THWOMP: u16 = 0x8A;
+/// Boo (World 2's fortress 0x18E / 0x18F; init 0x0804381C does nothing, main 0x0804FC28,
+/// shared with type 0x12A): drifts after the player while he looks away from it.
+pub const BOO: u16 = 0x2F;
 /// Angry Sun (desert 0x059; init 0x08055F68, main 0x080564BC, phases 0x0816E63C): rides
 /// the screen's top, circles, then swoops at the player.
 pub const ANGRY_SUN: u16 = 0xAF;
@@ -104,9 +110,11 @@ pub const RED_FIRE_PIRANHA: u16 = 0xA6;
 /// 0xA7 are not ported yet).
 pub const PIRANHA_TYPES: [u16; 5] = [PIRANHA, RED_PIRANHA, CEILING_PIRANHA, FIRE_PIRANHA, RED_FIRE_PIRANHA];
 /// Enemy types implemented so far.
-pub const SUPPORTED: [u16; 23] = [
+pub const SUPPORTED: [u16; 25] = [
+    BOO,
     RED_FIRE_PIRANHA,
     FLYING_PARATROOPA,
+    THWOMP,
     WHIRLWIND,
     ANGRY_SUN,
     CHAIN_CHOMP,
@@ -216,6 +224,56 @@ const STOMP_DEPTH: i32 = 32 - 19;
 /// player's frame; 0x08169F44[1]: the object box of the Goomba-like types.
 const PLAYER_BOXES: [(i32, i32, i32, i32); 2] = [(4, 8, 17, 13), (3, 10, 5, 25)];
 const OBJECT_BOX: (i32, i32, i32, i32) = (1, 13, 2, 8);
+/// The Thwomp's box 0x08169F44[0x0816A516[0x8A] & 0x3F = 0x34]: x + 4, 0x11 wide, y + 4,
+/// 0x13 high.
+const THWOMP_BOX: (i32, i32, i32, i32) = (4, 0x11, 4, 0x13);
+/// 0x0806E7F0: the Thwomp starts 4 px right of its column.
+const THWOMP_INIT_DX: i32 = 4;
+/// 0x0806E804: it drops once (player x - x) >> 8, low byte, + 0x24 is below 0x50.
+const THWOMP_REACH: (u8, u8) = (0x24, 0x50);
+/// 0x0806E848: falling, the speed byte + 4 a frame up to 0x70.
+const THWOMP_GRAVITY: i32 = 4;
+const THWOMP_MAX_FALL: i32 = 0x70;
+/// Its feet probe 0x08169E78[0x0816A2BB[0x8A] & 0xF8 = 0x10] (dx 8, dy 0x20).
+const THWOMP_FEET: (i32, i32) = (8, 0x20);
+/// Landed: +0x23 = 0x40 frames of rest, +0x24 = 0x0C frames of dust.
+const THWOMP_REST: u8 = 0x40;
+const THWOMP_DUST: u8 = 0x0C;
+/// 0x0806E8C0: climbing back, speed byte 0xF0 (1 px a frame up).
+const THWOMP_CLIMB: i32 = -0x10;
+/// The landing's screen shake (0x03007820 + 0x0B = 0x18) and sound 0x6B.
+pub const THWOMP_SHAKE: u8 = 0x18;
+pub const THWOMP_SOUND: u8 = 0x6B;
+/// 0x0804F354: the player must look away (his +0x60 bit 6 equal to 0x0804A3AC's "the Boo
+/// is at or left of him") for 0x14 frames (+0x3A) before the Boo moves.
+const BOO_STARE: u8 = 0x14;
+/// 0x0816E40F / 0x0816E411: the speed bytes head for +0x0B (right, down) or -0x0B (left,
+/// up) by 1 a frame, on both axes.
+const BOO_SPEED: i32 = 0x0B;
+/// 0x0804A3D8: (its y - the player's) >> 10 as a byte, less 4, not negative: it rises.
+const BOO_RISE_STEPS: u8 = 4;
+/// Sound 0x8B (0x080E7D54) when it starts to move, at its screen x (+0x0C).
+pub const BOO_SOUND: u8 = 0x8B;
+/// The draw 0x08046C04: tile 0xD4 (hiding its face) or 0xD6 (moving, with the trail's
+/// 0x98 at the two trail points), 16x16, attributes 0x2A (0x6A facing right, 0xAA knocked
+/// out): palette 5, priority 1.
+const BOO_TILES: [u16; 2] = [0xD4, 0xD6];
+const BOO_TRAIL_TILE: u16 = 0x98;
+const BOO_PAL: u8 = 5;
+/// 0x08046970: a new trail point every 5 frames (+0x4E).
+const BOO_TRAIL_EVERY: u8 = 5;
+/// The off-screen masks the object loop sets before the main (0x08048198 / 0x08048200 with
+/// 0x0816A18E[0x8A] = 0x54): x + 0, 8 .. 0x28 against the camera x (0x08048138, offsets
+/// 0x08169616), and y + 0x30, + 0x40 against the camera y (0x080481B4).
+const THWOMP_MASK_COLUMNS: i32 = 6;
+const THWOMP_MASK_ROWS: i32 = 2;
+/// Its body tiles (16x16 and a mirrored 8x16 per row, palette 5, priority 1) and the
+/// landing dust's 0x0816F44C[+0x24 (at most 0x0B) >> 2], its h-flips 0x0816F452 (left)
+/// and 0x0816F455 (right).
+const THWOMP_TILES: [u16; 2] = [0xDA, 0xDE];
+const THWOMP_PAL: u8 = 5;
+const THWOMP_DUST_TILES: [u16; 3] = [0x14, 0x216, 0x218];
+const THWOMP_DUST_FLIP: [[bool; 3]; 2] = [[true, true, false], [false, false, false]];
 /// Tileset class (0x03003CF1) of the desert, where objects sink in quicksand (0x08046358).
 const DESERT_CLASS: u8 = 2;
 /// 0x08042A7C: sinking speed byte 4, and the +0x31 value at which the object is freed.
@@ -596,6 +654,36 @@ pub struct Sun {
     drawn: (i32, i32, u8, u8),
 }
 
+/// A Thwomp's own bytes (main 0x0806E8F0); the phase is +0x3A (`Enemy::phase`), the rest
+/// +0x23 (`hop_timer`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Thwomp {
+    /// +0x3B: the low byte of its pixel y at the start, where the climb stops.
+    home: u8,
+    /// +0x24: the landing dust's frames left; and as the draw saw it this frame.
+    pub dust: u8,
+    dust_drawn: u8,
+    /// Where the draw put it this frame (it draws before it moves).
+    drawn: (i32, i32),
+}
+
+/// A Boo's own bytes (main 0x0804FC28).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Boo {
+    /// +0x3A: frames the player has looked away, up to 0x14.
+    stare: u8,
+    /// +0x17: moved this frame (the draw's tile; sound 0x8B when it turns on).
+    pub moving: bool,
+    /// Started to move this frame.
+    pub started: bool,
+    /// The trail points +0x46 / +0x4A and +0x48 / +0x4C (px, newest first) and their
+    /// counter +0x4E, as the two draws of the frame saw them (0x08047400 before
+    /// 0x08046970 moves the trail on, 0x08046C50's after).
+    trail: [(i32, i32); 2],
+    trail_count: u8,
+    drawn: [([(i32, i32); 2], u8); 2],
+}
+
 /// A Chain Chomp's own bytes (main 0x08071600).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Chomp {
@@ -737,6 +825,8 @@ pub struct Enemy {
     drop_through: u8,
     frame_seen: u8,
     pub chain: Chomp,
+    pub thwomp: Thwomp,
+    pub boo: Boo,
     pub sun: Sun,
     pub whirl: Whirl,
     /// Where it was drawn this frame: the Goomba/Koopa mains 0x08053704 and 0x080538FC
@@ -811,6 +901,8 @@ impl Enemy {
         }
         // 0x08055F68: the Angry Sun starts 12 px left of its column.
         let x = if kind == ANGRY_SUN { x + SUN_INIT_DX } else { x };
+        // 0x0806E7F0: the Thwomp 4 px right; +0x3B = its y's low byte.
+        let x = if kind == THWOMP { x + THWOMP_INIT_DX } else { x };
         Self {
             kind,
             x: x * SUB,
@@ -820,7 +912,7 @@ impl Enemy {
             vx: if kind == WHIRLWIND {
                 // 0x0806084C: toward the player, by 0x08049F48's side.
                 WIND_DRIFT[(player.frame().0 * SUB + player.x.rem_euclid(SUB) < x * SUB) as usize] as i32 * 16
-            } else if is_bro(kind) || matches!(kind, PILE_DRIVER | FIRE_SNAKE | CHAIN_CHOMP | ANGRY_SUN | FLYING_PARATROOPA) { 0 } else { toward(player, x * SUB) * WALK_SPEED },
+            } else if is_bro(kind) || matches!(kind, PILE_DRIVER | FIRE_SNAKE | CHAIN_CHOMP | ANGRY_SUN | THWOMP | FLYING_PARATROOPA | BOO) { 0 } else { toward(player, x * SUB) * WALK_SPEED },
             vy: 0,
             state: EnemyState::Walking,
             age: 0,
@@ -850,7 +942,7 @@ impl Enemy {
             walk_count: 0,
             phase: 0,
             // 0x08070B4C (and the no-op 0x080533C0) leave +0x1A at 0 (facing left).
-            facing_right: !matches!(kind, CHAIN_CHOMP | ANGRY_SUN | FLYING_PARATROOPA) && toward(player, x * SUB) > 0,
+            facing_right: !matches!(kind, CHAIN_CHOMP | ANGRY_SUN | THWOMP | FLYING_PARATROOPA | BOO) && toward(player, x * SUB) > 0,
             drift: 0,
             body: 0,
             dropped: None,
@@ -880,6 +972,8 @@ impl Enemy {
                 drawn: ChompDrawn { at: (x, y), links: [(x as i16, y as i16); 4], ..ChompDrawn::default() },
                 ..Chomp::default()
             },
+            thwomp: Thwomp { home: y as u8, drawn: (x, y), ..Thwomp::default() },
+            boo: Boo::default(),
             sun: Sun::default(),
             whirl: Whirl { life: if kind == WHIRLWIND { WIND_LIFE } else { 0 }, ..Whirl::default() },
             drawn: None,
@@ -950,6 +1044,8 @@ impl Enemy {
             drop_through: 0,
             frame_seen: 0,
             chain: Chomp::default(),
+            thwomp: Thwomp::default(),
+            boo: Boo::default(),
             sun: Sun::default(),
             whirl: Whirl::default(),
             drawn: None,
@@ -1003,7 +1099,7 @@ impl Enemy {
             return true;
         }
         self.age = self.age.wrapping_add(1);
-        self.drawn = (self.state == EnemyState::Walking && matches!(self.kind, WALKER | KOOPA | RED_KOOPA | PARATROOPA))
+        self.drawn = (self.state == EnemyState::Walking && matches!(self.kind, WALKER | KOOPA | RED_KOOPA | PARATROOPA | BOO))
             .then(|| self.px());
         self.grace = self.grace.saturating_sub(1);
         self.turn_wait = self.turn_wait.saturating_sub(1);
@@ -1030,6 +1126,8 @@ impl Enemy {
             EnemyState::Walking if self.kind == GREEN_CHEEP => self.step_green_cheep(level, frame),
             EnemyState::Walking if self.kind == FIRE_SNAKE => self.step_fire_snake(level, player, frame),
             EnemyState::Walking if self.kind == CHAIN_CHOMP => self.step_chain_chomp(player),
+            EnemyState::Walking if self.kind == THWOMP => self.step_thwomp(level, player),
+            EnemyState::Walking if self.kind == BOO => self.step_boo(player),
             EnemyState::Walking if self.kind == ANGRY_SUN => self.step_angry_sun(player, frame),
             EnemyState::Walking if self.kind == WHIRLWIND => return self.step_whirlwind(player, frame),
             // Main 0x08051A08 in any other state (knocked out: state 6) breaks it into four
@@ -1283,6 +1381,183 @@ impl Enemy {
         self.trail.copy_within(0..SNAKE_TRAIL - 1, 1);
         let (x, y) = self.px();
         self.trail[0] = (x as i16, y as i16);
+    }
+
+    /// Thwomp, main 0x0806E8F0: draw (0x0806E6E4, with the dust while +0x24 runs), then
+    /// (state 2, objects not paused) the contact 0x080493AC at the drawn place and phase
+    /// 0x0816F458[+0x3A & 3]. +0x23 and +0x24 are counted down by the object loop first.
+    fn step_thwomp(&mut self, level: &Level, player: &Player) {
+        self.hop_timer = self.hop_timer.saturating_sub(1);
+        let at = self.px();
+        let t = &mut self.thwomp;
+        t.dust = t.dust.saturating_sub(1);
+        t.dust_drawn = t.dust;
+        t.drawn = at;
+        match self.phase {
+            // 0x0806E804: whole on the screen (0x08049D00: +0x1B | +0x14 = 0) and the
+            // player near (0x08049F48's low byte, 0x03003AE3): drop, speed 0.
+            0 => {
+                let frame_x = player.frame().0 * SUB + player.x.rem_euclid(SUB);
+                let dx = ((frame_x - self.x) >> 8) as u8;
+                if self.thwomp_on_screen() && dx.wrapping_add(THWOMP_REACH.0) < THWOMP_REACH.1 {
+                    self.phase = 1;
+                    self.vy = 0;
+                }
+            }
+            // 0x0806E848: y += speed (0x08049E80), speed + 4 up to 0x70, the floor probe
+            // (0x08045DF4); landed (+0x13 bit 2): snapped onto the tile (0x08045384),
+            // shake 0x18, sound 0x6B, dust 0x0C, rest 0x40.
+            1 => {
+                self.y += self.vy;
+                if self.vy < THWOMP_MAX_FALL * 16 {
+                    self.vy += THWOMP_GRAVITY * 16;
+                }
+                let (px, py) = self.px();
+                let (fx, fy) = (px + THWOMP_FEET.0, py + THWOMP_FEET.1);
+                if level.at(fx.div_euclid(TILE_PX), fy.div_euclid(TILE_PX)) != TileKind::Empty {
+                    self.y = (py & !(TILE_PX - 1)) * SUB;
+                    self.vy = 0;
+                    self.thud = true;
+                    self.thwomp.dust = THWOMP_DUST;
+                    self.hop_timer = THWOMP_REST;
+                    self.phase = 2;
+                }
+            }
+            // 0x0806E8C0: rested, back to phase 0 at its first height (y's low byte = +0x3B),
+            // else 1 px up.
+            _ => {
+                if self.hop_timer == 0 {
+                    if (self.y >> 8) as u8 == self.thwomp.home {
+                        self.phase = 0;
+                    } else {
+                        self.vy = THWOMP_CLIMB * 16;
+                        self.y += self.vy;
+                    }
+                }
+            }
+        }
+    }
+
+    /// No bit of the Thwomp's off-screen masks (+0x14 / +0x1B) set: every probe point's
+    /// screen coordinate in 0..0xEF.
+    fn thwomp_on_screen(&self) -> bool {
+        let (x, y) = self.px();
+        let (cx, cy) = self.camera;
+        (0..THWOMP_MASK_COLUMNS).all(|k| ((x + 8 * k - cx) as u16) < 0xF0)
+            && (1..=THWOMP_MASK_ROWS).all(|k| ((y - cy + 0x20 + 0x10 * k) as u16) < 0xF0)
+    }
+
+    /// The Thwomp's OAM entries, front first: the dust pieces (0x0806E5FC, slots 0x0C /
+    /// 0x0E), then the body (0x08047340 and 0x0806E6E4's mirrored right column) at the
+    /// drawn place, screen y + 1.
+    pub fn thwomp_sprites(&self, camera: (i32, i32)) -> Vec<crate::obj::ObjSprite> {
+        use crate::obj::ObjSprite;
+        let t = &self.thwomp;
+        let (sx, sy) = (t.drawn.0 - camera.0, t.drawn.1 - camera.1);
+        let mut out = Vec::new();
+        if !matches!(self.state, EnemyState::Walking | EnemyState::Dead) {
+            return out;
+        }
+        if t.dust_drawn != 0 && ((sy + 0x18 + 0x30) as u16) < 0x100 {
+            let i = (t.dust_drawn.min(0x0B) >> 2) as usize;
+            for (side, x) in [sx - 9, sx - 9 + 0x1A].into_iter().enumerate() {
+                if ((x + 0x30) as u16) <= 0x14F {
+                    out.push(ObjSprite { x, y: sy + 0x18, tile: THWOMP_DUST_TILES[i], size: 1, pal: 0, prio: 1, hflip: THWOMP_DUST_FLIP[side][i], ..ObjSprite::default() });
+                }
+            }
+        }
+        if ((sx + 0x20) as u16) < 0x120 {
+            let dead = self.state == EnemyState::Dead;
+            for (row, &tile) in THWOMP_TILES.iter().enumerate() {
+                let y = sy + 1 + 16 * row as i32;
+                out.push(ObjSprite { x: sx, y, tile, size: 1, pal: THWOMP_PAL, prio: 1, vflip: dead, ..ObjSprite::default() });
+                out.push(ObjSprite { x: sx + 16, y, tile, shape: 2, pal: THWOMP_PAL, prio: 1, hflip: true, vflip: dead, ..ObjSprite::default() });
+            }
+        }
+        out
+    }
+
+    /// Boo, main 0x0804FC28 (state 2): 0x0804F354 counts the frames the player looks away
+    /// (+0x3A, reset while he faces it); from 0x14 on, and unless it shares his pixel
+    /// column, the speeds head for 0x0816E40F[side] (0x08049F48's side; up when it is at
+    /// least 16 px below him, 0x0804A3D8) by 0x0816E411, it faces 0x0816E413[side] and moves
+    /// (0x08049DE0, 0x08049EA0). Else both speeds are 0. Then the contact (0x08048AC4: a
+    /// touch hurts, 0x0804A5F4), the draw and the trail (0x08046970).
+    fn step_boo(&mut self, player: &Player) {
+        let (fx, fy) = player.frame();
+        let (rx, ry) = (fx * SUB + player.x.rem_euclid(SUB), fy * SUB + player.y.rem_euclid(SUB));
+        // 0x0804A3AC: +0x40 when (its x - his) >> 8 < 1.
+        let left_of = (self.x - rx) >> 8 < 1;
+        let looks_away = left_of != player.facing_left;
+        let old = if looks_away { self.boo.stare } else { 0 };
+        if old < BOO_STARE {
+            self.boo.stare = old + 1;
+        }
+        let moving = old >= BOO_STARE && self.x >> 8 != rx >> 8;
+        self.boo.started = moving && !self.boo.moving;
+        self.boo.moving = moving;
+        if moving {
+            let approach = |v: i32, plus: bool| {
+                let target = if plus { BOO_SPEED * 16 } else { -BOO_SPEED * 16 };
+                if v == target { v } else if plus { v + 16 } else { v - 16 }
+            };
+            let right = toward(player, self.x) > 0;
+            self.vx = approach(self.vx, right);
+            self.facing_right = right;
+            let steps = ((self.y - ry) >> 10) as u8;
+            let rise = (steps.wrapping_sub(BOO_RISE_STEPS) as i8) >= 0;
+            self.vy = approach(self.vy, !rise);
+            self.x += self.vx;
+            self.y += self.vy;
+        } else {
+            self.vx = 0;
+            self.vy = 0;
+        }
+        // 0x08047400 draws, then 0x08046970 moves the trail on and 0x08046C04 draws again.
+        let at = self.px();
+        let b = &mut self.boo;
+        b.drawn[0] = (b.trail, b.trail_count);
+        if (b.trail_count.wrapping_sub(1) as i8) < 1 {
+            b.trail = [at, b.trail[0]];
+            b.trail_count = BOO_TRAIL_EVERY;
+        } else {
+            b.trail_count -= 1;
+        }
+        b.drawn[1] = (b.trail, b.trail_count);
+    }
+
+    /// The Boo's OAM entries (0x08046C04, twice a frame: 0x08046AD0 for the body, then
+    /// 0x08046B2C's trail points while it moves, skipped by +0x4E: the first at 2 and 5,
+    /// the second at 1 and 3), each through 0x080469CC: screen x + 0x10 below 0x100, y +
+    /// 0x10 below 0xB0, OBJ y = screen y + 1.
+    pub fn boo_sprites(&self, camera: (i32, i32)) -> Vec<crate::obj::ObjSprite> {
+        use crate::obj::ObjSprite;
+        let mut out = Vec::new();
+        let dead = match self.state {
+            EnemyState::Walking => false,
+            EnemyState::Dead => true,
+            _ => return out,
+        };
+        let moving = self.boo.moving && !dead;
+        let hflip = self.facing_right && !dead;
+        let mut put = |(x, y): (i32, i32), tile: u16| {
+            let (sx, sy) = (x - camera.0, y - camera.1);
+            if ((sx + 0x10) as u16) < 0x100 && ((sy + 0x10) as u16) < 0xB0 {
+                out.push(ObjSprite { x: sx, y: sy + 1, tile, size: 1, pal: BOO_PAL, prio: 1, hflip, vflip: dead, ..ObjSprite::default() });
+            }
+        };
+        for (trail, count) in self.boo.drawn {
+            put(self.px(), BOO_TILES[moving as usize]);
+            if moving {
+                if !matches!(count, 2 | 5) {
+                    put(trail[0], BOO_TRAIL_TILE);
+                }
+                if !matches!(count, 1 | 3) {
+                    put(trail[1], BOO_TRAIL_TILE);
+                }
+            }
+        }
+        out
     }
 
     /// Chain Chomp, main 0x08071600 (state 2, objects not paused): the facing from the
@@ -2784,7 +3059,8 @@ impl Enemy {
         // 0x080493AC: sliding, a touch from above (it scores as a stomp, 0x08048B3C, whose
         // bounce the slide cancels) knocks the object out whatever the stomp did; from the
         // side it hurts as usual. Plants only ever hurt (+0x64 bit 0x1000).
-        if player.slide != 0 && !self.is_plant() && player.frame().1 <= self.px().1 - SLIDE_ABOVE {
+        // The Boo's main touches through 0x08048AC4 only, which has no slide case.
+        if player.slide != 0 && !self.is_plant() && self.kind != BOO && player.frame().1 <= self.px().1 - SLIDE_ABOVE {
             self.slide_knock_out(player);
             return Contact::SlideKill;
         }
@@ -2801,8 +3077,12 @@ impl Enemy {
         match self.state {
             // +0x64 bit 0x1000: 0x08048F80 sends even a landing to 0x08048D88, which hurts.
             EnemyState::Plant { .. } => Contact::HurtPlayer,
-            // 0x0816A516[0x59] = [0x89] = 0x1201: the Fire Snake and the Chain Chomp only hurt.
-            EnemyState::Walking if matches!(self.kind, FIRE_SNAKE | CHAIN_CHOMP) => Contact::HurtPlayer,
+            // 0x0816A516[0x59] = [0x89] = 0x1201: the Fire Snake and the Chain Chomp only hurt;
+            // [0x8A] = 0x1234, the Thwomp too.
+            EnemyState::Walking if matches!(self.kind, FIRE_SNAKE | CHAIN_CHOMP | THWOMP) => Contact::HurtPlayer,
+            // The Boo's 0x08048AC4 -> 0x08048B18 -> 0x081698C8[0x2F] = 0x08048AD4: any
+            // touch hurts (0x0804A5F4).
+            EnemyState::Walking if self.kind == BOO => Contact::HurtPlayer,
             // 0x080564BC: contact only once it has woken (+0x35).
             EnemyState::Walking if self.kind == ANGRY_SUN => {
                 if self.sun.phase == 0 { Contact::None } else { Contact::HurtPlayer }
@@ -2900,8 +3180,9 @@ impl Enemy {
     /// timer 0xFF, wings lost). Both hop up with speed byte 0xD0 and move 8/16 px per frame
     /// away from the player (0x08169D80).
     pub fn tail_hit(&mut self, (x, y, w, h): (i32, i32, i32, i32), player: &Player) -> bool {
-        // 0x080496B8: types with 0x0816A3E8 bit 7 (Dry Bones) shrug off the tail.
-        if !self.reachable() || self.grace > 0 || self.kind == DRY_BONES || !self.overlaps_box(x, y, w, h) {
+        // 0x080496B8: types with 0x0816A3E8 bit 7 (Dry Bones; the Thwomp, [0x8A] = 0x85;
+        // the Boo, [0x2F] = 0x81) shrug off the tail.
+        if !self.reachable() || self.grace > 0 || matches!(self.kind, DRY_BONES | THWOMP | BOO) || !self.overlaps_box(x, y, w, h) {
             return false;
         }
         // 0x080496B8: a plant hidden in its pipe (+0x14 set by main) is out of reach
@@ -2952,6 +3233,8 @@ impl Enemy {
             BRO_BOX
         } else if self.kind == PILE_DRIVER {
             PILE_DRIVER_BOX
+        } else if self.kind == THWOMP {
+            THWOMP_BOX
         } else {
             FIRE_BOX
         };
@@ -2963,8 +3246,9 @@ impl Enemy {
         // 0x0816A516[0x78] = 0x201: Bullet Bills are fire-proof too. Hammers (type 2) knock
         // them out all the same (none has bit 0x400).
         // 0x0816A516[0x6B] = 0x20C: the Pile Driver too.
-        // 0x0816A516[0x59] = [0x89] = 0x1201: the Fire Snake and the Chain Chomp too.
-        if !hammer && matches!(self.kind, BUZZY | DRY_BONES | PILE_DRIVER | FIRE_SNAKE | CHAIN_CHOMP | ANGRY_SUN | crate::ship::BULLET_BILL) {
+        // 0x0816A516[0x59] = [0x89] = 0x1201: the Fire Snake and the Chain Chomp too;
+        // [0x8A] = 0x1234, the Thwomp (a hammer knocks it out); [0x2F] = 0x201, the Boo.
+        if !hammer && matches!(self.kind, BUZZY | DRY_BONES | PILE_DRIVER | FIRE_SNAKE | CHAIN_CHOMP | ANGRY_SUN | THWOMP | BOO | crate::ship::BULLET_BILL) {
             return Some(false);
         }
         if self.is_plant() {
@@ -3214,7 +3498,8 @@ impl Enemy {
     pub fn list_leaves(&self, camera_x: i32, counter: u32) -> bool {
         let limits = match (self.state, self.kind) {
             (EnemyState::Walking, WALKER | KOOPA | PARATROOPA) => (OFFSCREEN_RIGHT_WIDE, OFFSCREEN_LEFT_WIDE),
-            (EnemyState::Walking, RED_KOOPA | RED_PARATROOPA) | (EnemyState::Plant { .. }, _) => (OFFSCREEN_RIGHT, OFFSCREEN_LEFT),
+            // The Boo's 0x0804FC28 also 0x0804A1C0 (mGBA, 0x18E: freed past camera + 0x120).
+            (EnemyState::Walking, RED_KOOPA | RED_PARATROOPA | BOO) | (EnemyState::Plant { .. }, _) => (OFFSCREEN_RIGHT, OFFSCREEN_LEFT),
             // 0x08053C04: 0x0804A1B4 (param 2).
             (EnemyState::Walking, FLYING_PARATROOPA) => (OFFSCREEN_RIGHT_FAR, OFFSCREEN_LEFT_FAR),
             _ => return false,
@@ -4739,6 +5024,103 @@ mod tests {
         e.frame_seen = 2;
         assert_eq!(e.contact(&small), Contact::None, "tested every other frame");
     }
+    #[test]
+    fn boo_follows_while_the_player_looks_away() {
+        let lvl = level();
+        // The player at frame x 0x40 facing right; the Boo 0x60 px to his right, 0x40 up.
+        let mut p = player_at(0x40);
+        p.facing_left = false;
+        let (fx, fy) = p.frame();
+        let mut e = Enemy::spawn_at(BOO, fx + 0x60, fy - 0x40, &p);
+        let start = (e.x, e.y);
+        // Faced, it stays (and draws the hiding tile, no trail).
+        run(&mut e, &lvl, &p, 40);
+        assert_eq!(((e.x, e.y), e.boo.stare, e.boo.moving), (start, 1, false));
+        assert_eq!(e.boo_sprites((0, 0)).iter().map(|o| o.tile).collect::<Vec<_>>(), [0xD4, 0xD4]);
+        // Looked away: +0x3A counts on from 1 to 0x14 (0x13 frames), then it moves; the speeds ramp
+        // by 1 to -0x0B across and +0x0B down (mGBA, 0x18E: 0x41FF0 / 0x12010 first).
+        p.facing_left = true;
+        run(&mut e, &lvl, &p, BOO_STARE as u32 - 1);
+        assert_eq!(((e.x, e.y), e.boo.moving), (start, false));
+        e.step(&lvl, &p, 0);
+        assert!(e.boo.moving && e.boo.started, "sound 0x8B");
+        assert_eq!((e.x - start.0, e.y - start.1, e.vx, e.vy), (-0x10, 0x10, -0x10, 0x10));
+        run(&mut e, &lvl, &p, 20);
+        assert_eq!((e.vx, e.vy, e.facing_right, e.boo.started), (-BOO_SPEED * 16, BOO_SPEED * 16, false, false));
+        // Faced again it stops at once, both speeds 0.
+        p.facing_left = false;
+        let at = (e.x, e.y);
+        e.step(&lvl, &p, 0);
+        assert_eq!(((e.x, e.y), e.vx, e.vy, e.boo.stare), (at, 0, 0, 1));
+        // Any touch hurts, even from above or sliding; the tail does nothing, fire bursts,
+        // a hammer knocks it out.
+        let mut over = player_at(e.px().0);
+        over.y = e.y - 8 * SUB;
+        over.slide = 0x40;
+        assert_eq!(e.contact(&over), Contact::HurtPlayer);
+        let (x, y) = e.px();
+        assert!(!e.tail_hit((x, y, 16, 16), &over));
+        assert_eq!(e.fireball_hit((x + 4, y + 4), 1, false), Some(false));
+        assert_eq!(e.fireball_hit((x + 4, y + 4), 1, true), Some(true));
+        assert_eq!(e.state, EnemyState::Dead);
+    }
+
+    #[test]
+    fn thwomp_drops_on_a_near_player_rests_and_climbs_back() {
+        let lvl = level();
+        let p = player_at(150);
+        // Column 10, row 1: x 0xA4 (4 px right of the column), y 0x10.
+        let mut e = Enemy::spawn_at(THWOMP, 10 * TILE_PX, TILE_PX, &p);
+        assert_eq!(e.px(), (0xA4, 0x10));
+        // Off the screen (+0x14 / +0x1B set) it waits, the player near or not.
+        for camera in [(0xA4 - 0xF0 + 1, 0), (0xA4 - 0x28 + 0xF0, 0), (0x40, 0x10 + 0x30 + 1)] {
+            e.camera = camera;
+            run(&mut e, &lvl, &p, 5);
+            assert_eq!((e.phase, e.y), (0, 0x10 * SUB), "{camera:?}");
+        }
+        e.camera = (0x40, 0);
+        let far = player_at(0xA4 + 0x2C);
+        run(&mut e, &lvl, &far, 5);
+        assert_eq!(e.phase, 0, "(dx + 0x24) & 0xFF >= 0x50");
+        e.step(&lvl, &p, 0);
+        assert_eq!((e.phase, e.vy), (1, 0));
+        // y += speed, then speed + 4 (mGBA, 0x18E: 0x11000, 0x11000, 0x11040, 0x110C0, ..);
+        // the feet (y + 0x20) reach row 7 on the 24th frame: (k - 1) k / 2 * 0x40 >= 0x4000.
+        let mut ys = Vec::new();
+        for _ in 0..24 {
+            assert!(!e.thud);
+            e.step(&lvl, &p, 0);
+            ys.push(e.y);
+        }
+        assert_eq!(ys[..4], [0x1000, 0x1040, 0x10C0, 0x1180]);
+        assert!(e.thud, "sound 0x6B and the shake");
+        assert_eq!((e.y, e.vy, e.phase, e.hop_timer, e.thwomp.dust), (0x50 * SUB, 0, 2, THWOMP_REST, THWOMP_DUST));
+        // The next frame's draw shows the dust (0x0B: tile 0x218) in front of the body.
+        e.step(&lvl, &p, 0);
+        let s = e.thwomp_sprites(e.camera);
+        assert_eq!(s.iter().map(|o| o.tile).collect::<Vec<_>>(), [0x218, 0x218, 0xDA, 0xDA, 0xDE, 0xDE]);
+        assert_eq!((s[2].x, s[2].y, s[3].x, s[3].shape, s[3].hflip), (0xA4 - 0x40, 0x51, 0xA4 - 0x40 + 16, 2, true));
+        // +0x23 runs out 0x3F frames after the landing; then 1 px up a frame (the first on
+        // the frame it reaches 0) to y 0x10, and phase 0 a frame later (mGBA, 0x18E: landed
+        // on frame 103, 0x60 px up, phase 0 on frame 263).
+        let mut f = 1;
+        while e.phase != 0 {
+            e.step(&lvl, &p, 0);
+            f += 1;
+        }
+        assert_eq!(f, THWOMP_REST as i32 - 1 + (0x50 - 0x10) + 1);
+        assert_eq!(e.y, 0x10 * SUB);
+        // It only hurts; fire bursts on it and the tail does nothing, a hammer knocks it out.
+        assert_eq!(e.contact(&p), Contact::None, "the player is below its box");
+        let mut over = player_at(0xA4);
+        over.y = e.y + 8 * SUB;
+        assert_eq!(e.contact(&over), Contact::HurtPlayer);
+        let (x, y) = e.px();
+        assert!(!e.tail_hit((x, y, 16, 16), &p));
+        assert_eq!(e.fireball_hit((x + 8, y + 8), 1, false), Some(false));
+        assert_eq!(e.fireball_hit((x + 8, y + 8), 1, true), Some(true));
+    }
+
     #[test]
     fn chain_chomp_lunges_from_its_post_trails_its_links_and_only_hurts() {
         let lvl = level();

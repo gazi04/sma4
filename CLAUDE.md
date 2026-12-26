@@ -28,7 +28,7 @@ cargo clippy --workspace --all-targets
   `--place <hex type>@<col>`, `--hit <col>,<row>`, `--no-enemies`, `--map`, `--lives`,
   `--cleared`, `--behind`, `--viewer`, `--spade`, `--streak <n>`, `--title`, `--ending`,
   `--world <1-9>` (start on that world's map), `--map-bro <col>,<row>` (the map's Hammer Bro on a cell), `--map-airship <col>,<row>`, `--map-at <col>,<row>` (Mario on
-  a map cell), `--items <hex,...>` (inventory; `Q` is L in scripts), `--progress <n>` (game
+  a map cell), `--map-return <lock>` (back on the map from a clear, opening that fortress lock), `--items <hex,...>` (inventory; `Q` is L in scripts), `--progress <n>` (game
   beaten: the Advance Coin).
 - Level ids: 1-1 0x22, 1-2 0x4B, 1-3 0x0C, 1-4 0xD2, 1-5 0x82, 1-6 0xD1, fortress 0x1CB,
   1-5's sky room 0x154, Hammer Bro arenas 0x4E / 0x4F. World 2: 2-1 0x189, 2-2 0x5B, 2-3 0x18D, 2-4 0x190, 2-5 0x18B, the sun's desert 0x59.

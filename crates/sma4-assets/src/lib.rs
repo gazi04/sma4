@@ -1316,6 +1316,16 @@ pub const MAP_PUFF_SIZE: u32 = 32;
 pub fn map_card_path(dir: &Path) -> PathBuf {
     dir.join("map").join("card.png")
 }
+/// A fortress crumbling on the map (`sma4_core::world_map::WorldMap::crumble`): five 16x16
+/// cells (the last two 16x8 OBJs at the top).
+pub fn map_crumble_path(dir: &Path) -> PathBuf {
+    dir.join("map").join("crumble.png")
+}
+/// The map's metatile atlas (as `WorldMapAsset::atlas`) in the BG palettes of a lock's flash
+/// (`sma4_core::world_map::WorldMap::flash`), `kind` 2 or 3.
+pub fn map_flash_path(dir: &Path, world: u8, kind: u8) -> PathBuf {
+    dir.join("map").join(format!("world{}_flash{kind}.png", world + 1))
+}
 
 const MAP_OBJECTS_MAGIC: &[u8; 8] = b"SMA4MO02";
 

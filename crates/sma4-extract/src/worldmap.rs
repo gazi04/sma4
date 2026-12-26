@@ -232,7 +232,8 @@ pub fn extract_world_map(
     let t = m.read(THRESHOLDS, 4)?;
     let thresholds = [t[0], t[1], t[2], t[3]];
 
-    let pal = parse_palette(&m.read(BG_PAL_BUFFER, 0x200)?);
+    let pal_bytes = m.read(BG_PAL_BUFFER, 0x200)?;
+    let pal = parse_palette(&pal_bytes);
     let cnt = u16::from_le_bytes(m.read(BG1_CNT, 2)?.try_into().unwrap_or([0, 0]));
     let char_base = VRAM + ((cnt as u32 >> 2) & 3) * 0x4000;
     let table = rom.ptr(METATILE_TABLES + m.read(MAP_TILESET, 1)?[0] as u32 * 4)?;
@@ -245,24 +246,42 @@ pub fn extract_world_map(
 
     // Atlas: one 16-px column per animation frame, 256 metatiles down.
     let (aw, ah) = (16 * MAP_ANIM_FRAMES, 16 * 256);
-    let mut atlas = vec![0u8; (aw * ah * 4) as usize];
-    let mut frame0 = Vec::new();
-    for f in 0..MAP_ANIM_FRAMES {
-        let mut chars = m.read(char_base, 0x8000)?;
-        let k = f + if world == 3 || world == 6 { 4 } else { 0 };
-        let frame = rom.decompress(rom.ptr(ANIM_LZ + k * 4)?)?;
-        let off = rom.u16(ANIM_OFFSETS + k * 2)? as usize;
-        chars[..ANIM_BYTES].copy_from_slice(&frame[off..off + ANIM_BYTES]);
-        let cells: Vec<Vec<u8>> = entries.iter().map(|&e| metatile(&chars, &pal, e)).collect();
-        for (id, cell) in cells.iter().enumerate() {
-            for y in 0..16 {
-                let dst = (((id as u32 * 16 + y) * aw + f * 16) * 4) as usize;
-                atlas[dst..dst + 64]
-                    .copy_from_slice(&cell[(y * 64) as usize..(y * 64 + 64) as usize]);
+    let render_atlas = |m: &mut Machine, pal: &[sma4_rom::gfx::Bgr555]| -> Result<(Vec<u8>, Vec<Vec<u8>>), ExtractError> {
+        let mut atlas = vec![0u8; (aw * ah * 4) as usize];
+        let mut frame0 = Vec::new();
+        for f in 0..MAP_ANIM_FRAMES {
+            let mut chars = m.read(char_base, 0x8000)?;
+            let k = f + if world == 3 || world == 6 { 4 } else { 0 };
+            let frame = rom.decompress(rom.ptr(ANIM_LZ + k * 4)?)?;
+            let off = rom.u16(ANIM_OFFSETS + k * 2)? as usize;
+            chars[..ANIM_BYTES].copy_from_slice(&frame[off..off + ANIM_BYTES]);
+            let cells: Vec<Vec<u8>> = entries.iter().map(|&e| metatile(&chars, pal, e)).collect();
+            for (id, cell) in cells.iter().enumerate() {
+                for y in 0..16 {
+                    let dst = (((id as u32 * 16 + y) * aw + f * 16) * 4) as usize;
+                    atlas[dst..dst + 64].copy_from_slice(&cell[(y * 64) as usize..(y * 64 + 64) as usize]);
+                }
+            }
+            if f == 0 {
+                frame0 = cells;
             }
         }
-        if f == 0 {
-            frame0 = cells;
+        Ok((atlas, frame0))
+    };
+    let (atlas, frame0) = render_atlas(m, &pal)?;
+    // The flash before a fortress lock opens (`sma4_core::world_map::WorldMap::flash`):
+    // 0x0801022C run with 0x03003850 at an index of each pattern (2: 0x0813D038[world],
+    // 3: 0x0813D59C[world]), the atlas drawn again in the BG palettes it leaves.
+    if world != WARP_ZONE {
+        for (kind, timer) in [(2u8, FLASH_TIMER_2), (3, FLASH_TIMER_3)] {
+            m.w8(FLASH_TIMER, timer)?;
+            m.call(FN_FLASH, &[])?;
+            let flash = parse_palette(&m.read(BG_PAL_BUFFER, 0x200)?);
+            let (pixels, _) = render_atlas(m, &flash)?;
+            Rgba { width: aw, height: ah, pixels }
+                .write_png(&sma4_assets::map_flash_path(out_dir, world, kind))
+                .map_err(|e| ExtractError(e.to_string()))?;
+            m.write(BG_PAL_BUFFER, &pal_bytes)?;
         }
     }
 
@@ -652,6 +671,7 @@ pub fn extract_map_objects(rom: &Rom, m: &mut Machine, world: u8, out_dir: &std:
     if world == 0 {
         extract_map_puff(rom, m, out_dir)?;
         extract_map_card(rom, m, out_dir)?;
+        extract_map_crumble(m, out_dir)?;
     }
     Ok(())
 }
@@ -661,6 +681,40 @@ pub fn extract_map_objects(rom: &Rom, m: &mut Machine, world: u8, out_dir: &std:
 /// 0xE) >> 1. A clear's sub-state 8 flips it over the panel with tiles 0x56 and 0x58 in
 /// palette 0 (OAM 59; mGBA). Three 16x16 cells: the card, then the flip's two.
 const CARD_TILE: u32 = 0x0813_A557;
+/// The map's BG palette flash (0x0801022C) and its timer 0x03003850: 0x2C leaves pattern
+/// 0x0813D5C0[0x2B] = 2, 0x29 leaves [0x28] = 3.
+const FN_FLASH: u32 = 0x0801_022C;
+const FLASH_TIMER: u32 = 0x0300_3850;
+const FLASH_TIMER_2: u8 = 0x2C;
+const FLASH_TIMER_3: u8 = 0x29;
+
+/// A fortress crumbling on the map (0x0800F6D4, OAM 59 over Mario's lower OBJ): frames
+/// 0x0813D64C[k], tiles 0x246, 0x248, 0x24A (16x16) and 0x24C, 0x26C (16x8), palette 0.
+const CRUMBLE_OBJS: [(u16, u16); 5] = [(0x246, 0), (0x248, 0), (0x24A, 0), (0x24C, 0x4000), (0x26C, 0x4000)];
+
+fn extract_map_crumble(m: &mut Machine, out_dir: &std::path::Path) -> Result<(), ExtractError> {
+    let s = 16u32;
+    let n = CRUMBLE_OBJS.len() as u32;
+    let mut sheet = Rgba { width: s * n, height: s, pixels: vec![0; (s * n * s * 4) as usize] };
+    for (i, (tile, shape)) in CRUMBLE_OBJS.into_iter().enumerate() {
+        for slot in 0..128 {
+            m.w16(OAM_BUF + slot * 8, 0xA0)?;
+        }
+        let at = OAM_BUF + OBJ_SLOT * 8;
+        m.w16(at, shape)?;
+        m.w16(at + 2, if shape == 0 { 0x4000 } else { 0 })?;
+        m.w16(at + 4, tile)?;
+        let mut canvas = Rgba { width: 240, height: 160, pixels: vec![0; 240 * 160 * 4] };
+        draw_oam(m, &mut canvas, OBJ_SLOT..OBJ_SLOT + 1)?;
+        for y in 0..s {
+            let src = (y * 240 * 4) as usize;
+            let dst = ((y * sheet.width + i as u32 * s) * 4) as usize;
+            sheet.pixels[dst..dst + (s * 4) as usize].copy_from_slice(&canvas.pixels[src..src + (s * 4) as usize]);
+        }
+    }
+    sheet.write_png(&sma4_assets::map_crumble_path(out_dir)).map_err(|e| ExtractError(e.to_string()))
+}
+
 const CARD_ATTR: u32 = 0x0813_A559;
 const CARD_FLIP_TILES: [u16; 2] = [0x56, 0x58];
 

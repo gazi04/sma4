@@ -72,6 +72,10 @@ pub const MAP_WALKERS: u8 = 0x7D;
 /// A coin quota's reward appearing on the map (0x08032CF4 / 0x08032EC0): a jingle in
 /// slot 0, below the effects' ids.
 pub const COIN_REWARD: u8 = 9;
+/// A fortress lock opening on the map (0x08010628).
+pub const LOCK_OPEN: u8 = 9;
+/// A fortress crumbling to rubble on the map (0x0800F8C8).
+pub const MAP_CRUMBLE: u8 = 0x19;
 /// The stars bringing Mario in at a world's start (0x0802FF40).
 pub const MAP_STARS: u8 = 0x22;
 /// The map's airship setting off after a death in it (0x08030978).

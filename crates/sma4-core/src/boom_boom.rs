@@ -46,11 +46,13 @@ const GET_UP_HOP: i32 = -0x2D;
 const LEAP_TIME: u8 = 0x3F;
 const LEAP_SPEED: i32 = 0x20;
 /// Run speed toward the player (0x0816F250), re-aimed every 0x40 frames; phase 4 runs at
-/// 0x18 (0x0816F252 + 2 in World 1) re-aimed every 0x20.
+/// 0x0816F252[side + 2] = 0x18 in World 1 (0x03002A69 = 0), else [side] = 0x20, re-aimed
+/// every 0x20.
 const RUN_SPEED: i32 = 0x10;
-const FAST_SPEED: i32 = 0x18;
-/// Phase 3's crouch (+0x35 = 0x30 in World 1) before the big leap (speed 0xA0).
-const CROUCH: u8 = 0x30;
+const FAST_SPEED: [i32; 2] = [0x20, 0x18];
+/// Phase 3's crouch (+0x35 = 0x30 in World 1, 0x18 past it) before the big leap (speed
+/// 0xA0).
+const CROUCH: [u8; 2] = [0x18, 0x30];
 const CROUCH_AT: u32 = 0x61;
 const BIG_LEAP: i32 = -0x60;
 /// Turns at the screen's edges (0x0806CEE0): screen x < 8 moving left, > 0xCF moving right.
@@ -73,11 +75,34 @@ pub const FRAME_WAITING: u8 = 7;
 pub const FRAME_BEATEN: u8 = 8;
 const FRAME_CROUCH: u8 = 0x0B;
 
-/// Arena 0 (the World 1 mini-fortress, +0x43 = 0): intro steps 0x0816F26E[0] = 0x90; a
-/// block 0x0816F33E[0] = 0xE4 every 0x20 steps at y 0x100 + 0x0816F2A1[step >> 5].
-const INTRO_STEPS: u8 = 0x90;
+/// Init 0x0806CB5C: the arena (+0x43) by level id (0x03003A2F clear); any other level
+/// 0xFF, which the port runs as arena 0.
+const ARENAS: [u16; 14] = [0x1CB, 0x18E, 0x1CF, 0x1CE, 0x1DE, 0x1DF, 0x1D2, 0x1C7, 0x1D8, 0xC6, 0x1D6, 0x1DA, 0x1D5, 0x1E1];
+/// The intro by arena: 0x0816F26E[arena] steps; a block 0x0816F33E[arena] every 0x20
+/// steps at x camera + 8, y 0x100 + 0x0816F2A1[arena * 6 + (step >> 5)] (0x0806D280).
+const INTRO_STEPS: [u8; 14] = [0x90, 0x70, 0x90, 0xB0, 0x90, 0x90, 0x90, 0x90, 0x90, 0x70, 0x90, 0x90, 0x70, 0x50];
+const INTRO_BLOCKS: [u16; 14] = [0xE4, 0x5D, 0xE4, 0xE4, 0xE4, 0xE4, 0xE4, 0xE4, 0xE4, 0x3A, 0xE4, 0xE4, 0xE4, 0xE4];
+const INTRO_BLOCK_Y: [[u8; 6]; 14] = [
+    [0x00, 0x80, 0x70, 0x60, 0x50, 0xFF],
+    [0xFF, 0x90, 0x80, 0x70, 0xFF, 0xFF],
+    [0xFF, 0x80, 0x70, 0x60, 0x50, 0xFF],
+    [0xFF, 0x90, 0x80, 0x70, 0x60, 0x50],
+    [0xFF, 0x30, 0x20, 0x10, 0x00, 0xFF],
+    [0xFF, 0x80, 0x70, 0x60, 0x50, 0xFF],
+    [0xFF, 0x80, 0x70, 0x60, 0x50, 0xFF],
+    [0xFF, 0x80, 0x70, 0x60, 0x50, 0xFF],
+    [0xFF, 0x80, 0x70, 0x60, 0x50, 0xFF],
+    [0xFF, 0x80, 0x70, 0x60, 0xFF, 0xFF],
+    [0xFF, 0x80, 0x70, 0x60, 0x50, 0xFF],
+    [0xFF, 0x80, 0x70, 0x60, 0x50, 0xFF],
+    [0xFF, 0x30, 0x20, 0x10, 0xFF, 0xFF],
+    [0xFF, 0x90, 0x80, 0xFF, 0xFF, 0xFF],
+];
+/// World 1's block (arena 0).
 pub const INTRO_BLOCK: u16 = 0xE4;
-const INTRO_BLOCK_Y: [i32; 6] = [0x00, 0x80, 0x70, 0x60, 0x50, 0xFF];
+/// Block 0x5D (World 2's fortress) comes with 0x5B 16 px to its left (0x0806D280), and a
+/// second puff (0x0806D21C(1): screen x 0x0816F38C[1] = 0 instead of [0] = 8).
+const PAIRED_BLOCK: (u16, u16) = (0x5D, 0x5B);
 /// Then 0x10 frames still and the camera 1 px a frame for 0x10 frames (0x0806D424).
 const SLIDE_WAIT: u8 = 0x10;
 const SLIDE: u8 = 0x10;
@@ -117,6 +142,15 @@ pub struct BoomBoom {
     /// Fireball flash +0x25.
     pub flash: u8,
     pub phase: u8,
+    /// +0x43: the arena (0x0806CB5C).
+    pub arena: u8,
+    /// +0x3B: the map lock his ball opens (init 0x0806CB5C: the u16 at +0x0A, the list's
+    /// row >> 4, after which y = y & 0xFFFF | 0x10000: the row's high nibble is the lock,
+    /// he stands at row 0x10 | its low nibble; 0x0806DF60 leaves it in 0x03003872 for the
+    /// map, `WorldMap::lock`).
+    pub lock: u8,
+    /// 0x03002A69 = 0: phases 3 and 4 use World 1's numbers.
+    world1: bool,
     /// Intro routine +0x3E and its counters +0x4E / +0x41.
     intro: u8,
     intro_count: u8,
@@ -128,9 +162,10 @@ pub struct BoomBoom {
 pub struct Events {
     /// Phase 0: the camera locks at this x (left limit; the player stops and is frozen).
     pub lock_camera: Option<i32>,
-    /// Intro: a block appears at this cell (sound 0x57 and a puff 4 frames later).
-    pub block: Option<(i32, i32)>,
-    pub puff: Option<(i32, i32)>,
+    /// Intro: blocks appear at these cells, metatile and cell; their puffs (and sound
+    /// 0x57) come 4 frames before (the count runs down).
+    pub blocks: Vec<(u16, (i32, i32))>,
+    pub puffs: Vec<(i32, i32)>,
     /// Intro: the camera moves 1 px right.
     pub camera_step: bool,
     /// The fight starts: the camera stays where it is and the player moves again.
@@ -143,11 +178,12 @@ pub struct Events {
 }
 
 impl BoomBoom {
-    /// Init 0x0806CB5C at the list cell's top-left (px).
-    pub fn spawn(x: i32, y: i32) -> Self {
+    /// Init 0x0806CB5C at the list cell's top-left (px), in level `level_id` of World
+    /// `world` (from 1).
+    pub fn spawn(x: i32, y: i32, level_id: u16, world: u8) -> Self {
         Self {
             x: x * SUB,
-            y: y * SUB,
+            y: (y & 0xFF | 0x100) * SUB,
             vx: 0,
             vy: 0,
             bits: 0,
@@ -163,6 +199,9 @@ impl BoomBoom {
             dazed: 0,
             flash: 0,
             phase: 0,
+            lock: (y >> 8) as u8,
+            arena: ARENAS.iter().position(|&l| l == level_id).unwrap_or(0) as u8,
+            world1: world <= 1,
             intro: 0,
             intro_count: 0,
             slide: 0,
@@ -373,7 +412,7 @@ impl BoomBoom {
             self.phase = 1;
             self.intro = 0;
             self.slide = 0;
-            self.intro_count = INTRO_STEPS;
+            self.intro_count = INTRO_STEPS[self.arena as usize];
         }
     }
 
@@ -389,10 +428,23 @@ impl BoomBoom {
                     self.slide = SLIDE;
                     return;
                 }
-                let at = (camera_x + 8, 0x100 + INTRO_BLOCK_Y[step]);
+                let a = self.arena as usize;
+                let at = (camera_x + 8, 0x100 + INTRO_BLOCK_Y[a][step] as i32);
+                let cell = |x: i32| (x.div_euclid(TILE_PX), at.1.div_euclid(TILE_PX));
+                let paired = INTRO_BLOCKS[a] == PAIRED_BLOCK.0;
                 match self.intro_count & 0x1F {
-                    0 => ev.block = Some((at.0.div_euclid(TILE_PX), at.1.div_euclid(TILE_PX))),
-                    4 => ev.puff = Some(at),
+                    0 => {
+                        ev.blocks.push((INTRO_BLOCKS[a], cell(at.0)));
+                        if paired {
+                            ev.blocks.push((PAIRED_BLOCK.1, cell(at.0 - TILE_PX)));
+                        }
+                    }
+                    4 => {
+                        ev.puffs.push(at);
+                        if paired {
+                            ev.puffs.push((camera_x, at.1));
+                        }
+                    }
                     _ => {}
                 }
                 self.intro_count -= 1;
@@ -456,7 +508,7 @@ impl BoomBoom {
             }
             // ((frame & 0xFF) + 0x1F) & 0xFF7F == 0: the frame counter's low byte is 0x61.
             if frame & 0xFF == CROUCH_AT {
-                self.crouch = CROUCH;
+                self.crouch = CROUCH[self.world1 as usize];
             }
             return;
         }
@@ -480,7 +532,7 @@ impl BoomBoom {
         self.walk = self.walk.wrapping_add(1);
         self.run(level, sx, frame);
         if self.on_ground() && frame & 0x1F == 0 {
-            self.vx = self.toward(player, FAST_SPEED);
+            self.vx = self.toward(player, FAST_SPEED[self.world1 as usize]);
         }
     }
 
@@ -522,13 +574,15 @@ pub struct Ball {
     /// Leaped up and started to fall (+0x35): can be touched.
     falling: bool,
     pub touched: bool,
+    /// Boom Boom's lock (`BoomBoom::lock`).
+    pub lock: u8,
     /// After the tally: +0x23 to leaving.
     pub leave_timer: u8,
 }
 
 impl Ball {
     fn burst(b: &BoomBoom) -> Self {
-        Self { x: b.x + 8 * SUB, y: b.y, vy: BALL_LEAP, falling: false, touched: false, leave_timer: 0 }
+        Self { x: b.x + 8 * SUB, y: b.y, vy: BALL_LEAP, falling: false, touched: false, lock: b.lock, leave_timer: 0 }
     }
 
     pub fn px(&self) -> (i32, i32) {

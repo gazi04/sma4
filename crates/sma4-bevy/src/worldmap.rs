@@ -37,6 +37,8 @@ const Z_MARIO: f32 = 41.5;
 /// World 1's map (mGBA: every entry tile 0xFF; DISPCNT 0x1B00, BG1CNT 0xDA03, BG3CNT
 /// 0x1F01), so priority 3 leaves the flip drawn exactly as on top of the map.
 const Z_CARD: f32 = Z_MARIO;
+/// A fortress crumbling (OAM 59, priority 0): over the card (OAM 69).
+const Z_CRUMBLE: f32 = Z_MARIO + 0.05;
 const Z_STARS: f32 = 41.6;
 /// World 9's sign (BG3, priority 1) and pipe numbers (OBJ priority 3): over the tiles,
 /// under the map objects and Mario.
@@ -72,6 +74,10 @@ pub struct StartWorld(pub u8);
 #[derive(Resource)]
 pub struct MapAt(pub Option<(usize, usize)>);
 
+/// `--map-return`: start as back from clearing Mario's spot, opening this fortress lock.
+#[derive(Resource)]
+pub struct MapReturn(pub Option<u8>);
+
 #[derive(Resource)]
 struct MapArt {
     /// [frame][tile id]
@@ -90,6 +96,11 @@ struct MapArt {
     puff: Vec<Handle<Image>>,
     /// Mario's card on a return and its flip (`sma4_assets::map_card_path`, [`WorldMap::card`]).
     card: Vec<Handle<Image>>,
+    /// A fortress crumbling (`sma4_assets::map_crumble_path`, [`WorldMap::crumble`]).
+    crumble: Vec<Handle<Image>>,
+    /// The tiles in a lock's flash palettes, [kind - 2][frame][id] (`sma4_assets::map_flash_path`,
+    /// [`WorldMap::flash`]).
+    flash: Vec<Vec<Vec<Handle<Image>>>>,
     /// The anchor shown on an anchored airship (`sma4_assets::map_anchor_path`).
     anchor: Option<Handle<Image>>,
     /// The spade panel by streak count, [count][frame] (`sma4_assets::map_spade_path`).
@@ -112,6 +123,10 @@ struct MapPuff;
 /// Mario's card (and its flip) on a return to the map.
 #[derive(Component)]
 struct MapCard;
+
+/// A fortress crumbling on a return to the map.
+#[derive(Component)]
+struct MapCrumble;
 
 /// The anchor on an anchored airship.
 #[derive(Component)]
@@ -171,6 +186,7 @@ fn spawn_map(
     airship: Option<Res<MapAirship>>,
     house: Option<Res<WhiteHouse>>,
     start_at: Option<Res<MapAt>>,
+    map_return: Option<Res<MapReturn>>,
     start_world: Option<Res<StartWorld>>,
 ) {
     let world = start_world.map_or(0, |w| w.0);
@@ -195,6 +211,11 @@ fn spawn_map(
     if let Some((c, r)) = start_at.and_then(|a| a.0) {
         map.y = (r * 16 + 0x10) as u8;
         map.x = (c * 16) as u16;
+    }
+    if let Some(lock) = map_return.and_then(|r| r.0) {
+        map.clear_here_later();
+        map.lock = lock;
+        map.show(sma4_core::world_map::Arrival::Walk);
     }
     game.0.world_map = Some(map);
 }
@@ -234,8 +255,7 @@ fn build_world(
         }
     };
     // Atlas: 256 metatiles down, one 16-px column per animation frame.
-    let cell = |f: u32, id: u32| {
-        let a = &asset.atlas;
+    let cell_of = |a: &sma4_assets::Rgba, f: u32, id: u32| {
         let mut pixels = Vec::with_capacity(16 * 16 * 4);
         for y in id * 16..id * 16 + 16 {
             let o = ((y * a.width + f * 16) * 4) as usize;
@@ -243,7 +263,19 @@ fn build_world(
         }
         sma4_assets::Rgba { width: 16, height: 16, pixels }
     };
-    let tiles = (0..MAP_ANIM_FRAMES).map(|f| (0..256).map(|id| images.add(sprite_image(cell(f, id)))).collect()).collect();
+    let mut sheet_tiles = |a: &sma4_assets::Rgba| -> Vec<Vec<Handle<Image>>> {
+        (0..MAP_ANIM_FRAMES).map(|f| (0..256).map(|id| images.add(sprite_image(cell_of(a, f, id)))).collect()).collect()
+    };
+    let tiles = sheet_tiles(&asset.atlas);
+    let flash = match [2, 3].map(|k| sma4_assets::Rgba::read_png(&sma4_assets::map_flash_path(dir, world, k))) {
+        [Ok(a), Ok(b)] => vec![sheet_tiles(&a), sheet_tiles(&b)],
+        _ => {
+            if world != 8 {
+                warn!("no map/world{}_flash2.png; re-run sma4-extract", world + 1);
+            }
+            Vec::new()
+        }
+    };
     let mario = asset.mario.cells(MAP_MARIO_W, MAP_MARIO_H).into_iter().map(|c| images.add(sprite_image(c))).collect();
     let spin = if asset.mario_spin.width == 0 {
         warn!("no map/world1_mario_spin.png; re-run sma4-extract");
@@ -285,6 +317,13 @@ fn build_world(
         Ok(sheet) => sheet.cells(16, 16).into_iter().map(|c| images.add(sprite_image(c))).collect(),
         Err(e) => {
             warn!("{e}; re-run sma4-extract for the map's card");
+            Vec::new()
+        }
+    };
+    let crumble = match sma4_assets::Rgba::read_png(&sma4_assets::map_crumble_path(dir)) {
+        Ok(sheet) => sheet.cells(16, 16).into_iter().map(|c| images.add(sprite_image(c))).collect(),
+        Err(e) => {
+            warn!("{e}; re-run sma4-extract for the map's crumbling fortress");
             Vec::new()
         }
     };
@@ -368,6 +407,7 @@ fn build_world(
         cam.spawn((WorldEntity, MapMario, Sprite::default(), Transform::default(), Visibility::Hidden));
         cam.spawn((WorldEntity, MapPuff, Sprite::default(), Transform::default(), Visibility::Hidden));
         cam.spawn((WorldEntity, MapCard, Sprite::default(), Transform::default(), Visibility::Hidden));
+        cam.spawn((WorldEntity, MapCrumble, Sprite::default(), Transform::default(), Visibility::Hidden));
         cam.spawn((WorldEntity, MapAnchor, Sprite::default(), Transform::default(), Visibility::Hidden));
         cam.spawn((WorldEntity, Iris, Sprite::from_image(iris.clone()), at(0, 0, 240, 160, Z_IRIS), Visibility::Hidden));
         for i in 0..8 {
@@ -407,6 +447,8 @@ fn build_world(
         objects,
         puff,
         card,
+        crumble,
+        flash,
         anchor: sma4_assets::Rgba::read_png(&sma4_assets::map_anchor_path(dir)).ok().map(|a| images.add(sprite_image(a))),
         spade,
         atlas,
@@ -505,7 +547,10 @@ fn sync_map(
             let look = (game.0.spade_streak.count as usize).min(sma4_assets::MAP_SPADE_LOOKS as usize - 1);
             let image = match art.spade.get(look).and_then(|l| l.get(frame)) {
                 Some(image) if id == sma4_assets::MAP_SPADE_TILE && look > 0 => image,
-                _ => &art.tiles[frame][id as usize],
+                _ => match map.flash().and_then(|k| art.flash.get(k as usize - 2)) {
+                    Some(flash) => &flash[frame][id as usize],
+                    None => &art.tiles[frame][id as usize],
+                },
             };
             if sprite.image != *image {
                 sprite.image = image.clone();
@@ -596,6 +641,7 @@ fn sync_map(
     let drawn = map
         .puff()
         .map(|cell| (sma4_assets::MAP_PUFF_OBJECT * n + cell, map.y, map.x))
+        .or(map.lock_puff().map(|(cell, y, x)| (sma4_assets::MAP_PUFF_OBJECT * n + cell, y, x)))
         .or(game.0.item_puff.map(|(cell, y, x)| (sma4_assets::MAP_PUFF_ITEM * n + cell, y, x)))
         .filter(|_| shown);
     for (mut sprite, mut t, mut v) in &mut puff {
@@ -751,9 +797,26 @@ fn sync_warp(
 
 /// On a return to the map 0x0800C45C draws Mario's lower OBJ as a card (and a clear's
 /// sub-state 8 its flip): a 16x16 OBJ where his lower half goes.
-fn sync_card(game: Res<GameRes>, art: Option<Res<MapArt>>, mut card: Query<(&mut Sprite, &mut Transform, &mut Visibility), With<MapCard>>) {
+fn sync_card(
+    game: Res<GameRes>,
+    art: Option<Res<MapArt>>,
+    mut card: Query<(&mut Sprite, &mut Transform, &mut Visibility), (With<MapCard>, Without<MapCrumble>)>,
+    mut crumble: Query<(&mut Sprite, &mut Transform, &mut Visibility), With<MapCrumble>>,
+) {
     let (Some(art), Some(map)) = (art, &game.0.world_map) else { return };
     let shown = game.0.screen == Screen::Map;
+    // 0x0800F6D4: the crumble's OBJ where Mario's lower one goes, its frame's y offset.
+    let drawn = map.crumble().filter(|_| shown).and_then(|(c, dy)| Some((art.crumble.get(c as usize)?, dy)));
+    for (mut sprite, mut t, mut v) in &mut crumble {
+        let Some((image, dy)) = drawn else {
+            *v = Visibility::Hidden;
+            continue;
+        };
+        sprite.image = image.clone();
+        let (sx, sy) = (map.x as i32 + art.origin.0 - map.scroll_x, map.y as i32 - 0x10 + art.origin.1 + dy);
+        *t = at(sx, sy, 16, 16, Z_CRUMBLE);
+        *v = Visibility::Inherited;
+    }
     let cell = map.card().flatten().filter(|_| shown).and_then(|c| art.card.get(c as usize));
     for (mut sprite, mut t, mut v) in &mut card {
         let Some(image) = cell else {

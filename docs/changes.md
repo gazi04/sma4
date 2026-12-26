@@ -1056,6 +1056,37 @@ frame, as on the GBA, instead of being stuck there until he dies.
 - Known: `--level 18f` starts with another camera than the door's (0x110), so its blocks
   swing elsewhere; enter through 0x18E's door.
 
+### 56. World 2's fortress doors
+The wooden doors between World 2's fortress (0x18E, column 141) and its crushing-ceiling
+room (0x18F, column 38) work both ways and land Mario where the GBA does; the room's door
+only opens while the spiked blocks are up.
+
+- `sma4-core/src/pipes.rs`: `place` takes the level: in 0x18F (level id 399) the frame
+  lands 0x10 px below the pointer (0x08005290); a test.
+- `sma4-core/src/lib.rs`: `enter_area` passes the level.
+- `docs/re-notes.md` ("Doors"), `docs/world2.md` (7e), `README.md`.
+- Checked in mGBA, both ways and small / big: arrival frames (0x20, 0x180) and
+  (0x9C0, 0x180), camera y 0x110, x 0 / 0x950 as in the port; the room's door refused
+  with the blocks down (5 crusher positions). The door codes are 0x43 / second plane
+  0x100 (class 8 has no dark door 0x42). `cargo test --workspace` passes.
+
+### 57. World 2's fortress: the Thwomps
+The eight Thwomps of World 2's fortress (0x18E, type 0x8A) wait in their alcoves until
+Mario is close below, drop, land with sound 0x6B, a screen shake and dust, rest 0x40
+frames and climb back 1 px a frame. They only hurt; fire and the tail do nothing, a hammer
+knocks them out.
+
+- `sma4-core/src/enemies.rs`: `THWOMP` (in `SUPPORTED`), `Thwomp` state
+  (`Enemy::thwomp`), `step_thwomp` (phases 0x0816F458), `thwomp_on_screen` (the
+  object loop's off-screen masks), `thwomp_sprites` (body and dust as OAM entries), its
+  box, hurt-only contact, fire / tail immunity; a test.
+- `sma4-core/src/lib.rs`: the Thwomps' sprites into `obj_sprites`; a landing plays 0x6B
+  and sets the shake to 0x18.
+- `docs/re-notes.md` ("Thwomp"), `docs/world2.md` (7b), `README.md`.
+- Checked in mGBA: six of the eight Thwomps, 1,640 frames replayed through `Enemy::step`
+  with the recorded player and camera: position, speed, phase and both timers equal on
+  every frame; body and dust OAM read from mGBA. `cargo test --workspace` passes.
+
 ### 58. World 2-2: the flying green Paratroopas
 World 2-2's three type-0x80 enemies are green Paratroopas that fly left and right: they
 speed up to 1 px a frame, hold it a while, slow down and fly back, bobbing up and down and
@@ -1128,6 +1159,60 @@ Worlds 1, 3, 5 and 7, the Anchor in Worlds 2, 4, 6 and 8, so 2-2 gives the Ancho
   choices 1-10 with all 16 random bytes, equal to the port. `cargo test --workspace`
   passes. Not compared: a real clear of 2-2 with 30 coins in mGBA; the coin counting itself
   is World 1-4's (checked there).
+
+### 63. World 2's fortress: the Boos
+The four Boos of World 2's fortress and its spiked room follow Mario while he looks away:
+after a moment they drift toward him, speeding up, with a laugh and a trail, and stop as
+soon as he turns to face them, hiding their faces. Any touch hurts; fire bursts on them and
+the tail does nothing, a hammer or the star knocks them out.
+
+- `sma4-core/src/enemies.rs`: `BOO` (0x2F, in `SUPPORTED`), `Boo` state (`Enemy::boo`),
+  `step_boo` (main 0x0804FC28, the look-away count 0x0804F354), `boo_sprites` (two draws a
+  frame, the trail 0x08046970), hurt-only contact without the slide case, tail and fire
+  immunity, off the screen by 0x0804A1C0's limits; a test.
+- `sma4-core/src/lib.rs`: the Boos' sprites into `obj_sprites`; sound 0x8B when one starts.
+- `docs/re-notes.md` ("Boo"), `docs/world2.md` (7c), `README.md`.
+- Checked in mGBA: 0x18E's col-66 Boo, 820 frames replayed through `Enemy::step` with the
+  recorded player: position, speeds, facing, count and OAM equal on every frame.
+  `cargo test --workspace` passes. No re-extraction.
+
+### 64. World 2's fortress: Boom Boom's arena
+Boom Boom in World 2's fortress closes his arena with three pairs of blocks (World 1 has four
+single ones), and past World 1 he crouches for half as long before his big leap and runs
+faster after the second stomp. The puff and sound of each block now come four
+frames before the block, as on the GBA.
+
+- `sma4-core/src/boom_boom.rs`: the arena from the level id (`ARENAS`, init 0x0806CB5C),
+  per-arena intro steps, block and block rows (0x0816F26E / 0x0816F33E / 0x0816F2A1), block
+  0x5D's paired 0x5B and second puff; `BoomBoom::spawn` takes the level id and world; the
+  crouch (0x30 / 0x18) and phase 4's speed (0x18 / 0x20) by world; `Events::blocks` /
+  `puffs` lists.
+- `sma4-core/src/lib.rs`: spawns him with the level id and `status.world`; places each
+  block; sound 0x57 with the puffs; a test.
+- `docs/re-notes.md` ("Boom Boom": arenas), `docs/world2.md` (7f), `README.md`.
+- Checked in mGBA: 3001 frames of 0x18E's fight replayed through `BoomBoom::step`, every
+  field equal on every frame; the blocks' cells from mGBA. `cargo test --workspace` passes.
+  No re-extraction.
+
+### 65. A fortress cleared: the crumble and the lock
+Back on the map after a fortress, the fortress now crumbles to rubble under Mario's card
+(no card flip), the map flashes, and the fortress's lock opens in a puff with its jingle:
+World 1's lock and World 2's (the lock Boom Boom's row names, as in the ROM). Before this no
+lock ever opened.
+
+- `sma4-core/src/world_map.rs`: `MapPhase::Crumble` and `MapPhase::Lock` (sub-states 8 and 9
+  on a fortress, 0x0800F8C8 / 0x0801087C), the lock tables (0x0813A9E7, 0x0813A9C7,
+  0x0813A8EA, 0x0813A994, 0x0813A9A5), `WorldMap::lock`, `crumble`, `flash`, `lock_puff`;
+  a test.
+- `sma4-core/src/boom_boom.rs`: `BoomBoom::lock` (+0x3B), carried by `Ball::lock`.
+- `sma4-core/src/lib.rs`: the touched ball sets the map's lock. `sound.rs`: `LOCK_OPEN`,
+  `MAP_CRUMBLE`.
+- `sma4-extract/src/worldmap.rs`, `sma4-assets`: `map/crumble.png`,
+  `map/world<n>_flash2.png` / `_flash3.png`.
+- `sma4-bevy`: the crumble, the flash tiles, the lock's puff; `--map-return <lock>`.
+- `docs/re-notes.md` ("A fortress cleared"), `docs/world2.md` (7g), `README.md`.
+- Checked in mGBA: World 2's fortress beaten and the map return recorded frame by frame
+  (sub-states, timers, OAM, palettes, the lock cell); the test holds those frames. Re-extract.
 
 ## Documentation
 

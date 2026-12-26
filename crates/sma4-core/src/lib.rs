@@ -547,7 +547,7 @@ impl Game {
         // starts from it.
         self.level.start_camera_y = Some(to.exit.camera_y as i32);
         self.camera_zones.set(to.exit.camera_y as i32);
-        pipes::place(&mut self.player, &to.exit);
+        pipes::place(&mut self.player, &to.exit, to.level);
         // The airship's intro (start kind 6, 0x0809F400) and its deck (kind 7, 0x0809F43C).
         if self.level.start_kind == airship::INTRO_KIND {
             self.pipe = None;
@@ -876,7 +876,12 @@ impl Game {
             fortress::PODOBOO => self.podoboos.push(fortress::Podoboo::spawn(s)),
             fortress::ROTO_DISC | fortress::ROTO_DISC_CCW => self.discs.push(fortress::RotoDisc::spawn(s)),
             boom_boom::BOOM_BOOM => {
-                self.boom_boom = Some(boom_boom::BoomBoom::spawn(s.col as i32 * level::TILE_PX, s.row as i32 * level::TILE_PX))
+                self.boom_boom = Some(boom_boom::BoomBoom::spawn(
+                    s.col as i32 * level::TILE_PX,
+                    s.row as i32 * level::TILE_PX,
+                    self.level.id,
+                    self.status.world,
+                ))
             }
             larry::LARRY => self.larry = Some(larry::Larry::spawn(s.col as i32 * level::TILE_PX, s.row as i32 * level::TILE_PX)),
             fortress::CAMERA_MAX | fortress::CAMERA_MIN => {
@@ -954,12 +959,14 @@ impl Game {
                     self.boss_freeze = true;
                 }
             }
-            if let Some((tx, ty)) = ev.block {
-                self.level.set(tx, ty, boom_boom::INTRO_BLOCK);
-                // 0x0806D280 writes 0 to 0x03002D7C first.
+            for &(m, (tx, ty)) in &ev.blocks {
+                self.level.set(tx, ty, m);
+            }
+            if !ev.puffs.is_empty() {
+                // 0x0806D280: with the puffs, 4 steps before the block; 0x03002D7C = 0 first.
                 self.sounds.push_at(sound::BOOM_BOOM_BLOCK, 0);
             }
-            self.puffs.extend(ev.puff.map(fortress::Puff::new));
+            self.puffs.extend(ev.puffs.iter().copied().map(fortress::Puff::new));
             if ev.camera_step {
                 self.camera_limits = (self.camera_limits.0.map(|x| x + 1), self.camera_limits.1.map(|x| x + 1));
             }
@@ -997,6 +1004,10 @@ impl Game {
         if let Some(ball) = &mut self.ball
             && ball.step(&self.level, pbox)
         {
+            // 0x0806DF60: the map is to open Boom Boom's lock (0x03003872).
+            if let Some(map) = &mut self.world_map {
+                map.lock = ball.lock;
+            }
             // 0x0806DDD4: course clear music 0x21, the clock stops and is counted.
             self.fortress_clear = Some(goal::ClockTally::new(
                 boom_boom::BALL_TALLY_DELAY,
@@ -1570,6 +1581,14 @@ impl Game {
         // Whirlwinds (0x08060BDC): their pieces, from the level's OBJ VRAM.
         for e in self.enemies.iter().filter(|e| e.kind == enemies::WHIRLWIND) {
             self.obj_sprites.extend(e.whirlwind_sprites(camera));
+        }
+        // Thwomps (0x0806E6E4): drawn from the level's OBJ VRAM.
+        for e in self.enemies.iter().filter(|e| e.kind == enemies::THWOMP) {
+            self.obj_sprites.extend(e.thwomp_sprites(camera));
+        }
+        // Boos (0x08046C04): drawn from the level's OBJ VRAM.
+        for e in self.enemies.iter().filter(|e| e.kind == enemies::BOO) {
+            self.obj_sprites.extend(e.boo_sprites(camera));
         }
         // Chain Chomps (0x08071050): drawn from the level's OBJ VRAM.
         for e in self.enemies.iter().filter(|e| e.kind == enemies::CHAIN_CHOMP) {
@@ -2753,7 +2772,15 @@ impl Game {
         self.step_carried(b_held);
         for e in &self.enemies {
             // 0x08051A08: a Pile Driver landing hard, from its screen x.
-            if e.thud {
+            // 0x0804FC28: a Boo starting to move, at its screen x (+0x0C, last frame's draw).
+            if e.boo.started {
+                self.sounds.push_at(enemies::BOO_SOUND, e.px().0 - camera.0);
+            }
+            if e.thud && e.kind == enemies::THWOMP {
+                // 0x0806E848: the Thwomp's landing shakes the screen.
+                self.sounds.push_at(enemies::THWOMP_SOUND, e.px().0 - camera.0);
+                self.shake = enemies::THWOMP_SHAKE;
+            } else if e.thud {
                 self.sounds.push_at(enemies::PILE_DRIVER_SOUND, e.px().0 - camera.0);
             }
             if let Some(falling) = e.splash {
@@ -4164,6 +4191,32 @@ mod tests {
             g.step(Buttons::empty());
         }
         assert_eq!(g.status.clock, clock, "the clock holds after the burst");
+    }
+
+    #[test]
+    fn world_2s_boom_boom_closes_his_arena_with_paired_blocks() {
+        let mut g = arena();
+        g.level.id = 0x18E;
+        g.status.world = 2;
+        // Respawn him with the level id in place (init 0x0806CB5C reads it).
+        let mut seen = Vec::new();
+        for _ in 0..600 {
+            g.invulnerable = 100;
+            g.step(if g.camera().0 < 0x8F0 { Buttons::RIGHT } else { Buttons::empty() });
+            if let Some(b) = g.boom_boom {
+                seen.push(b.arena);
+            }
+        }
+        assert!(seen.iter().all(|&a| a == 1), "arena 1");
+        let b = g.boom_boom.unwrap();
+        assert!(b.phase >= 2);
+        // Three steps (0x70): blocks 0x5D at rows 0x17-0x19, 0x5B one column left of them.
+        let col = (0x8F8 + 8) / TILE_PX;
+        for row in 0x17..=0x19 {
+            assert_eq!(g.level.metatile(col, row), Some(0x5D), "row {row:#x}");
+            assert_eq!(g.level.metatile(col - 1, row), Some(0x5B), "row {row:#x}");
+        }
+        assert_ne!(g.level.metatile(col, 0x16), Some(0x5D));
     }
 
     #[test]

@@ -125,12 +125,19 @@ pub fn destination(level: &Level, p: &Player) -> Option<AreaRequest> {
     Some(AreaRequest { level: j.level, enemies: j.enemies, tileset: j.tileset, exit })
 }
 
-/// The player placed in the pipe it comes out of: the pointer gives the 16x32 frame's
-/// top-left.
-pub fn place(p: &mut Player, exit: &PipeExit) {
+/// 0x08005290 places the player 0x10 px below the pointer in this one area (level id 399,
+/// World 2's crushing-ceiling room 0x18F, whose door pointer says 0x170: checked in mGBA,
+/// small and big arrive with the frame at y 0x180).
+const LOWER_ARRIVAL_LEVEL: u16 = 0x18F;
+const LOWER_ARRIVAL: i32 = 0x10;
+
+/// The player placed in the pipe it comes out of in `level`: the pointer gives the 16x32
+/// frame's top-left.
+pub fn place(p: &mut Player, exit: &PipeExit, level: u16) {
     let form = p.form;
     let facing_left = p.facing_left;
-    *p = Player::spawn(exit.x as i32 + 2, exit.y as i32 + 32 - Form::Small.height());
+    let lower = if level == LOWER_ARRIVAL_LEVEL { LOWER_ARRIVAL } else { 0 };
+    *p = Player::spawn(exit.x as i32 + 2, exit.y as i32 + lower + 32 - Form::Small.height());
     p.set_form(form);
     p.facing_left = facing_left;
 }
@@ -367,5 +374,18 @@ mod tests {
         let mut shut = level;
         shut.junction = None;
         assert_eq!(entry(&shut, &p, Buttons::DOWN), None, "no other area");
+    }
+
+    #[test]
+    fn arriving_in_0x18f_the_frame_is_0x10_below_the_pointer() {
+        let exit = PipeExit { page: 8, x: 0x20, y: 0x170, dir: 8, camera_y: 0x110 };
+        for form in [Form::Small, Form::Big] {
+            let mut p = Player::spawn(0, 0);
+            p.set_form(form);
+            place(&mut p, &exit, 0x18F);
+            assert_eq!(p.frame(), (0x20, 0x180), "mGBA: 0x18E's door into 0x18F");
+            place(&mut p, &exit, 0x18E);
+            assert_eq!(p.frame(), (0x20, 0x170), "elsewhere the pointer's place");
+        }
     }
 }
