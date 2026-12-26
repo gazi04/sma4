@@ -92,7 +92,7 @@ Debug: `--place a2@22` puts a plant in the pipe whose left column is 22.
 
 Pipes into another area work as in the ROM. In 1-1, fly up as raccoon to the pipe hanging
 in the sky near the end, stand on top of it and hold down: Mario sinks into it (half a pixel
-a frame for 60 frames, behind the pipe) and drops out of the ceiling of the coin room (the
+a frame for 60 frames, behind the pipe) and shoots out of the ceiling of the coin room (the
 "3" of coins). Jump into the room's other ceiling pipe while holding up (up may come just after the jump) and he rises out
 of the short pipe just before the goal. The pipe ends 0xAD/0xAE are the ones that lead
 somewhere, Mario has to be roughly centred on them, and the clock holds while he is in a
@@ -192,6 +192,10 @@ over the pipe, even in the air, until you drop below it (checked frame by frame 
 Frames are extracted from your ROM.
 Debug: `--level 4b --spawn-col 150` starts by the Micro-Goomba Paragoomba; `--level 4b
 --spawn-col 39 --spawn-row 18` on the floating pipe.
+In the last hall of World 2's pyramid (`--level 40 --spawn-col 84 --spawn-row 21`) the camera
+rises to one height and stays there until you leave it. Two Buzzy Beetles walk upside down on
+its ceiling; come within three tiles and one drops as a spinning shell, which slides at you once
+it lands but leaves other enemies alone.
 
 The Fire Flower and the Starman work as in the ROM. A big player hitting a flower block
 gets a Fire Flower that rises out and stays on the block; touching it makes Fire Mario
@@ -314,7 +318,7 @@ drifts right off the screen (re-run `sma4-extract` for its art). World 9 shows i
 WARP ZONE!" sign and the world numbers over its pipes, and each pipe leads to its world's map (Worlds 2-8), which starts with its "WORLD n" panel;
 maps wider than the screen scroll by half a screen when Mario stands near an edge. World
 2's levels load and can be walked through (the desert's sand floor included), with
-all the enemies of 2-1 to 2-5, the sun's desert and the fortress; the pyramid's, the pipeways'
+all the enemies of 2-1 to 2-5, the sun's desert, the fortress and the pyramid; the pipeways'
 and the airship's are not ported yet (see `docs/world2.md`). In World 2-1 the Pile Driver
 Micro-Goombas sit among the bricks looking like bricks: with Mario within three tiles
 across, one lifts its brick (the Micro-Goomba's feet show), then hops at him with a thud

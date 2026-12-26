@@ -282,7 +282,12 @@ fn sync_enemies(
             continue;
         }
         // A stomped Paragoomba is a Goomba in the Paragoomba's palette: its sheet's last cells.
-        let (kind, cell) = if e.was_para {
+        // A ceiling Buzzy is the Buzzy's sheet upside down: the first two pictures of 0x68's table
+        // at 0x0816B4A0 are 0x70's (all its walk shows).
+        let on_ceiling = e.kind == enemies::CEILING_BUZZY;
+        let (kind, cell) = if on_ceiling {
+            (enemies::BUZZY, e.sprite_cell(game.0.frame))
+        } else if e.was_para {
             let cell = e.sprite_cell(game.0.frame);
             let cell = if cell == WALKER_SQUISHED { PARAGOOMBA_SQUISHED } else { PARAGOOMBA_GOOMBA + cell };
             (enemies::PARAGOOMBA, cell)
@@ -292,7 +297,7 @@ fn sync_enemies(
         let Some(image) = art.0.get(&kind).and_then(|cells| cells.get(cell)) else {
             continue;
         };
-        let dead = e.state == EnemyState::Dead || e.flipped;
+        let dead = e.state == EnemyState::Dead || e.flipped || on_ceiling;
         let mut sprite = Sprite::from_image(image.clone());
         sprite.flip_y = dead;
         // Cell centre in level pixels. Koopa cells put the 16x16 box at KOOPA_ORIGIN; flipped
@@ -302,13 +307,20 @@ fn sync_enemies(
         } else {
             // Koopa art faces left; walking right mirrors it (0x080539E8 shifts the head).
             // The flying Paratroopa faces by +0x1A (kept while its speed passes 0).
-            sprite.flip_x = e.is_koopa()
+            sprite.flip_x = (e.is_koopa() || on_ceiling)
                 && e.state == EnemyState::Walking
                 && if e.kind == enemies::FLYING_PARATROOPA { e.facing_right } else { e.vx > 0 };
             let (w, h) = (KOOPA_CELL_W as i32, KOOPA_CELL_H as i32);
             // The Bro's cells sit BRO_RAISE px higher (its body hangs below its y).
+            // Upside down from 0x08046D58, which draws every picture 1 px low: the art, 1 px low
+            // in its cell, needs 2 px more (mGBA, 0x040's dropped shell).
+            let turned = match (dead, kind == enemies::BUZZY && e.state != EnemyState::Dead) {
+                (true, true) => 18,
+                (true, false) => 16,
+                _ => 0,
+            };
             let raise = if enemies::is_bro(kind) { sma4_assets::BRO_RAISE } else { 0 };
-            (x - KOOPA_ORIGIN.0 + w / 2, y - KOOPA_ORIGIN.1 + raise + h / 2 + if dead { 16 } else { 0 })
+            (x - KOOPA_ORIGIN.0 + w / 2, y - KOOPA_ORIGIN.1 + raise + h / 2 + turned)
         };
         // A carried shell is drawn behind the player (OAM after his), in front while he
         // turns round (0x08043354 moves it to OAM 5).

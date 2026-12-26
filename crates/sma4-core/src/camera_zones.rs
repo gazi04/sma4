@@ -29,19 +29,27 @@
 //!   most 0x11 px under the marker's row (armed, +0xA3[slot] = n), the
 //!   camera may not go below y - extra byte 2 (+0xAE[slot] - 0xA0) and climbs back at 3 px a
 //!   frame (0x08099C60); leaving the band across ends it.
+//! * 0xCA / 0xCB (inits 0x080582E0 / 0x080583A0, mains 0x0805846C / 0x080585FC): the left and
+//!   right ends of a hall (`Hall`). While the player is between them, at any height and from
+//!   8 px outside each, the camera heads for y - extra byte 1 as for 0xC8, unless a 0xC8 has
+//!   it. One object stands for both ends, from the column of the first to come up until both
+//!   are off screen; coming up with the player already inside, it puts the camera there at
+//!   once (0x08058790). The variants 0xF5 / 0xF6, for a player on the floor, are in no list.
 //!
 //! The triggers are objects, updated after the player: the camera sees last frame's.
 
 use sma4_assets::{CameraParams, EnemySpawn};
 
 use crate::level::TILE_PX;
-use crate::player::{Form, Player, UNIT};
+use crate::player::{Form, Player, SUB, UNIT};
 
 pub const LOCK: u16 = 0xC8;
 /// The lock 0x08058A04 only engages for a player on the floor (any type but 0xC8).
 pub const GROUND_LOCK: u16 = 0xF4;
 pub const BAND_LEFT: u16 = 0xE0;
 pub const BAND_RIGHT: u16 = 0xE1;
+pub const HALL_LEFT: u16 = 0xCA;
+pub const HALL_RIGHT: u16 = 0xCB;
 /// 0x0809C638 / 0x08099C60: at most 3 px a frame toward a trigger's y.
 const TRIGGER_STEP: i32 = 3;
 /// The view is 0xA0 px tall: the lowest camera y is the level's last row - 0x9F.
@@ -99,14 +107,42 @@ struct Band {
     armed: bool,
 }
 
+/// A 0xCA / 0xCB pair.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Hall {
+    left: i32,
+    right: i32,
+    target: i32,
+    /// Its object is there.
+    alive: bool,
+}
+
+/// What holds the camera (player +0xA2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Holder {
+    Lock(usize),
+    Hall(usize),
+}
+
+/// The player's frame is between `left` and `right` (px), compared to the subpixel.
+fn between(player: &Player, left: i32, right: i32) -> bool {
+    let x = player.frame().0 * SUB + player.x.rem_euclid(SUB);
+    (left * SUB..=right * SUB).contains(&x)
+}
+
+/// The object of a pair of ends has left the screen (0x08057FD8).
+pub(crate) fn ends_off_screen(left: i32, right: i32, camera_x: i32) -> bool {
+    right - camera_x < -0x40 || left - camera_x > 0x12F
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CameraZones {
     params: CameraParams,
     locks: Vec<Lock>,
     bands: Vec<Band>,
-    /// The lock holding the camera (+0xA2 = its slot + 1, its target +0xAC), as of last
-    /// frame.
-    lock: Option<usize>,
+    halls: Vec<Hall>,
+    /// What holds the camera (+0xA2, its target +0xAC), as of last frame.
+    lock: Option<Holder>,
     /// The camera y (0x03003754) and its value after last frame (0x03003CE0).
     pub y: i32,
     last: i32,
@@ -116,12 +152,21 @@ pub struct CameraZones {
     level: u16,
 }
 
-/// The camera bands' ends in an enemy list, left x and right x: a left end pairs with the
+/// The camera bands in an enemy list, slot, left x and right x: a left end pairs with the
 /// nearest right end after it with the same slot (0x0805780C).
-pub(crate) fn band_ends(list: &[EnemySpawn]) -> impl Iterator<Item = (i32, i32)> + '_ {
+pub(crate) fn band_ends(list: &[EnemySpawn]) -> impl Iterator<Item = (u8, i32, i32)> + '_ {
     list.iter().filter(|s| s.kind == BAND_LEFT).filter_map(|l| {
         let r = band_right(list, l)?;
-        Some((l.col as i32 * TILE_PX, r.col as i32 * TILE_PX))
+        Some((l.extra[0], l.col as i32 * TILE_PX, r.col as i32 * TILE_PX))
+    })
+}
+
+/// The halls in an enemy list: left end, right x. An end pairs with the nearest one of the
+/// other type (0x080582E0 / 0x080583A0).
+pub(crate) fn hall_ends(list: &[EnemySpawn]) -> impl Iterator<Item = (&EnemySpawn, i32)> + '_ {
+    list.iter().filter(|s| s.kind == HALL_LEFT).filter_map(|l| {
+        let r = list.iter().filter(|r| r.kind == HALL_RIGHT && r.col > l.col).map(|r| r.col).min()?;
+        Some((l, r as i32 * TILE_PX))
     })
 }
 
@@ -143,17 +188,16 @@ impl CameraZones {
     pub fn new(list: &[EnemySpawn], params: CameraParams, y: i32, level: u16, player_y: i32) -> Self {
         let lowest = params.bottom as i32 - VIEW_LAST_ROW;
         let at = |s: &EnemySpawn| (s.col as i32 * TILE_PX, s.row as i32 * TILE_PX);
+        // 0x080589A8 / 0x08058874: a target is kept to +0xDA .. +0xCA - 0x9F.
+        let target = |y: i32| if y < params.top as i32 { params.top as i32 } else { y.min(lowest) };
         let locks = list
             .iter()
             .filter(|s| s.kind == LOCK || s.kind == GROUND_LOCK)
             .map(|s| {
                 let (x, y) = at(s);
-                // 0x0804B5F4: +0x1C = extra byte 1 (size), +0x1D = extra byte 2; 0x080589A8
-                // clamps the target to +0xDA .. +0xCA - 0x9F.
+                // 0x0804B5F4: +0x1C = extra byte 1 (size), +0x1D = extra byte 2.
                 let (w, h) = ((s.extra[0] >> 4) as i32, (s.extra[0] & 0xF) as i32);
-                let target = y - s.extra[1] as i32;
-                let target = if target < params.top as i32 { params.top as i32 } else { target.min(lowest) };
-                Lock { x, y, w, h, target, ground: s.kind == GROUND_LOCK }
+                Lock { x, y, w, h, target: target(y - s.extra[1] as i32), ground: s.kind == GROUND_LOCK }
             })
             .collect();
         let bands = list
@@ -174,7 +218,14 @@ impl CameraZones {
                 })
             })
             .collect();
-        let mut z = Self { params, locks, bands, lock: None, y, last: y, base: 0, level };
+        // Both ends of every pair in the ROM's lists have the same row and byte.
+        let halls = hall_ends(list)
+            .map(|(l, right)| {
+                let (x, y) = at(l);
+                Hall { left: x - 8, right: right + 8, target: target(y - l.extra[0] as i32), alive: false }
+            })
+            .collect();
+        let mut z = Self { params, locks, bands, halls, lock: None, y, last: y, base: 0, level };
         // 0x08014F20: +0x9C from the header's camera, then mode 2's own start (unless the
         // camera y is fixed, +0xC8 bit 15).
         z.rebase();
@@ -207,7 +258,16 @@ impl CameraZones {
         self.last = self.y + by;
     }
 
-    /// Puts the camera at `y` (a pipe's arrival).
+    /// The camera arriving from another area at `y` (the pointer's, 0x08005290) with the
+    /// player at `player_y` (frame y). The loader 0x08014F20 then runs mode 2's start on it:
+    /// 0x110 for a player 256 px or more down (mGBA: 0x040's door out to 0x180, pointer
+    /// camera 0xF0, player y 0x140).
+    pub fn arrive(&mut self, y: i32, player_y: i32) {
+        let low = self.params.mode == 2 && self.params.fixed & 0x8000 == 0 && y >= WINDOW_START_HIGH && player_y >= 0x100;
+        self.set(if low { WINDOW_START_LOW } else { y });
+    }
+
+    /// Puts the camera at `y`.
     pub fn set(&mut self, y: i32) {
         self.y = y;
         self.last = y;
@@ -235,6 +295,28 @@ impl CameraZones {
         self.set(y);
     }
 
+    /// Hall `i`'s object comes up (0x08058874): with the player inside, the camera is at its
+    /// target at once (0x08058790).
+    pub(crate) fn hall_up(&mut self, i: usize, player: &Player) {
+        let h = &mut self.halls[i];
+        h.alive = true;
+        let target = h.target;
+        if between(player, h.left, h.right) {
+            self.lock = Some(Holder::Hall(i));
+            self.set(target);
+        }
+    }
+
+    /// The halls' off-screen test, with the camera's x.
+    pub(crate) fn step_halls(&mut self, camera_x: i32) {
+        for h in &mut self.halls {
+            // The test takes the ends' own columns.
+            if h.alive && ends_off_screen(h.left + 8, h.right - 8, camera_x) {
+                h.alive = false;
+            }
+        }
+    }
+
     /// One frame of the scroll, after the player moved (0x080992A6), then the triggers
     /// (the objects' turn).
     pub fn step(&mut self, player: &Player) {
@@ -243,10 +325,19 @@ impl CameraZones {
         // floor, or already holding it); a holding 0xF4 the player has left lets go
         // (0x080581E8), which runs the bands twice more.
         let held = self.lock;
-        let released = held.is_some_and(|i| self.locks[i].ground && !self.locks[i].holds(player));
-        self.lock = (0..self.locks.len()).find(|&i| {
+        // 0x0805846C: a hall let go of runs them too.
+        let released = held.is_some_and(|h| match h {
+            Holder::Lock(i) => self.locks[i].ground && !self.locks[i].holds(player),
+            Holder::Hall(i) => !between(player, self.halls[i].left, self.halls[i].right),
+        });
+        let lock = (0..self.locks.len()).find(|&i| {
             let l = &self.locks[i];
-            l.holds(player) && (!l.ground || player.on_ground || held == Some(i))
+            l.holds(player) && (!l.ground || player.on_ground || held == Some(Holder::Lock(i)))
+        });
+        // A hall only takes the camera when nothing has it.
+        self.lock = lock.map(Holder::Lock).or_else(|| {
+            let inside = |h: &Hall| h.alive && between(player, h.left, h.right);
+            self.halls.iter().position(inside).map(Holder::Hall)
         });
         let runs = if released { 3 } else { 1 };
         for _ in 0..runs {
@@ -256,9 +347,9 @@ impl CameraZones {
 
     /// The bands' mains (0x08057934 / 0x08057BE4).
     fn step_bands(&mut self, player: &Player) {
-        let (fx, fy) = player.frame();
+        let fy = player.frame().1;
         for b in &mut self.bands {
-            if !(b.left..=b.right).contains(&fx) {
+            if !between(player, b.left, b.right) {
                 (b.seen, b.armed) = (false, false);
             } else if !b.seen {
                 b.seen = true;
@@ -276,7 +367,11 @@ impl CameraZones {
             return;
         }
         // 0x0809C638: a lock moves the camera instead.
-        if let Some(target) = self.lock.map(|i| self.locks[i].target) {
+        let target = self.lock.map(|h| match h {
+            Holder::Lock(i) => self.locks[i].target,
+            Holder::Hall(i) => self.halls[i].target,
+        });
+        if let Some(target) = target {
             self.y += (target - self.y).clamp(-TRIGGER_STEP, TRIGGER_STEP);
             self.last = self.y;
             return;
@@ -297,9 +392,12 @@ impl CameraZones {
         } else {
             (p.dead_zone, GROUND_TOP)
         };
-        // 0x080996F0.
-        let speed = FOLLOW_SPEED[((player.vy / UNIT).unsigned_abs() >> 4).min(8) as usize];
-        let d = player.frame().1 - self.last;
+        // 0x080996F0. The scroll runs between the move and the collision: it sees the frame
+        // from before a slope follow and the speed from before a landing (mGBA, 0x040:
+        // walking down the slope of col 22 the camera follows a frame after each pixel, and
+        // a landing at speed 69 still scrolls 4 px).
+        let speed = FOLLOW_SPEED[((player.scroll_vy() / UNIT).unsigned_abs() >> 4).min(8) as usize];
+        let d = player.scroll_y() - self.last;
         let delta = if flying && d < 0 {
             d.max(-speed)
         } else if d < zone[0] as i32 {
@@ -526,6 +624,64 @@ mod tests {
         assert_eq!(z.y, 0x110);
     }
 
+    /// World 2's 0x040: 0xCA in column 89, 0xCB in 127, both row 16 with 0x58.
+    #[test]
+    fn a_hall_holds_the_camera_between_its_ends_once_its_object_is_there() {
+        let s = |kind, col| EnemySpawn { kind, col, row: 0x10, extra: [0x58, 0] };
+        let hall = || CameraZones::new(&[s(HALL_LEFT, 89), s(HALL_RIGHT, 127)], PARAMS, 0x110, 0x40, 0);
+        let ground = 0x110 + 0x60;
+        let mut z = hall();
+        z.step(&big_at(100 * TILE_PX, ground));
+        assert_eq!(z.lock, None, "no object yet");
+        // Scrolled in from the left, then walked into: 3 px a frame to 0x100 - 0x58 = 0xA8.
+        let mut z = hall();
+        z.hall_up(0, &big_at(80 * TILE_PX, ground));
+        z.step(&big_at(89 * TILE_PX - 9, ground));
+        assert_eq!(z.lock, None);
+        z.step(&big_at(89 * TILE_PX - 8, ground));
+        let y = z.y;
+        z.step(&big_at(89 * TILE_PX - 8, ground));
+        assert_eq!(z.y, y - 3);
+        for _ in 0..60 {
+            z.step(&big_at(100 * TILE_PX, ground));
+        }
+        assert_eq!(z.y, 0xA8);
+        // To the subpixel: 127 * 16 + 8 is in, a fraction more is out.
+        let mut p = big_at(127 * TILE_PX + 8, ground);
+        z.step(&p);
+        assert!(z.lock.is_some());
+        p.x += 0x10;
+        z.step(&p);
+        assert_eq!(z.lock, None);
+        z.step(&p);
+        assert!(z.y > 0xA8, "it follows him again");
+        // Off the screen the object goes.
+        z.step_halls(127 * TILE_PX + 0x41);
+        z.step(&big_at(100 * TILE_PX, ground));
+        assert_eq!(z.lock, None);
+        // Coming up around the player: there at once.
+        z.hall_up(0, &big_at(100 * TILE_PX, ground));
+        assert_eq!((z.y, z.lock), (0xA8, Some(Holder::Hall(0))));
+    }
+
+    #[test]
+    fn a_lock_box_goes_before_a_hall() {
+        // List 0xE5's kind of mix: a 0xC8 box inside a hall.
+        let list = [
+            EnemySpawn { kind: HALL_LEFT, col: 10, row: 0x12, extra: [0x30, 0] },
+            EnemySpawn { kind: LOCK, col: 14, row: 0x15, extra: [0x66, 0x60] },
+            EnemySpawn { kind: HALL_RIGHT, col: 30, row: 0x12, extra: [0x30, 0] },
+        ];
+        let mut z = CameraZones::new(&list, PARAMS, 0xF0, 0, 0);
+        z.hall_up(0, &big_at(0, 0x130));
+        z.step(&big_at(12 * TILE_PX, 0x130));
+        assert_eq!(z.lock, Some(Holder::Hall(0)));
+        z.step(&big_at(15 * TILE_PX, 0x130));
+        assert_eq!(z.lock, Some(Holder::Lock(0)));
+        z.step(&big_at(25 * TILE_PX, 0x130));
+        assert_eq!(z.lock, Some(Holder::Hall(0)));
+    }
+
     /// World 1-2's 0xF4 at column 36, row 17 (extra bytes 0xA1, 0x10): ten tiles wide, one
     /// row, the camera to 0x110 - 0x10 = 0x100.
     #[test]
@@ -539,7 +695,7 @@ mod tests {
         assert_eq!(z.lock, None, "in the box but in the air: nothing");
         p.on_ground = true;
         z.step(&p);
-        assert_eq!(z.lock, Some(0));
+        assert_eq!(z.lock, Some(Holder::Lock(0)));
         p.on_ground = false;
         for _ in 0..20 {
             z.step(&p);

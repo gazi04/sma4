@@ -20,7 +20,7 @@
 //!   down it hides him (0x0804B040 with 0x08131860: OBJ y 0xA0). Checked in mGBA, 2-2: 44
 //!   frames of 1/2 px from x 0x7C3 to 0x7D9, then still until the switch.
 //! * Exit 0x0809F2B8 -> 0x080A866C: up (0x080A86F4: 0x3F frames at -8) or down (0x080A8764:
-//!   7 frames at +8, then falling at 0x38).
+//!   3.5 px a frame for 8 frames, then falling at 0x38).
 //! * Transit pipes within the area (ends 0xB3 / 0xB4 where the class has no end pipes,
 //!   kind 5: World 2's fortress 0x18E): after the way in, 0x03003BF1 = 5 and 0x080A87FC
 //!   carries the player through the pipe to its other end (`transit`), then the way out.
@@ -74,9 +74,14 @@ pub const ENTER_FRAMES: u8 = 0x3C;
 /// one frame still before the input counts (checked in mGBA, World 2-2's goal room: y
 /// 0x18000 to 0x16000, +0x1D 0 on arrival, -8 for 0x3F frames, then 0).
 const EXIT_UP_FRAMES: u8 = 0x40;
-const EXIT_DOWN_FRAMES: u8 = 7;
+/// The way out down makes 8 moves of 3.5 px (one on the arrival frame), then one at the drop
+/// speed, before the player's own update (mGBA, World 1-1's bonus room).
+const EXIT_DOWN_FRAMES: u8 = 8;
 /// Half a pixel a frame (speed byte 8, in 1/16 px), in 1/256 px.
 const SLIDE: i32 = 8 * 16;
+/// The way out down: 0x080A8764 moves him by 0x30 and 0x080A9064 by 8 more, with no
+/// collision; the speed byte is left at 8.
+const EXIT_DOWN_STEP: i32 = (0x30 + 8) * 16;
 /// Fall speed after coming down out of a pipe (0x080A8764: +0x1D = 0x38).
 const DROP_SPEED: i32 = 0x38 * 16;
 /// How far into the pipe the frame's left edge may be (0x0809B598's alignment test with
@@ -195,18 +200,16 @@ pub fn entry(level: &Level, p: &Player, held: Buttons) -> Option<(u8, PipeKind)>
         let feet = (py + p.height()).div_euclid(TILE_PX);
         return lined_up(level, p, feet, DOWN_WINDOW).map(|kind| (DOWN, kind));
     }
-    // With slopes, the head against the tile above (+0x72): the slope pass stops it on
-    // the tile boundary, and it stays in that pixel for the first frames of the fall, so
-    // up may come a little after the jump.
+    // With slopes, the head-centre probe against a ceiling (+0x72, 0x0809A7E8), in the tile
+    // it read (+0x0F). It still touches on the first frames of the fall, so up may come a
+    // little after the jump (mGBA, 0x040's ceiling pipe: in on the bump frame, the head 3 px
+    // inside the pipe's tile).
     // Without slopes the ROM's collision leaves the head inside the tile it hit and sets
     // +0x72 on that frame only (0x0809E898; checked in mGBA, 0x18E's transit pipe: in on
     // the bump frame, y 0x12D).
     if !p.on_ground && held.contains(Buttons::UP) {
         let head = if level.has_slopes() {
-            if py.rem_euclid(TILE_PX) != 0 {
-                return None;
-            }
-            py.div_euclid(TILE_PX) - 1
+            p.ceiling_probe()?.div_euclid(TILE_PX)
         } else if p.head_bumped {
             py.div_euclid(TILE_PX)
         } else {
@@ -277,11 +280,13 @@ impl Pipe {
         Pipe::enter(dir)
     }
 
-    /// The arrival frame of a way out: up, the first move is already made.
+    /// The arrival frame of a way out: the first move is already made.
     pub fn arrive(p: &mut Player, dir: u8) -> Self {
-        if dir == UP {
-            p.y -= SLIDE;
-        }
+        p.y += match dir {
+            UP => -SLIDE,
+            DOWN => EXIT_DOWN_STEP,
+            _ => 0,
+        };
         Pipe::exit(dir)
     }
 
@@ -335,11 +340,20 @@ impl Pipe {
                         p.y -= SLIDE;
                         p.vy = -SLIDE;
                     }
-                } else if timer > 1 || exit {
+                } else if exit {
+                    // The last frame falls at the drop speed, the ROM's first own update.
+                    let last = timer == 1;
+                    p.y += if last { DROP_SPEED } else { EXIT_DOWN_STEP };
+                    p.vy = if last { DROP_SPEED } else { SLIDE };
+                } else if timer > 1 {
                     // The way in: 0x0809BCB8's frame already counts the timer down, so it
                     // moves 0x3B times; the frame the timer runs out holds (mGBA, 0x18E's
                     // transit pipe: y 0x12D00 to 0x10F80, then still for a frame).
                     p.y += if dir == UP { -SLIDE } else { SLIDE };
+                }
+                // The way in: the speed byte reads the slide's 8 / -8 to the switch (mGBA).
+                if !exit {
+                    p.vy = if dir == UP { -SLIDE } else { SLIDE };
                 }
                 let timer = timer - 1;
                 if timer != 0 {
@@ -350,12 +364,7 @@ impl Pipe {
                 }
                 match self {
                     Pipe::Enter { .. } => Some(Pipe::Switching),
-                    _ => {
-                        if dir == DOWN {
-                            p.vy = DROP_SPEED;
-                        }
-                        None
-                    }
+                    _ => None,
                 }
             }
             Pipe::Switching => Some(Pipe::Switching),
@@ -432,11 +441,16 @@ mod tests {
         g.pending_area = None;
         g.enter_area(room, &[], &to);
         assert_eq!(g.level.id, 0x23);
-        assert_eq!(g.player.frame(), (0xC8, 0x10));
-        // Down out of the ceiling pipe: 7 frames sliding, then falling.
+        assert_eq!(g.player.frame(), (0xC8, 0x13));
+        // Down out of the ceiling pipe after the hold: 8 moves of 3.5 px, the first already
+        // made, then one at the drop speed.
+        let y = g.player.y;
+        run(&mut g, Buttons::empty(), 2);
+        assert_eq!(g.player.y, y);
         run(&mut g, Buttons::empty(), EXIT_DOWN_FRAMES as u32);
         assert_eq!(g.pipe, None);
         assert_eq!(g.player.vy, DROP_SPEED);
+        assert_eq!(g.player.y - y, 7 * EXIT_DOWN_STEP + DROP_SPEED);
         run(&mut g, Buttons::empty(), 60);
         assert!(g.player.on_ground);
 
@@ -459,7 +473,7 @@ mod tests {
         g.enter_area(area(0x22, 11, 0x23, into_room), &[], &to);
         // The arrival frame made the first move.
         let y = g.player.y + SLIDE;
-        run(&mut g, Buttons::empty(), EXIT_UP_FRAMES as u32);
+        run(&mut g, Buttons::empty(), 2 + EXIT_UP_FRAMES as u32);
         assert_eq!(g.pipe, None);
         assert_eq!(g.player.y - y, -(EXIT_UP_FRAMES as i32) * SLIDE);
     }
@@ -473,13 +487,15 @@ mod tests {
         let goomba = sma4_assets::EnemySpawn { kind: crate::enemies::WALKER, col: 12, row: 12, ..Default::default() };
         let mut g = Game::new();
         g.enter_area(area(0x22, 11, 0x23, exit), &[goomba], &to);
-        let mut left = 0;
+        // There from the first frame, standing still.
+        g.step(Buttons::empty());
+        let x = g.enemies[0].x;
+        let mut moved = 0;
         while g.pipe.is_some() {
-            assert!(g.enemies.is_empty() || left == 0);
-            left += !g.enemies.is_empty() as u32;
             g.step(Buttons::empty());
+            moved += (g.enemies[0].x != x) as u32;
         }
-        assert_eq!(left, 1, "they ran on the frame before the last");
+        assert_eq!(moved, 2, "they ran on the last two frames");
     }
 
     /// World 1-5's orange note block: the sky flight leaves the top of the area and the

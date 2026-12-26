@@ -54,6 +54,10 @@ const PSWITCH_TIME: u8 = 0x7F;
 const SHAKE_PSWITCH: u8 = 0x10;
 /// Frames the player holds after coming out of a door (see `enter_area`).
 const DOOR_ARRIVAL_HOLD: u8 = 1;
+/// The first frames in a new area, on which neither the player nor the objects move (mGBA,
+/// 0x180 and 0x040, 0x03003AE8 = 0 and 1): out of a pipe he starts after them, and an
+/// enemy by a door takes its first step on the third.
+const ARRIVAL_HOLD: u8 = 2;
 /// The clock's first frame in a new area is the one with 0x03003AE8 = 4 (the port's frame
 /// 3): 1-3 still draw it (0x03003DCF bit 3; mGBA, both ways through 0x18E's and 0x18F's
 /// doors).
@@ -150,6 +154,8 @@ pub struct Game {
     /// The hold after a door (`DOOR_ARRIVAL_HOLD`): the player's main does not run at all, so
     /// his timers and the dither hold too.
     arriving: bool,
+    /// Frames left of `ARRIVAL_HOLD`.
+    arrival_hold: u8,
     /// Status-bar "P" blink counter (0x03003852), counted down while the P-meter is full.
     pub p_blink: u8,
     /// The level's clock in seconds (0 = none).
@@ -454,6 +460,7 @@ impl Game {
         self.invulnerable = 0;
         self.paused = false;
         self.arriving = false;
+        self.arrival_hold = 0;
         self.spawn = spawn;
         self.player = Player::spawn(spawn.0, spawn.1);
         self.bumps.clear();
@@ -507,6 +514,7 @@ impl Game {
         self.drawing_column = false;
         self.area_draw = 0;
         self.scroll = None;
+        self.camera_limits = fortress::start_limits(enemies, self.camera().0, self.player.frame().0);
         let start_y = self.level.start_camera_y.unwrap_or(0);
         self.camera_zones =
             camera_zones::CameraZones::new(enemies, self.level.camera, start_y, self.level.id, self.player.frame().1);
@@ -585,8 +593,11 @@ impl Game {
         // The camera the ROM sets on arrival (0x08005290); an autoscroll starting there
         // starts from it.
         self.level.start_camera_y = Some(to.exit.camera_y as i32);
-        self.camera_zones.set(to.exit.camera_y as i32);
         pipes::place(&mut self.player, &to.exit, to.level);
+        self.camera_zones.arrive(to.exit.camera_y as i32, to.exit.y as i32);
+        // 0x08005290 leaves the camera 0x80 px left of the pointer's x for the limits' scan.
+        let x = to.exit.x as i32;
+        self.camera_limits = fortress::start_limits(enemies, (x - 0x80).max(0), x);
         // The area load (mode 0x1E, 0x08005C4C) leaves 0x03003AE8 at 0: the next frame is
         // the port's frame 0 (mGBA, World 2-2's goal room: 0, 1, 2 from the arrival on).
         self.frame = u32::MAX;
@@ -605,6 +616,7 @@ impl Game {
             self.level_generation = self.level_generation.wrapping_add(1);
             return;
         }
+        self.arrival_hold = ARRIVAL_HOLD;
         // Through a door (exit direction 8): standing there.
         if to.exit.dir == doors::DOOR_EXIT {
             self.pipe = None;
@@ -2544,6 +2556,15 @@ impl Game {
         // In a pipe: only the slide runs (the player is busy, 0x08094BD8, so the clock
         // holds too); at the end of the way in, the host switches the area.
         if let Some(pipe) = self.pipe {
+            // Out of a pipe: the area's objects are there from its first frame (the loader's
+            // sweep 0x0804C440), standing still until he is out.
+            if matches!(pipe, Pipe::Exit { .. }) && self.arrival_hold != 0 {
+                self.arrival_hold -= 1;
+                let before = self.spawn_objects();
+                self.init_enemies(before);
+                self.pause_objects();
+                return;
+            }
             if pipe != Pipe::Switching {
                 self.player.step_dither();
             }
@@ -2594,6 +2615,12 @@ impl Game {
                 self.pause_objects();
             }
             if pipe != Pipe::Switching && self.pipe == Some(Pipe::Switching) {
+                // `pipes::place` steps the dither for the switch, which makes up for a way in
+                // begun a frame ahead of the ROM's. Down, from standing, it is not ahead
+                // (mGBA, 0x180's coin room: 0x03003CED 0x70 before and after the switch).
+                if matches!(pipe, Pipe::Enter { dir: pipes::DOWN, .. }) {
+                    self.player.dither = self.player.dither.wrapping_sub(0x70);
+                }
                 let world = (self.status.world as usize).saturating_sub(1);
                 self.switch_to = if self.pipe_to_end {
                     self.end_rooms.and_then(|r| r.get(world).map(pipes::end_room))
@@ -3050,6 +3077,13 @@ impl Game {
         }
     }
 
+    /// The random byte the inits of the enemies from index `first` on read.
+    fn init_enemies(&mut self, first: usize) {
+        for (i, e) in self.enemies.iter_mut().enumerate().skip(first) {
+            e.init_random(self.rng.byte(e.rand_slot(i)));
+        }
+    }
+
     /// The list entries whose columns come up (0x0804C92C). Returns the first new enemy's
     /// index.
     fn spawn_objects(&mut self) -> usize {
@@ -3064,6 +3098,9 @@ impl Game {
             e.y += sunk * player::SUB;
         }
         self.slot_items();
+        for i in self.spawner.take_halls() {
+            self.camera_zones.hall_up(i, &self.player);
+        }
         for s in self.spawner.take_ship() {
             self.ship.add(&s);
         }
@@ -3090,7 +3127,9 @@ impl Game {
     /// enemies, what they throw, the contacts, then the clock.
     fn step_objects(&mut self, held: Buttons, frozen: bool) {
         let before = self.spawn_objects();
-        if self.paused {
+        let arriving = self.arrival_hold == 1;
+        self.arrival_hold = self.arrival_hold.saturating_sub(1);
+        if self.paused || arriving {
             self.hold_objects(frozen);
             return;
         }
@@ -3121,9 +3160,7 @@ impl Game {
             self.advance_coins.extend(coins.iter().map(advance_coin::AdvanceCoin::spawn));
         }
         self.step_advance_coins();
-        for (i, e) in self.enemies.iter_mut().enumerate().skip(before) {
-            e.init_random(self.rng.byte(e.rand_slot(i)));
-        }
+        self.init_enemies(before);
         // Generators run before the objects (0x08090448).
         for i in 0..self.goomba_pipes.len() {
             let room = self.enemies.iter().filter(|e| e.from_pipe).count() < enemies::PIPE_GOOMBA_SLOTS;
@@ -3156,7 +3193,8 @@ impl Game {
             // 0x59: removed 0x40 px left of the camera).
             // The green Cheep Cheep's main 0x0805455C runs its test after the move (mGBA,
             // World 2-2), and so does the Dry Bones' 0x0806EDE8; the others' before.
-            let after = matches!(e.kind, enemies::GREEN_CHEEP | enemies::DRY_BONES);
+            // A sliding shell's main 0x080441A4 too.
+            let after = matches!(e.kind, enemies::GREEN_CHEEP | enemies::DRY_BONES) || e.state == EnemyState::Kicked;
             let mut gone = if matches!(e.kind, ship::BULLET_BILL | enemies::WHIRLWIND) {
                 e.leaves(camera.0, frame)
             } else if !after && e.list_leaves(camera.0, frame) {
@@ -3179,6 +3217,7 @@ impl Game {
             self.spawner.release(r);
         }
         self.spawner.step_bands(camera.0);
+        self.camera_zones.step_halls(camera.0);
         // 0x08060870: a whirlwind's wind on the player, after his move. (Its catch also
         // puts its slot in 0x030038C5, which stops the vertical scroll in 0x0809869C, but
         // that is 0xFF again by the next frame: mGBA, level 0x59.)

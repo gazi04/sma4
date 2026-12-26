@@ -27,10 +27,13 @@ pub const ROTO_DISC_CCW: u16 = 0x5B;
 /// Camera limits (init 0x0805D7C0 / 0x0805D808, then removed): 0xC7 stops the camera
 /// with the screen's right edge at its column (max camera x = x - 0xF0, if the camera is
 /// not already past it); 0xEA keeps it from scrolling left of its column (min camera x = x,
-/// once the camera is at or right of it).
+/// once the camera is at or right of it). Extra byte 1 moves either right by that many px.
 pub const CAMERA_MAX: u16 = 0xC7;
 pub const CAMERA_MIN: u16 = 0xEA;
 const CAMERA_MAX_OFFSET: i32 = 0xF0;
+/// 0x080A4D4C's window: from this far left of the camera, this many columns more.
+const LIMIT_SCAN_BEHIND: i32 = 0x30;
+const LIMIT_SCAN_COLUMNS: i32 = 0x15;
 /// Treasure chest (init 0x08069A00, main 0x08069DBC); list type 0x1AA's row byte is its
 /// item (0x0300379D: 0x0C = Warp Whistle); type 0x166 sets the level effect 7
 /// (0x03003CF7, 0x0804D12C) that ends the level 0x60 frames after the chest is emptied.
@@ -54,12 +57,34 @@ pub const OBJECTS: [u16; 10] = [
 
 /// A camera limit entry coming up: (min, max) camera x after it, given the current limits.
 pub fn camera_limit(s: &EnemySpawn, camera_x: i32, limits: (Option<i32>, Option<i32>)) -> (Option<i32>, Option<i32>) {
-    let x = s.col as i32 * TILE_PX;
+    // Both inits add +0x1C, extra byte 1, to the object's x first.
+    let x = s.col as i32 * TILE_PX + s.extra[0] as i32;
     match s.kind {
         CAMERA_MAX if x - CAMERA_MAX_OFFSET >= camera_x => (limits.0, Some(x - CAMERA_MAX_OFFSET)),
         CAMERA_MIN if x <= camera_x => (Some(x), limits.1),
         _ => limits,
     }
+}
+
+/// The limits an area starts with (0x080A4D4C, run by the loader 0x08016434 before the
+/// camera is centred): it looks through the whole list for 0xC7 / 0xEA records in the 0x16
+/// columns from camera - 0x30 px on, and takes a 0xC7 right of the player and a 0xEA left of
+/// him, wherever the camera is; a later record replaces an earlier one. The level's start
+/// sweep (0x0804C440) stops at camera + 0x110: World 2's 0x180 has its first 0xC7 in column
+/// 19, and mGBA has the limit 0x40 from the first frame.
+pub fn start_limits(list: &[EnemySpawn], camera_x: i32, player_x: i32) -> (Option<i32>, Option<i32>) {
+    let first = (camera_x - LIMIT_SCAN_BEHIND).max(0) / TILE_PX;
+    let mut limits = (None, None);
+    for s in list.iter().filter(|s| (first..=first + LIMIT_SCAN_COLUMNS).contains(&(s.col as i32))) {
+        let column = s.col as i32 * TILE_PX;
+        let x = column + s.extra[0] as i32;
+        match s.kind {
+            CAMERA_MAX if player_x < column => limits.1 = Some(x - CAMERA_MAX_OFFSET),
+            CAMERA_MIN if column < player_x => limits.0 = Some(x),
+            _ => {}
+        }
+    }
+    limits
 }
 
 /// Lava top in the fortress tileset (feet probe code 0x94).
@@ -557,6 +582,21 @@ mod tests {
             m[25 * w + x] = LAVA;
         }
         Level::new(w, h, m, Default::default(), Default::default())
+    }
+
+    #[test]
+    fn an_area_starts_with_the_camera_limits_around_the_player() {
+        // World 2's pyramid outside, 0x180: the limits as mGBA has them on the first frame.
+        let s = |kind, col, extra| EnemySpawn { kind, col, row: 0x11, extra: [extra, 0] };
+        let list = [s(CAMERA_MAX, 19, 0), s(CAMERA_MIN, 45, 8), s(CAMERA_MAX, 60, 8), s(CAMERA_MIN, 85, 0)];
+        assert_eq!(start_limits(&list, 0, 0x18), (None, Some(0x40)));
+        assert_eq!(start_limits(&list, 0x60, 0xE0), (None, Some(0x40)), "out of the door");
+        assert_eq!(start_limits(&list, 0x308, 0x388), (Some(0x2D8), Some(0x2D8)), "the coin room");
+        assert_eq!(start_limits(&list, 0x5B8, 0x638), (None, None), "the pyramid's back");
+        // Reached by scrolling (0x0805D7C0 / 0x0805D808): the extra byte counts too.
+        assert_eq!(camera_limit(&list[2], 0x2D0, (None, None)), (None, Some(0x2D8)));
+        assert_eq!(camera_limit(&list[1], 0x2D7, (None, None)), (None, None));
+        assert_eq!(camera_limit(&list[1], 0x2D8, (None, None)), (Some(0x2D8), None));
     }
 
     #[test]

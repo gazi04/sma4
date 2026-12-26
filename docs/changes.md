@@ -1383,6 +1383,39 @@ also throws him to the GBA's side (it was the other one).
   through 0x18F, four of them on through the second door, one of those routes again as Big,
   Fire and Raccoon Mario, and a first Dry Bones hit in four forms. No re-extraction.
 
+### 76. World 2's pyramid: cameras, doors and pipes
+- `fortress.rs`: 0xC7 / 0xEA count extra byte 1; `start_limits` sets the camera's limits as an
+  area starts.
+- `camera_zones.rs`: `arrive` (0x110 out of the pyramid's door); modes 0 / 1 follow a slope a
+  frame later and a landing at the fall's speed (`Player::scroll_y`, `scroll_vy`).
+- `enemies.rs`: two bands starting on one column each take a slot; the Buzzy Beetle leaves at
+  the wide limits.
+- `pipes.rs`: up into the ceiling pipes of levels with slopes.
+- Checked in mGBA from the map node: both doors, all three pipes, the coin room, the bands and
+  20 landings. The fortress's 13 replays keep every x, y and camera. No re-extraction.
+
+### 77. Coming out of pipes on the GBA's frame
+- `pipes.rs`: down out of a pipe at 3.5 px a frame, not 0.5 (1-1's bonus room, equal to mGBA).
+- `lib.rs`: two still frames on arrival (`ARRIVAL_HOLD`), with the area's enemies already
+  there; the speed dither no longer steps for the switch after a pipe going down.
+
+### 78. The pyramid's last hall holds the camera
+- `camera_zones.rs`: 0xCA / 0xCB (`Hall`), between whose ends the camera goes to its own
+  height; bands and halls compare Mario's x to the subpixel.
+- `enemies.rs`, `lib.rs`: the hall's object takes a slot while it is on screen; coming up around
+  Mario it puts the camera there at once.
+- Checked in mGBA (in, out and in again, jumps, the snap). The fortress's 13 replays and 8a's
+  scripts are unchanged. No re-extraction.
+
+### 79. The pyramid's ceiling beetles
+- `enemies.rs`: the ceiling Buzzy Beetle 0x68: walks upside down, turns where the ceiling ends and
+  at walls, drops near Mario as a Buzzy's shell that sets off toward him from the floor and
+  passes other enemies by until carried.
+- `enemies.rs`, `lib.rs`: sliding shells, all of them, are removed off screen like other enemies
+  (0x08042E2C) and their enemy can come back; before, they slid on.
+- `sma4-bevy`: drawn from the Buzzy's sheet upside down; upside-down Buzzy shells sit 2 px lower.
+- Checked in mGBA. The fortress's 13 replays and 8a's scripts are unchanged. No re-extraction.
+
 ## Documentation
 
 ### 9. Docs

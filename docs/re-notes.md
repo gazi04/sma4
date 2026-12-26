@@ -191,7 +191,9 @@ the player is on (x >> 8):
 
 **Exit** (0x0809F2B8 with +0x4A set → 0x080A866C → 0x081737D8[dir]): timer +0x64 =
 0x08173018[dir] (up 0x3F, down 7, sideways 0x20). Up (0x080A86F4): +0x4A = 0x83, -8 a frame.
-Down (0x080A8764): +0x4A = 0x82, in the air, +8 a frame; at 0 the player drops at 0x38.
+Down (0x080A8764): +0x4A = 0x82, in the air; it moves the player by 0x30 (0x080A3678), then
+0x080A9064 by 8 more and leaves +0x1D at 8: 3.5 px a frame, no collision. At 0 the player drops
+at 0x38 (mGBA, 1-1's bonus room: y 0xF0, 8 moves to 0x10C, then speed 0x38, 0x3D, 0x42, 0x45).
 
 World 1-1 (level 0x22): page 8 pointer `42 80` → room x 0x88, y 0xF0, down out of the left
 ceiling pipe, camera y 0xF0. The room (0x23, object stream 0x08155460): page 1 `71 19` →
@@ -4045,3 +4047,84 @@ waits out the text and leaves for the airship.
 * 0x08096374 skips the air pose while +0x57 and +0x58 are set, and the ground pose
   0x08097800 runs (mGBA, small: 0x3F / 0x3E as the speed halves away, 0x3E hopping out).
   (The pose byte is player +0x38.) Port: `Pose::Walk` while sunk.
+
+### World 2's pyramid, the areas themselves (0x180, 0x040)
+Checked in mGBA from the map node on (`target/mgba/pyr/`), except where a routine is named.
+* Map: the player's place is *0x03007824 +0 y, +2 screen, +4 x (low byte). The pyramid, node
+  42, is y 0x80, screen 1, x 0x40, and opens with A like any other panel.
+* Camera limits at an area's start (0x080A4D4C, from the loader 0x08016434, before the camera
+  is centred): the whole list is searched for 0xC7 / 0xEA in the 0x16 columns from camera -
+  0x30 px on; a 0xC7 right of the player sets the max, a 0xEA left of him the min, wherever the
+  camera is, and a later record replaces an earlier one. Out of a pipe or door the camera is
+  first the pointer's x - 0x80 (0x08005290). So 0x180 starts with max 0x40 (col 19), and the
+  coin room with 0x2D8 / 0x2D8.
+* 0xC7 / 0xEA (0x0805D7C0 / 0x0805D808) add extra byte 1 to their x in px.
+* Arriving in scroll mode 2, the loader's start (0x08014F20) also applies: 0x040's door has
+  camera y 0xF0 in its pointer, but with the player at y 0x140 the camera is at 0x110.
+* The first two frames in a new area (0x03003AE8 = 0, 1) move nothing: enemies by a door take
+  their first step on the third, the way out of a pipe starts after them. The list's enemies are
+  there from the first frame and stand still while Mario is in the pipe.
+* Scroll modes 0 / 1: while he walks down a slope the camera follows the y from before the
+  collision (a frame later than the slope's step). On the frame he lands it follows the floor's
+  y, at the table speed of the fall that ended: step = min(table[speed >> 4], y - 80 - camera),
+  equal on 20 landings (17 on slopes). Which routine makes the difference was not looked for.
+* Up into a pipe on tileset class 2: the ceiling probe +0x72 with its cell +0x0F, which still
+  touches on the first frames of the fall; the head is up to 3 px inside the pipe's cell.
+* Bands 0xE0 / 0xE1 pair by the slot in extra byte 1. 0x040 has two starting on col 36, and
+  each takes an object slot, so the enemies after them sit lower.
+* The Buzzy Beetle's main 0x08053704 uses the wide off-screen limits 0x0804A1A8 (0x140 / 0x60),
+  as the Goomba's.
+* The ROM's random numbers run on through its load (some 65 frames more than the port's), so
+  what they decide right after an arrival differs: 0x180's Boomerang Bro hops when 0x03003AE8
+  is 0 and its random byte has bit 7.
+
+### The hall lock 0xCA / 0xCB (0x040's last hall; also lists 0x80, 0xBA, 0xBB, 0xD5, 0xE5, 0xE7, 0xE9)
+* Inits 0x080582E0 (left end) and 0x080583A0 (right end): each looks up the nearest end of the
+  other type in the enemy list, +0x3F / +0x3E = the left / right column. +0x35 = its own record
+  + 1, +0x3A = the partner's. If the partner's record is already in use (0x020038A0, bit 7) it
+  removes itself, so one object, and one slot, stands for the pair.
+* Target 0x08058874: y - extra byte 1, kept to +0xDA .. +0xCA - 0x9F; 0x040: 0x100 - 0x58 = 0xA8.
+  Coming up with the player already inside, 0x08058790 puts the camera on it at once.
+* Mains 0x0805846C / 0x080585FC: with nothing holding the camera (+0xA2 = 0) and the player's x in
+  [left - 8 px, right + 8 px], compared in 1/256 px and at any height, +0xA2 = +0x35 | 0x80 and
+  +0xAC = target; 0x0809C638 then moves the camera 3 px a frame, from the next frame on. Out of
+  the range +0xA2 = 0 and 0x080581E8 runs the other triggers. Out past the far end, 0x080588C4
+  turns the object into the other end's. A 0xC8 box (0x08058A04) takes the camera from it.
+* Off screen (0x08057FD8): right end < camera - 0x40 or left end > camera + 0x12F, as the bands.
+* 0xF5 / 0xF6 share the code: for a player on the floor (+0x8C bit 0), +0xA2 bit 6 meanwhile,
+  which moves nothing. No enemy list (ids below 0x200) has them: not ported.
+* mGBA, small Mario: in from the coin room's pipe, along the hall with jumps to the blocks in
+  column 111, out past column 89 and in again: 1357 frames, his x and the camera's y equal on
+  all of them (the port one frame ahead, as everywhere). The snap and columns 112-126, both ways, from a
+  standing start at column 115 that brings column 127 up around him: 577 frames, all equal. (Dropped
+  in by a teleport instead, 11 frames of the fall before the lock differ by up to 4 px: the
+  teleport sets both cameras on one frame, so the port's has no lead there.) Not seen: several of these, or a 0xC8, in one
+  level (lists 0x80, 0xE5, 0xE9), only unit tests.
+* Off-screen test 0x0804A0C4 in levels less than 0x200 px tall (0x03007848 + 0xDEA = 0): a list
+  enemy fallen to y 0x200 is removed and its record can spawn again. mGBA: two Buzzy Beetles
+  that fell into 0x040's pit came back when Mario did. The port removes them at the level's
+  bottom (y 0x1C0) and they stay gone: open, see `docs/world2.md`, 8e.
+
+## The ceiling Buzzy Beetle 0x68
+
+* Init 0x080510C4: speed x 0x0816E4B4[side] = 8 / -8 toward the player, y 1 px up, +0x1A = 0x80
+  (upside down). Main 0x08052084: off-screen test, draw, then with objects paused only a turn
+  (0x0804A028) on each frame while +0x13 & 3 (wall) is set. No contact call.
+* Each frame: picture (0x03003AE8 >> 3) & 1, across, +0x12 = 0xFF, probes 0x08045DF4. Head probe
+  at (x + 8, y), index 8 in 0x08169E78; walls at y + 9, x + 0 / x + 15. In class 2 a top-solid
+  cell counts as ceiling too.
+* No ceiling: +0x35 + 1; the first frame turns it and steps back, a second in a row drops it.
+* Near: (byte)(player x - x + 0x30) < 0x60, in px. Only the low byte counts, so 0x100 px away is
+  near as well (from the code; in no run).
+* The drop: state 5, type 0x70, speed x 0, +0x6B = 1. The shell falls from speed byte -1, takes
+  0x08169457[side] = 0x18 / -0x18 toward the player on its first floor (0x080441A4), and
+  0x08077C00 (hits on others) returns at once until 0x08043F0C (carried) clears +0x6B.
+* State 5 draws through 0x08042E2C, which starts with the off-screen test 0x0804A1C0: any sliding
+  shell off screen is removed and its record can spawn again.
+* Pictures: 0x0816B4A0[0x68] starts with 0x70's two walking pictures. 0x08046D58 draws 1 px low
+  either way up, so a flipped sheet cell with that pixel in it needs 2 px more. Screenshots match
+  the flipped Buzzy cells on every opaque pixel, both ways and spinning.
+* mGBA: the hall's two beetles in eight scripts (columns 92-110), 2697 frames, x, y and type equal
+  on all (the port one frame ahead). Ceiling ends, walls, a missing ceiling and a top-solid one
+  come from cells poked into both: in the unchanged hall no recorded beetle turned. Not
+  compared: the turns while objects are paused, a sloped ceiling.

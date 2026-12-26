@@ -481,6 +481,8 @@ pub struct Player {
     /// The position after the last move, before its collision: what the ROM's next update
     /// probes (it moves, updates, then collides).
     moved: (i32, i32),
+    /// The speed y (1/256 px) of that move, before a landing or a bump clears it.
+    moved_vy: i32,
     /// `moved` is this step's (a move ran).
     moved_now: bool,
     /// The frame counter of this step; the slope pass probes the walls on alternate sides
@@ -646,6 +648,24 @@ impl Player {
     /// no move ran.
     pub fn moved_frame(&self) -> (i32, i32) {
         if self.moved_now { self.frame_at(self.moved.0, self.moved.1) } else { self.frame() }
+    }
+
+    /// The y the head-centre probe read when the last slope pass found the head against a
+    /// ceiling (+0x72 set).
+    pub(crate) fn ceiling_probe(&self) -> Option<i32> {
+        self.ceiling_touch.then_some(self.head_probe_y)
+    }
+
+    /// The frame y the scroll of modes 0 and 1 follows: from before this step's collision
+    /// (a slope's follow shows a frame later), but on the floor on the step he lands
+    /// (mGBA, 0x040: 17 landings on its slopes, 3 on its flat floor).
+    pub(crate) fn scroll_y(&self) -> i32 {
+        if self.on_ground && !self.grounded { self.frame().1 } else { self.moved_frame().1 }
+    }
+
+    /// The speed y (1/256 px) of that step's move.
+    pub(crate) fn scroll_vy(&self) -> i32 {
+        if self.moved_now { self.moved_vy } else { self.vy }
     }
 
     /// Moved by a pipe instead: `moved_frame` is where he is.
@@ -2115,6 +2135,7 @@ impl Player {
         self.ceiling_touch = false;
         self.head_bumped = false;
         self.moved = (self.x, self.y);
+        self.moved_vy = self.vy;
         self.moved_now = true;
         if map.has_slopes() {
             return self.slope_pass(map, grounded);

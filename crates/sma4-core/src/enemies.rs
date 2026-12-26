@@ -52,6 +52,13 @@ pub const PARATROOPA: u16 = 0x6E;
 /// = 0x45 like the Koopas), but fire-proof (0x0816A516[0x70] = 0x201: bit 0x200 bursts
 /// fireballs, 0x0808B2F0).
 pub const BUZZY: u16 = 0x70;
+/// Buzzy Beetle walking upside down on a ceiling (World 2's pyramid, 0x040): init 0x080510C4,
+/// main 0x08052084. Near Mario it drops as a Buzzy's spinning shell.
+pub const CEILING_BUZZY: u16 = 0x68;
+/// It drops when (byte)(dx + 0x30) < 0x60, dx the player's x less its own in px (0x03003AE3).
+const CEILING_DROP: u8 = 0x30;
+/// 0x08169457: the speed its shell takes on its first floor (0x080441A4), toward the player.
+const DROPPED_SHELL_SPEED: i32 = 0x18 * 16;
 /// Red Paratroopa (World 1-4): flies up and down in place (main 0x08053CDC).
 pub const RED_PARATROOPA: u16 = 0x6F;
 /// Green Paratroopa that flies to and fro (World 2-2; init 0x080533C0 does nothing, main
@@ -110,7 +117,8 @@ pub const RED_FIRE_PIRANHA: u16 = 0xA6;
 /// 0xA7 are not ported yet).
 pub const PIRANHA_TYPES: [u16; 5] = [PIRANHA, RED_PIRANHA, CEILING_PIRANHA, FIRE_PIRANHA, RED_FIRE_PIRANHA];
 /// Enemy types implemented so far.
-pub const SUPPORTED: [u16; 25] = [
+pub const SUPPORTED: [u16; 26] = [
+    CEILING_BUZZY,
     BOO,
     RED_FIRE_PIRANHA,
     FLYING_PARATROOPA,
@@ -677,6 +685,17 @@ pub struct Thwomp {
     drawn: (i32, i32),
 }
 
+/// A ceiling Buzzy Beetle's own bytes, some of which its shell keeps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Ceiling {
+    /// +0x35: frames in a row without a ceiling over it.
+    off: u8,
+    /// +0x13 bits 0-1: the last probe read a wall.
+    wall: bool,
+    /// +0x6B: dropped by itself, its shell knocks nothing out (0x08077C00).
+    pub quiet: bool,
+}
+
 /// A Boo's own bytes (main 0x0804FC28).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Boo {
@@ -836,6 +855,7 @@ pub struct Enemy {
     frame_seen: u8,
     pub chain: Chomp,
     pub thwomp: Thwomp,
+    pub ceiling: Ceiling,
     pub boo: Boo,
     pub sun: Sun,
     pub whirl: Whirl,
@@ -913,6 +933,8 @@ impl Enemy {
         let x = if kind == ANGRY_SUN { x + SUN_INIT_DX } else { x };
         // 0x0806E7F0: the Thwomp 4 px right; +0x3B = its y's low byte.
         let x = if kind == THWOMP { x + THWOMP_INIT_DX } else { x };
+        // 0x080510C4: the ceiling Buzzy 1 px up, into the ceiling's cell.
+        let y = if kind == CEILING_BUZZY { y - 1 } else { y };
         Self {
             kind,
             x: x * SUB,
@@ -983,6 +1005,7 @@ impl Enemy {
                 ..Chomp::default()
             },
             thwomp: Thwomp { home: y as u8, drawn: (x, y), ..Thwomp::default() },
+            ceiling: Ceiling::default(),
             boo: Boo::default(),
             sun: Sun::default(),
             whirl: Whirl { life: if kind == WHIRLWIND { WIND_LIFE } else { 0 }, ..Whirl::default() },
@@ -1055,6 +1078,7 @@ impl Enemy {
             frame_seen: 0,
             chain: Chomp::default(),
             thwomp: Thwomp::default(),
+            ceiling: Ceiling::default(),
             boo: Boo::default(),
             sun: Sun::default(),
             whirl: Whirl::default(),
@@ -1106,6 +1130,10 @@ impl Enemy {
     /// more than draw then: the Boo's 0x0804FC28 keeps counting the frames the player looks
     /// away (mGBA, 0x18E's transit pipe: it sets off as soon as he is out).
     pub(crate) fn pause(&mut self, player: &Player) {
+        // 0x08052084 turns a ceiling Buzzy that last read a wall, every paused frame.
+        if self.kind == CEILING_BUZZY && self.state == EnemyState::Walking && self.ceiling.wall && !self.fresh {
+            self.vx = -self.vx;
+        }
         // A new one's first frame (its init 0x0804381C) passes all the same.
         self.fresh = false;
         // 0x08043DC8: a carried shell stays in Mario's hands, its timer held.
@@ -1151,6 +1179,7 @@ impl Enemy {
             EnemyState::Walking if self.kind == GREEN_CHEEP => self.step_green_cheep(level, frame),
             EnemyState::Walking if self.kind == FIRE_SNAKE => self.step_fire_snake(level, player, frame),
             EnemyState::Walking if self.kind == CHAIN_CHOMP => self.step_chain_chomp(player),
+            EnemyState::Walking if self.kind == CEILING_BUZZY => self.step_ceiling_buzzy(level, player, frame),
             EnemyState::Walking if self.kind == THWOMP => self.step_thwomp(level, player),
             EnemyState::Walking if self.kind == BOO => self.step_boo(player, false),
             EnemyState::Walking if self.kind == ANGRY_SUN => self.step_angry_sun(player, frame),
@@ -1212,7 +1241,11 @@ impl Enemy {
                 self.walk_cycle(landed);
             }
             EnemyState::Shell(t) => self.shell(level, player, t, frame),
-            EnemyState::Carried(t) => self.carried(level, player, t, frame),
+            EnemyState::Carried(t) => {
+                // 0x08043F0C clears +0x6B: once held, a dropped ceiling Buzzy's shell hits others.
+                self.ceiling.quiet = false;
+                self.carried(level, player, t, frame)
+            }
             EnemyState::Kicked => {
                 // 0x08042FF0: the wall probe's cell is hit like a head hit (0x08042EF8 ->
                 // 0x0809FC1C(4)), then the shell turns around.
@@ -1240,6 +1273,10 @@ impl Enemy {
                     self.fall(level)
                 };
                 if landed {
+                    // 0x080441A4: one with no speed (a dropped ceiling Buzzy) sets off now.
+                    if self.vx == 0 {
+                        self.vx = toward(player, self.x) * DROPPED_SHELL_SPEED;
+                    }
                     self.vy = KICKED_FLOOR_SPEED;
                 }
             }
@@ -1268,6 +1305,41 @@ impl Enemy {
             }
         }
         self.px().1 < level.pixel_height() + TILE_PX
+    }
+
+    /// Ceiling Buzzy main 0x08052084 (state 2, objects not paused): the picture from the frame
+    /// counter, across (0x08049DE0), then the probes 0x08045DF4 as for a rising object: the
+    /// ceiling at (x + 8, y), which in slope tilesets may be top-solid, and the wall. The first
+    /// frame past a ceiling's end turns it and takes the step back; a second one in a row, or
+    /// Mario below, drops it. It does not touch Mario: the main has no contact call.
+    fn step_ceiling_buzzy(&mut self, level: &Level, player: &Player, frame: u32) {
+        self.body = (frame >> 3 & 1) as u8;
+        self.x += self.vx;
+        let (px, py) = self.px();
+        let over = level.at((px + SIZE / 2).div_euclid(TILE_PX), py.div_euclid(TILE_PX));
+        let ceiling = if level.has_slopes() { over != TileKind::Empty } else { over == TileKind::Solid };
+        let dx = if self.vx > 0 { WALL_PROBE.2 } else { WALL_PROBE.1 };
+        self.ceiling.wall = level.at((px + dx).div_euclid(TILE_PX), (py + WALL_PROBE.0).div_euclid(TILE_PX)) == TileKind::Solid;
+        self.ceiling.off = if ceiling { 0 } else { self.ceiling.off + 1 };
+        if self.ceiling.off == 1 {
+            self.vx = -self.vx;
+            self.x += self.vx;
+        }
+        // 0x08049F48: the player's x less its own.
+        let away = player.frame().0 * SUB + player.x.rem_euclid(SUB) - self.x;
+        let near = (away.div_euclid(SUB) as u8).wrapping_add(CEILING_DROP) < 2 * CEILING_DROP;
+        if self.ceiling.off >= 2 || near {
+            // State 5 as a Buzzy (0x0816966C[0x68] = 0x70), still upside down (+0x1A bit 7),
+            // the speed byte y at the probe's 0xFF.
+            self.state = EnemyState::Kicked;
+            self.kind = BUZZY;
+            self.flipped = true;
+            self.vx = 0;
+            self.vy = -16;
+            self.ceiling.quiet = true;
+        } else if self.ceiling.wall {
+            self.vx = -self.vx;
+        }
     }
 
     /// Pile Driver main 0x08051A08 (state 2, objects not paused): the hop count (+0x3A),
@@ -3099,6 +3171,8 @@ impl Enemy {
             EnemyState::Plant { .. } => Contact::HurtPlayer,
             // 0x0816A516[0x59] = [0x89] = 0x1201, [0x77] = 0x1001: the Fire Snake, the Chain
             // Chomp and the Green Cheep Cheep only hurt too; [0x8A] = 0x1234, the Thwomp.
+            // 0x08052084 has no contact call.
+            EnemyState::Walking if self.kind == CEILING_BUZZY => Contact::None,
             EnemyState::Walking if matches!(self.kind, FIRE_SNAKE | CHAIN_CHOMP | THWOMP) => Contact::HurtPlayer,
             // The Boo's 0x08048AC4 -> 0x08048B18 -> 0x081698C8[0x2F] = 0x08048AD4: any
             // touch hurts (0x0804A5F4).
@@ -3268,7 +3342,7 @@ impl Enemy {
         // 0x0816A516[0x6B] = 0x20C: the Pile Driver too.
         // 0x0816A516[0x59] = [0x89] = 0x1201: the Fire Snake and the Chain Chomp too;
         // [0x8A] = 0x1234, the Thwomp (a hammer knocks it out); [0x2F] = 0x201, the Boo.
-        if !hammer && matches!(self.kind, BUZZY | DRY_BONES | PILE_DRIVER | FIRE_SNAKE | CHAIN_CHOMP | ANGRY_SUN | THWOMP | BOO | crate::ship::BULLET_BILL) {
+        if !hammer && matches!(self.kind, BUZZY | CEILING_BUZZY | DRY_BONES | PILE_DRIVER | FIRE_SNAKE | CHAIN_CHOMP | ANGRY_SUN | THWOMP | BOO | crate::ship::BULLET_BILL) {
             return Some(false);
         }
         if self.is_plant() {
@@ -3333,7 +3407,7 @@ impl Enemy {
             (EnemyState::Puff(t), _) => (PUFF_FRAMES as usize - 1).saturating_sub((t >> 3) as usize),
             (EnemyState::Squished(_), _) => WALKER_SQUISHED,
             // Dry Bones' sheet is its frame +0x17 (0x0806EC40: 0-1 standing, 2-3 the heap).
-            (EnemyState::Walking, DRY_BONES) | (EnemyState::Collapsed { .. }, _) => self.body as usize,
+            (EnemyState::Walking, DRY_BONES | CEILING_BUZZY) | (EnemyState::Collapsed { .. }, _) => self.body as usize,
             (EnemyState::Dead, DRY_BONES) => 0,
             (EnemyState::Walking, PARATROOPA) => ((self.age >> 2) & 3) as usize,
             // 0x08053CDC / 0x080539E8: cells by +0x3A >> 1 (body (+0x3A >> 3) & 1, wing by
@@ -3403,7 +3477,8 @@ pub fn shell_hits(enemies: &mut [Enemy], frame: u32) -> Vec<((i32, i32), u16)> {
         return out;
     }
     for i in 0..enemies.len() {
-        if enemies[i].state != EnemyState::Kicked {
+        // 0x08077C00 returns at once for a shell that dropped from a ceiling (+0x6B).
+        if enemies[i].state != EnemyState::Kicked || enemies[i].ceiling.quiet {
             continue;
         }
         let (sx, sy) = enemies[i].px();
@@ -3519,7 +3594,7 @@ impl Enemy {
     }
 
     /// The off-screen test of the mains the port knows (0x0804A0C4 with 0x08169DA8[param]):
-    /// the Goomba / Koopa / Paratroopa main 0x08053704 calls 0x0804A1A8 (param 4: the
+    /// the Goomba / Koopa / Paratroopa / Buzzy main 0x08053704 calls 0x0804A1A8 (param 4: the
     /// camera plus 0x140 / minus 0x60), the red Koopa 0x080538FC, red Paratroopa 0x08053CDC
     /// and Piranha Plant 0x08055C88 mains 0x0804A1C0 (param 0: 0x120 / 0x40), the flying green
     /// Paratroopa 0x08053C04 0x0804A1B4 (param 2: 0x180 / 0x80). mGBA, 0x59: a Venus
@@ -3528,11 +3603,15 @@ impl Enemy {
     pub fn list_leaves(&self, camera_x: i32, counter: u32) -> bool {
         let limits = match (self.state, self.kind) {
             // The green Cheep Cheep's 0x0805455C, state 2, also 0x0804A1A8 (mGBA, World 2-2).
-            (EnemyState::Walking, WALKER | KOOPA | PARATROOPA | GREEN_CHEEP) => (OFFSCREEN_RIGHT_WIDE, OFFSCREEN_LEFT_WIDE),
+            (EnemyState::Walking, WALKER | KOOPA | PARATROOPA | BUZZY | GREEN_CHEEP) => (OFFSCREEN_RIGHT_WIDE, OFFSCREEN_LEFT_WIDE),
             // The Boo's 0x0804FC28 also 0x0804A1C0 (mGBA, 0x18E: freed past camera + 0x120).
             (EnemyState::Walking, RED_KOOPA | RED_PARATROOPA | BOO) | (EnemyState::Plant { .. }, _) => (OFFSCREEN_RIGHT, OFFSCREEN_LEFT),
-            // The Dry Bones' 0x0806EDE8 and the Thwomp's 0x0806E8F0 too (mGBA, 0x18E).
-            (EnemyState::Walking, DRY_BONES | THWOMP) | (EnemyState::Collapsed { .. }, _) => (OFFSCREEN_RIGHT, OFFSCREEN_LEFT),
+            // The Dry Bones' 0x0806EDE8 and the Thwomp's 0x0806E8F0 too (mGBA, 0x18E), and the
+            // ceiling Buzzy's 0x08052084.
+            (EnemyState::Walking, DRY_BONES | THWOMP | CEILING_BUZZY) | (EnemyState::Collapsed { .. }, _) => (OFFSCREEN_RIGHT, OFFSCREEN_LEFT),
+            // Sliding shells, in 0x08042E2C at the end of their main 0x080441A4 (mGBA, 0x040: a
+            // dropped ceiling Buzzy's is freed there and the Buzzy can come back).
+            (EnemyState::Kicked, _) => (OFFSCREEN_RIGHT, OFFSCREEN_LEFT),
             // 0x08053C04: 0x0804A1B4 (param 2).
             (EnemyState::Walking, FLYING_PARATROOPA) => (OFFSCREEN_RIGHT_FAR, OFFSCREEN_LEFT_FAR),
             _ => return false,
@@ -3572,6 +3651,8 @@ pub struct Spawner {
     ship: Vec<EnemySpawn>,
     /// The camera bands (0xE0 / 0xE1 pairs) of the list, for the object slots they hold.
     bands: Vec<BandSlot>,
+    /// Camera halls whose object came up (`crate::camera_zones`, by number).
+    halls: Vec<usize>,
 }
 
 /// A camera band's object (`crate::camera_zones` does its work): it takes a slot when the
@@ -3582,6 +3663,10 @@ pub struct Spawner {
 /// Thwomps spawn in slots 0xC, 0xB, 0xA next to its band in 0xD).
 #[derive(Debug, Clone, Copy)]
 struct BandSlot {
+    /// The band's own slot byte (extra byte 1): two bands can start on one column (0x040).
+    band: u8,
+    /// A camera hall's (0xCA / 0xCB, which has no slot byte) number: the same life.
+    hall: Option<usize>,
     left: i32,
     right: i32,
     slot: u8,
@@ -3596,12 +3681,22 @@ impl Spawner {
                 || crate::fortress::OBJECTS.contains(k)
                 || crate::ship::handles(*k)
         };
-        let bands = crate::camera_zones::band_ends(list).map(|(l, r)| BandSlot { left: l, right: r, slot: NO_SLOT }).collect();
-        let band = |k: u16| k == crate::camera_zones::BAND_LEFT || k == crate::camera_zones::BAND_RIGHT;
+        let halls = crate::camera_zones::hall_ends(list).enumerate().map(|(i, (l, right))| BandSlot {
+            band: 0,
+            hall: Some(i),
+            left: l.col as i32 * TILE_PX,
+            right,
+            slot: NO_SLOT,
+        });
+        let bands = crate::camera_zones::band_ends(list).map(|(band, l, r)| BandSlot { band, hall: None, left: l, right: r, slot: NO_SLOT }).chain(halls).collect();
+        let band = |k: u16| {
+            use crate::camera_zones::{BAND_LEFT, BAND_RIGHT, HALL_LEFT, HALL_RIGHT};
+            [BAND_LEFT, BAND_RIGHT, HALL_LEFT, HALL_RIGHT].contains(&k)
+        };
         Self { pending: list.iter().copied().filter(|e| wanted(&e.kind) || band(e.kind)).collect(), bands, ..Self::default() }
     }
 
-    /// The object slots the camera bands hold.
+    /// The object slots the camera bands and halls hold.
     pub(crate) fn band_slots(&self) -> impl Iterator<Item = u8> + '_ {
         self.bands.iter().map(|b| b.slot).filter(|&s| s != NO_SLOT)
     }
@@ -3609,7 +3704,7 @@ impl Spawner {
     /// 0x08057FD8, the bands' off-screen test.
     pub(crate) fn step_bands(&mut self, camera_x: i32) {
         for b in &mut self.bands {
-            if b.right - camera_x < -0x40 || b.left - camera_x > 0x12F {
+            if crate::camera_zones::ends_off_screen(b.left, b.right, camera_x) {
                 b.slot = NO_SLOT;
             }
         }
@@ -3643,18 +3738,24 @@ impl Spawner {
         let fortress = &mut self.fortress;
         let ship = &mut self.ship;
         let bands = &mut self.bands;
+        let halls = &mut self.halls;
         self.pending.retain(|s| {
             let x = s.col as i32 * TILE_PX;
             if !columns.contains(&x) {
                 return true;
             }
             match s.kind {
-                crate::camera_zones::BAND_LEFT | crate::camera_zones::BAND_RIGHT => {
+                crate::camera_zones::BAND_LEFT
+                | crate::camera_zones::BAND_RIGHT
+                | crate::camera_zones::HALL_LEFT
+                | crate::camera_zones::HALL_RIGHT => {
+                    let hall = s.kind == crate::camera_zones::HALL_LEFT || s.kind == crate::camera_zones::HALL_RIGHT;
                     let held: Vec<u8> = active.iter().map(|a| a.slot).chain(taken.iter().copied()).chain(bands.iter().map(|b| b.slot)).collect();
-                    if let Some(b) = bands.iter_mut().find(|b| b.left == x || b.right == x)
+                    if let Some(b) = bands.iter_mut().find(|b| b.hall.is_some() == hall && (hall || b.band == s.extra[0]) && (b.left == x || b.right == x))
                         && b.slot == NO_SLOT
                     {
                         b.slot = top_free_slot(held.into_iter());
+                        halls.extend(b.hall);
                     }
                     return true;
                 }
@@ -3686,6 +3787,11 @@ impl Spawner {
     /// 0x08049D14: a record whose object left the screen can spawn again.
     pub fn release(&mut self, record: EnemySpawn) {
         self.pending.push(record);
+    }
+
+    /// Camera halls whose object came up.
+    pub(crate) fn take_halls(&mut self) -> Vec<usize> {
+        std::mem::take(&mut self.halls)
     }
 
     /// Lifts whose column came up.
@@ -4666,6 +4772,71 @@ mod tests {
             bottom = bottom.max(e.px().1);
         }
         assert_eq!((top, bottom), (4 * 16 - RED_PLANT_REACH, 4 * 16));
+    }
+
+    /// A room with a floor in row 13 and a ceiling in row 2 over columns `from..to`.
+    fn ceiling_room(from: usize, to: usize) -> Level {
+        let (w, h) = (40, 14);
+        let mut kinds = vec![TileKind::Empty; w * h];
+        kinds[(h - 1) * w..].fill(TileKind::Solid);
+        kinds[2 * w + from..2 * w + to].fill(TileKind::Solid);
+        Level::from_kinds(w, h, &kinds)
+    }
+
+    fn ceiling_buzzy(col: u16, p: &Player) -> Enemy {
+        let mut e = Enemy::spawn(&EnemySpawn { kind: CEILING_BUZZY, col, row: 3, ..Default::default() }, p);
+        e.fresh = false;
+        e
+    }
+
+    #[test]
+    fn ceiling_buzzies_turn_where_the_ceiling_ends() {
+        // Mario out of reach, but not 0x100 px away: the drop test sees a byte.
+        let (lvl, p) = (ceiling_room(15, 20), Player::spawn(140, 0));
+        let mut e = ceiling_buzzy(18, &p);
+        assert_eq!((e.px().1, e.vx), (3 * TILE_PX - 1, -WALK_SPEED), "in the ceiling's cell, toward Mario");
+        let (mut lo, mut hi) = (i32::MAX, 0);
+        for f in 0..1000 {
+            e.step(&lvl, &p, f);
+            assert_eq!((e.kind, e.state), (CEILING_BUZZY, EnemyState::Walking));
+            (lo, hi) = (lo.min(e.px().0), hi.max(e.px().0));
+        }
+        // Its middle (x + 8) stays under columns 15-19.
+        assert_eq!((lo + 8, hi + 8), (15 * TILE_PX, 20 * TILE_PX - 1));
+    }
+
+    #[test]
+    fn ceiling_buzzies_drop_as_a_harmless_shell_over_mario() {
+        let lvl = ceiling_room(0, 40);
+        let x = 20 * TILE_PX;
+        // 0x30 px to its right is too far, 0x2F is not; to its left 0x30 is near enough.
+        for (dx, drops) in [(0x31, false), (0x2F, true), (-0x2F, true), (-0x32, false)] {
+            let mut p = Player::spawn(0, 0);
+            let mut e = ceiling_buzzy(20, &p);
+            p.x += (x + dx - p.frame().0) * SUB;
+            e.step(&lvl, &p, 0);
+            assert_eq!(e.state == EnemyState::Kicked, drops, "{dx}");
+        }
+        let mut p = Player::spawn(0, 0);
+        p.x += (x - 0x20 - p.frame().0) * SUB;
+        let mut e = ceiling_buzzy(20, &p);
+        e.step(&lvl, &p, 0);
+        assert_eq!((e.kind, e.vx, e.flipped, e.ceiling.quiet), (BUZZY, 0, true, true));
+        let from = e.x;
+        while e.vx == 0 {
+            assert_eq!(e.x, from, "straight down");
+            e.step(&lvl, &p, 0);
+        }
+        assert_eq!(e.vx, -DROPPED_SHELL_SPEED, "toward him from the floor on");
+        // It passes others by (0x08077C00).
+        let mut other = Enemy::spawn(&enemy(WALKER, 0), &p);
+        (other.x, other.y) = (e.x, e.y);
+        let mut all = vec![e, other];
+        shell_hits(&mut all, 1);
+        assert_eq!(all[1].state, EnemyState::Walking);
+        all[0].ceiling.quiet = false;
+        shell_hits(&mut all, 1);
+        assert_eq!(all[1].state, EnemyState::Dead);
     }
 
     #[test]
