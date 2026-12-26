@@ -1160,6 +1160,70 @@ Worlds 1, 3, 5 and 7, the Anchor in Worlds 2, 4, 6 and 8, so 2-2 gives the Ancho
   passes. Not compared: a real clear of 2-2 with 30 coins in mGBA; the coin counting itself
   is World 1-4's (checked there).
 
+### 62. World 2-2 against mGBA: a clear, frame by frame
+A clear of 2-2 (run right with B, A every 7 frames for 5) recorded in mGBA and in the port
+frame by frame. The camera and every object match on every frame, through the end pipe and
+in the goal room. So does Mario, except on the frames before a jump, where the port is a
+frame ahead. To get there:
+
+- Sideways pipes (2-2's end): walking into the side of a pipe end (0xB5) on the ground with
+  the way in held takes Mario in, half a pixel a frame, hidden from 0x23 frames before the
+  end (0x0809B598, 0x0809BCB8, 0x080A8000). The push out of the pipe's mouth still happens
+  that frame. Objects hold from that frame, as on the way in down.
+- Wood blocks bumped from the side (0x72..0x75, 0x71, 0xBC by the side probes,
+  0x0809A450 -> 0x0809FC1C): the block slides out 4 px and back over 10 frames (object
+  0x1B, 0x08069E30 / 0x08069ECC), knocks Mario back at speed 0x10, pushes him while he
+  touches it and lets out its item. New `side_behaviour` table in the level files: magic
+  `SMA4LV1B`, re-extract.
+- The lift 0x26: the ROM's touch box for landing (a frame later than before), the y
+  fraction kept on it, the uphill flag kept while standing on it, its push not counted on
+  the jump off. Its off-screen test is param 6 (0x1E0 / 0x100, `lifts::OFFSCREEN_*`), phased
+  by its slot.
+- Object slots: block items and lifts take slots from the list's pool (0xE down), after the
+  list has spawned that frame, so the enemies' off-screen phases match.
+- The enemies' and lifts' frame counter is the port's frame + 1 (as in the water); the
+  green Cheep Cheep gets its off-screen test (param 4) after its move.
+- Items in a slope tileset fall and turn as the ROM's 0x08049EC0 (one floor probe at x + 8,
+  the side probe only turns them, gone at y 0x200 px), and walk from the frame after their
+  first landing (0x0804EA38).
+- Water: a wall push survives the water's speed change (`player.rs`); the speed a wall stop
+  takes away in the water is not used to pick the probed side.
+- The way out of a pipe up: the first move is made on the arrival frame, then 0x3F more
+  with the speed byte at -8, then one frame still before the input counts. The speed
+  dither steps through a pipe's way in and out and carries over into the next area. The
+  sideways way in holds the speed byte at +8 / -8 from its second frame.
+- The area switch after a pipe's way in fades out for 16 frames first (mode 0x1D,
+  0x0800373C), and the frame counter starts again from 0 in the new area, as the ROM's
+  load leaves it. The load itself (68 frames in mGBA, the loader's CPU time) is still
+  instant.
+- The vertical camera in scroll mode 2 reads Mario's height before the collision, so
+  going up a hill it follows a frame later.
+- The fall's speed byte reads 0x40 + 5 at full fall, as in the ROM (the move still clamps
+  it to 0x40).
+- Water: a ceiling stops a rise one update later, as on land, and a stroke against the
+  pool's ceiling right after that moves nothing.
+- A jump from an uphill slope leaves from the right height: the take-off undoes the slope
+  follow, not that frame's gravity.
+- A slow rise (speed -5 or less) into a slope's floor lands at once: the ROM's next update
+  stops it whatever is pressed, and its collision after that lands.
+- The horizontal scroll reads the speed now, not last frame's (a wood block's knock-back turns
+  Mario round in a frame).
+- Tests: the grab block's life may tick on its first frame; the item walks 9 px in its first
+  10 frames; the raccoon's plain fall reads 0x45; the way out up counts the arrival move;
+  the pipe tests run the 16-frame fade before the area is asked for.
+- Checked in mGBA, compared exactly: 1424 frames of 2-2 (with the fade) and 139 in the
+  goal room 0x192, compared 68 frames on for the ROM's load. Every enemy and the camera
+  (x and y) match on every frame. Accepted differences (the port's step order and its
+  instant load, not missing ROM logic):
+  - Mario's position on the 8 frames before an A press on a slope or the moving lift
+    (41, 62, 111, 153, 174, 314, 391, 1252). The ROM's jump frame skips the slope follow
+    and the lift's carry. This is the accepted one-frame input lead.
+  - The speed byte on 15 landing and pipe-entry rows. The port's step holds the ROM's
+    update and its next collision, so a speed the collision clears reads 0 a row early.
+    Positions and what objects read are equal.
+  - The ROM's 68 load frames.
+  `cargo test --workspace` passes.
+
 ### 63. World 2's fortress: the Boos
 The four Boos of World 2's fortress and its spiked room follow Mario while he looks away:
 after a moment they drift toward him, speeding up, with a laugh and a trail, and stop as
@@ -1214,6 +1278,111 @@ lock ever opened.
 - Checked in mGBA: World 2's fortress beaten and the map return recorded frame by frame
   (sub-states, timers, OAM, palettes, the lock cell); the test holds those frames. Re-extract.
 
+### 66. Boom Boom's arena: Mario held still by the lock
+Jumping into World 2's fortress arena with Right held, Mario crept right 1/16 px a frame
+against the camera lock; now he drops straight down, and walks off after the intro with
+the GBA's speeds.
+
+- `sma4-core/src/lib.rs`: the lock's speed 0 also covers the next move
+  (`Player::object_vx`; 0x0806CFEC); the speed dither steps during the intro's hold; a test.
+- `docs/re-notes.md` ("Boom Boom", phase 0), `docs/world2.md` (7i).
+- Checked in mGBA, a whole run of 0x18E / 0x18F: x equal on every frame from the second
+  door through the lock, the intro and into the fight (358 frames), where it differed from
+  the lock on. `cargo test --workspace` passes. No re-extraction.
+
+### 67. Stomping Boom Boom on the GBA's frame
+Boom Boom leaps as far as on the GBA, a stomp lands when the GBA's does (it came a frame
+early), and Mario's bounce off him starts at full speed.
+
+- `sma4-core/src/boom_boom.rs`: `touches` is the ROM's box test (`enemies::rom_touch`);
+  the landing test is in `contact`, on whole positions and after his move while he leaps;
+  his main starts the frame after he spawns; `fireball_touches` keeps the fireballs' test.
+- `sma4-core/src/lib.rs`: he is stepped with 0x03003AE8 (the port's frame + 1); the bounce
+  goes through `Player::object_speed`; a test.
+- `docs/re-notes.md` ("Boom Boom"), `docs/world2.md` (7i).
+- Checked in mGBA, a whole run of 0x18E / 0x18F (2336 frames, up to his burst): Mario's
+  position equal on all but two (871, a landing; 1159, the door's frame), every field of
+  Boom Boom's equal on all 548. `cargo test --workspace` passes. No re-extraction.
+
+### 68. Bouncing off Larry
+Mario's bounce off Larry starts at full speed, and so does the push of Larry's shell, which
+also throws him to the GBA's side (it was the other one).
+
+- `sma4-core/src/lib.rs`: `step_larry` sets the bounce through `Player::object_speed` and
+  the push through `Player::object_vx`, so the next move goes by them as set (0x080735DC);
+  Larry is stepped with 0x03003AE8 (the port's frame + 1); a test.
+- `docs/re-notes.md` ("Larry Koopa").
+- Checked in mGBA: small Mario dropped on Larry in the cabin (`target/mgba/larry/`:
+  `reach.py` makes the state, `stomp.py` records, `cmp.py` compares): y, the push timer and
+  the hits equal on 230 frames. `cargo test --workspace` passes. No re-extraction.
+
+### 69. The fortress's end: Mario stands still, full points
+- Mario stands still from two frames after he touches Boom Boom's ball until the level ends;
+  he could walk about before. The clock pays 100 points a second, ten times what it did.
+  The ball starts a frame after the burst and is touched by the ROM's boxes.
+- `sma4-core/src/player.rs` (`stand_still`), `boom_boom.rs` (`Ball`, `BALL_TALLY_POINTS`),
+  `lib.rs` (`step_fortress`); tests.
+
+### 70. The clock's and the camera's skipped frames
+- The clock skips the frames on which the GBA draws a new column of the level, so it runs
+  slower while the screen scrolls; it holds in Boom Boom's intro and ticks on the frame Mario
+  goes into a pipe or a door.
+- The camera waits a frame when Mario turns round, follows him with the shake of a Thwomp's
+  landing in it, and is back a frame sooner after a pipe's way out up.
+- `sma4-core/src/lib.rs` (`step_columns`, `step_clock`, `scroll_step`, `step_pswitch`),
+  `camera_zones.rs` (`shake`); tests.
+
+### 71. Enemies: ledges, off screen, pipes
+- Every enemy on a flat tileset falls off a ledge when its middle passes the edge (one probe,
+  0x08045ABC), not when its whole box has.
+- Dry Bones and Thwomps left behind are removed and come back with their column.
+- Camera bands take an object slot, which sets the frame the others are removed on.
+- Objects run again on the last two frames of a pipe's way out up; a Boo counts Mario's back
+  through the pipe; one that appears in 0x18F while the ceiling is down is that much lower.
+- `sma4-core/src/enemies.rs` (`land`, `list_leaves`, `pause`, `BandSlot`), `camera_zones.rs`
+  (`band_ends`), `lib.rs` (`step_objects` split from `step_frame`, `pause_objects`); tests.
+- Groups 69-71 checked in mGBA over the whole route 0x18E -> 0x18F -> 0x18E to the end
+  (`target/mgba/f18e/`, 2819 frames; `clear.py`, `clock.py`, `cam.py`, `enemies.py`). What
+  still differs is the port's one-frame lead at a change of direction, a pipe's or door's
+  frame, and the first Dry Bones, 1 px off from the start state. The spawn height in 0x18F
+  is only checked there, not by a test. `cargo test --workspace` passes. No re-extraction.
+
+### 72. A level started with `--level` is in its own world
+- `--level 18e` and the other World 2 levels start in World 2: the status bar says WORLD 2,
+  World 2's map follows the level, and what depends on the world goes by it (Venus Fire Traps
+  spit twice past World 1). They all started in World 1 before.
+- `sma4-extract/src/main.rs`, `sma4-assets` (`level_worlds_path`, `write_level_worlds`,
+  `level_world`): `levels/worlds.bin`, the world of each course level, arena and the areas
+  they lead to.
+- `sma4-bevy/src/main.rs`: `--level` without `--world` looks its world up; World 1 when the
+  file or the level is missing.
+- Checked with screenshots: 0x18E WORLD 2, 1-1 WORLD 1. Re-extract.
+- The whole-run replay's temporary test module is gone from `sma4-bevy/src/level.rs`.
+
+### 73. Everything stands still while Mario changes form
+- `player.rs`: `busy`, `hit_hold`, `step_timers`; `lib.rs`: `paused` / `pause_check`,
+  `hold_objects`; `enemies.rs`: `Enemy::pause`. Enemies, items, bumps, debris and
+  projectiles stop with the ROM's 0xBD1: 46 frames for a shrink, 0x20 after a hit on Fire or
+  Raccoon Mario. `INVULNERABLE_FRAMES` is 0x71 (was a guessed 120).
+- The speeds of the frame of the hit (or of the item) count when he is let go
+  (`late_update`).
+
+### 74. Landing on 0x18F's spiked blocks
+- `lib.rs`: Mario goes with the blocks from the frame he lands on, so their spikes hurt him
+  (`keys_b96.txt`); `undo_move` puts the move off until a shrink ends.
+- `player.rs`, `tile_hazards`: rising, the head's probes, so he can jump off spikes while he
+  can't be hurt. `bump_head` takes the ceiling's speed (`ceiling_fall`). The wedge push comes
+  before the move (`wedge_push`). `wall_probe` picks a still player's side by the ROM's frame.
+
+### 75. Doors, the Boo and the raccoon on the GBA's frame
+- `doors.rs`: the door is tested where Mario was before the move (`keys_seed.txt`).
+- `enemies.rs`: the Boo touches by the ROM's box (0x08048718, box 1), not the port's larger
+  one; its height test in 0x18F takes `Player::room_step`.
+- `player.rs`, `raccoon`: the bleed-off from speed 0x18 up.
+- Checked in mGBA, x and y compared exactly: the 2819-frame clear (unchanged), 12 more routes
+  through 0x18F, four of them on through the second door, one of those routes again as Big,
+  Fire and Raccoon Mario, and a first Dry Bones hit in four forms. No re-extraction.
+
 ## Documentation
 
 ### 9. Docs
@@ -1235,8 +1404,8 @@ lock ever opened.
   but not its per-sample rounding (error 0.06 median, ~0.3 at volume 0x08, below the
   first measured volume).
 - The Chain Chomp never breaks loose (after 0x32 lunges the ROM frees it as type 0x4F).
-- Maps: Worlds 3-8's levels are not extracted (World 2's are, group 47, most of its
-  enemies not ported: `docs/world2.md`); Worlds 5 and 8 don't scroll (their own
+- Maps: Worlds 3-8's levels are not extracted (World 2's are, group 47; its
+  pyramid, pipeways and airship enemies are not ported: `docs/world2.md`); Worlds 5 and 8 don't scroll (their own
   vertical scheme), nor does any map vertically.
 
 ## Suggested commit order

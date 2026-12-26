@@ -605,7 +605,8 @@ fn metatile_image(cache: &mut MetatileImages, level: &LevelAsset, images: &mut A
         .clone()
 }
 
-/// Bouncing blocks: drawn with the tile they turn into, lifted by the bounce offset.
+/// Bouncing blocks: drawn with the tile they turn into, lifted by the bounce offset (or moved
+/// across, bumped sideways).
 fn sync_bumps(
     mut commands: Commands,
     game: Res<GameRes>,
@@ -619,7 +620,7 @@ fn sync_bumps(
     }
     for b in &game.0.bumps {
         let image = metatile_image(&mut cache, &level.0, &mut images, b.final_metatile);
-        let x = (b.tx * 16 + 8) as f32;
+        let x = (b.tx * 16 + 8 + b.shift.div_euclid(SUB)) as f32;
         let y = -((b.ty * 16 + 8) as f32) + (b.lift / SUB) as f32;
         commands.spawn((BumpSprite, Sprite::from_image(image), Transform::from_xyz(x, y, Z_BUMP)));
     }

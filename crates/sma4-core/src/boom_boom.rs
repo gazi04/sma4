@@ -67,6 +67,8 @@ const WALL_RIGHT: (i32, i32) = (17, 28);
 /// A wall pushes him out 1 px (0x0816F24B).
 const GRAVITY: i32 = 3;
 const MAX_FALL: i32 = 0x40;
+/// 0x08048F80: the player's frame must be this far above him to land on him.
+const STOMP_ABOVE: i32 = 8 * SUB;
 /// Contact box 0x08169F44[0xD]: (dx 4, w 17, dy 10, h 19).
 pub const BOX: (i32, i32, i32, i32) = (4, 17, 10, 19);
 /// Frames +0x17: 0-5 running, 7 waiting for the fight (touching him then hurts), 8 / 9
@@ -112,12 +114,12 @@ pub const SPARK_SPEEDS: [i32; 8] = [-32, -23, 0, 23, 32, 23, 0, -23];
 pub const SPARK_LIFE: u8 = 0x3F;
 
 /// The ball (type 0x4A): leaps with speed 0xC8 from 8 px right of Boom Boom.
-const BALL_LEAP: i32 = -0x38;
+pub(crate) const BALL_LEAP: i32 = -0x38;
 /// Touched: the clock tally waits 0x150 frames (0x03003BB4), then 0x40 frames to leave.
 pub const BALL_TALLY_DELAY: u16 = 0x150;
 pub const BALL_LEAVE: u8 = 0x40;
 /// Tally points per step (0x0816EE44[2..]): 100 per ten seconds, 10 per second (tens).
-pub const BALL_TALLY_POINTS: [u32; 2] = [10, 1];
+pub const BALL_TALLY_POINTS: [u32; 2] = [100, 10];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BoomBoom {
@@ -132,7 +134,9 @@ pub struct BoomBoom {
     /// +0x1C, +0x3C counters; +0x3D getting-up / leap timer; +0x35 crouch timer.
     count: u8,
     walk: u8,
-    anim: u8,
+    /// Spawned, his main not run yet.
+    fresh: bool,
+    pub(crate) anim: u8,
     crouch: u8,
     pub hp: u8,
     fire: u8,
@@ -172,6 +176,7 @@ pub struct Events {
     pub fight: bool,
     /// Stomped: popup kind.
     pub stomped: Option<u8>,
+    /// Touched while waiting for the fight, or from the side.
     pub hurt_player: bool,
     /// Beaten: he bursts into the ball.
     pub burst: Option<Ball>,
@@ -191,6 +196,7 @@ impl BoomBoom {
             facing_right: false,
             count: 0,
             walk: 0,
+            fresh: true,
             anim: 0,
             crouch: 0,
             hp: HIT_POINTS,
@@ -299,18 +305,22 @@ impl BoomBoom {
         self.bits & 4 != 0
     }
 
-    /// One frame of main 0x0806DC24. `stomp` is the generic contact's verdict for this frame
-    /// (0x080493AC: the player came down on him).
+    /// One frame of main 0x0806DC24. `touch` is the box test 0x08048718 where this frame's
+    /// draw has him (`touches`, before the step); `frame` is the counter 0x03003AE8.
     pub fn step(
         &mut self,
         level: &Level,
         player: &Player,
         camera_x: i32,
         player_on_ground: bool,
-        stomp: bool,
+        touch: bool,
         frame: u32,
     ) -> Events {
         let mut ev = Events::default();
+        // His main first runs the frame after he spawns (mGBA, 0x18E: +0x3C still 0 then).
+        if std::mem::take(&mut self.fresh) {
+            return ev;
+        }
         // The object loop counts the timers down first; the draw sets +0xC.
         self.timer = self.timer.saturating_sub(1);
         self.dazed = self.dazed.saturating_sub(1);
@@ -351,15 +361,15 @@ impl BoomBoom {
                 }
             }
             self.ease(frame);
-            self.contact(stomp, &mut ev);
+            self.contact(touch, player, &mut ev);
             return ev;
         }
-        self.contact(stomp, &mut ev);
+        self.contact(touch, player, &mut ev);
         self.walk = self.walk.wrapping_add(1);
         match self.phase {
             0 => self.wait_for_camera(camera_x, player_on_ground, &mut ev),
             1 => self.intro_step(camera_x, &mut ev),
-            2 => self.phase_run(level, player, sx, stomp, frame, &mut ev),
+            2 => self.phase_run(level, player, sx, touch, frame, &mut ev),
             3 => self.phase_crouch(level, player, sx, frame),
             4 => self.phase_fast(level, player, sx, frame),
             // Beaten by this frame's stomp: 0x0806DB34 runs at once.
@@ -375,9 +385,17 @@ impl BoomBoom {
         }
     }
 
-    /// 0x0806C84C: the player landing on him.
-    fn contact(&mut self, stomp: bool, ev: &mut Events) {
-        if !stomp {
+    /// 0x0806C84C: the contact, 0x080493AC -> 0x08048F80 with +0x40 set: a landing when the
+    /// player's frame is at least 8 px above him (whole positions, his after this frame's
+    /// move while he leaps or gets up) and not rising; else a touch from the side, which
+    /// hurts.
+    fn contact(&mut self, touch: bool, player: &Player, ev: &mut Events) {
+        if !touch {
+            return;
+        }
+        let frame_y = player.frame().1 * SUB + player.y.rem_euclid(SUB);
+        if self.y - STOMP_ABOVE < frame_y || player.vy < 0 {
+            ev.hurt_player = true;
             return;
         }
         if self.frame == FRAME_WAITING {
@@ -472,7 +490,7 @@ impl BoomBoom {
 
     /// Phase 2 (0x0806D680): run toward the player, re-aimed every 0x40 frames; every 256
     /// frames a leap (0x0806D5CC: +0x3D = 0x3F at 0x20 toward the player).
-    fn phase_run(&mut self, level: &Level, player: &Player, sx: i32, stomp: bool, frame: u32, ev: &mut Events) {
+    fn phase_run(&mut self, level: &Level, player: &Player, sx: i32, touch: bool, frame: u32, ev: &mut Events) {
         self.count = self.count.wrapping_add(1);
         if self.count == 0 {
             self.anim = LEAP_TIME;
@@ -480,7 +498,7 @@ impl BoomBoom {
             self.anim -= 1;
             self.frame = GET_UP_FRAMES[(self.anim >> 3) as usize];
             self.ease(frame);
-            self.contact(stomp, ev);
+            self.contact(touch, player, ev);
             self.physics(level, sx, frame);
             return;
         }
@@ -558,10 +576,16 @@ impl BoomBoom {
         }
     }
 
-    pub fn touches(&self, (x, y, w, h): (i32, i32, i32, i32)) -> bool {
+    /// His box against a player fireball's.
+    pub fn fireball_touches(&self, (x, y, w, h): (i32, i32, i32, i32)) -> bool {
         let (ex, ey) = self.px();
         let (dx, bw, dy, bh) = BOX;
         self.dazed == 0 && self.phase != 5 && ex + dx < x + w && x < ex + dx + bw && ey + dy < y + h && y < ey + dy + bh
+    }
+
+    /// 0x08048718: his box against the player's, on whole pixels.
+    pub fn touches(&self, player: &Player) -> bool {
+        self.phase != 5 && crate::enemies::rom_touch(player, self.px(), BOX)
     }
 }
 
@@ -581,7 +605,7 @@ pub struct Ball {
 }
 
 impl Ball {
-    fn burst(b: &BoomBoom) -> Self {
+    pub(crate) fn burst(b: &BoomBoom) -> Self {
         Self { x: b.x + 8 * SUB, y: b.y, vy: BALL_LEAP, falling: false, touched: false, lock: b.lock, leave_timer: 0 }
     }
 
@@ -595,18 +619,15 @@ impl Ball {
 
     /// 0x08069920: fall, land, bounce back up at a quarter of the speed while that is
     /// faster than 2. Returns true the frame the player touches it.
-    pub fn step(&mut self, level: &Level, player_box: (i32, i32, i32, i32)) -> bool {
+    pub fn step(&mut self, level: &Level, player: &Player) -> bool {
         if self.touched {
             return false;
         }
         if self.vy >= 0 {
             self.falling = true;
         }
-        let (bx, by) = self.px();
-        let (x, y, w, h) = player_box;
-        // Touch box 0x08169F44[1] (as the goal card's).
-        let touch = self.falling && bx + 1 < x + w && x < bx + 14 && by + 2 < y + h && y < by + 10;
-        if touch {
+        // 0x08048AB4: box 0x08169F44[1] against the player's.
+        if self.falling && crate::enemies::rom_touch(player, self.px(), crate::enemies::OBJECT_BOX) {
             self.touched = true;
             return true;
         }

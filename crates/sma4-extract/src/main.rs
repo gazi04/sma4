@@ -134,11 +134,16 @@ fn run(args: &Args) -> Result<(), String> {
     // with more than one enemy list (World 2's arena 0x184: lists 0xC2 and 0xC1) is listed
     // once per list.
     let mut levels: Vec<(u16, u8, u16)> = Vec::new();
+    // Each level's world (`sma4_assets::write_level_worlds`), first one seen.
+    let mut worlds: Vec<(u16, u8)> = Vec::new();
     if args.levels.is_empty() {
         for world in 0..EXTRACTED_WORLDS {
             let course = worldmap::course_levels(&rom, &mut m, world).map_err(|e| e.0)?;
             let battle = worldmap::battle_levels(&rom, &mut m, world).map_err(|e| e.0)?;
             for l in course.into_iter().chain(battle) {
+                if !worlds.iter().any(|w| w.0 == l.0) {
+                    worlds.push((l.0, world));
+                }
                 if !levels.iter().any(|k| k.0 == l.0 && k.2 == l.2) {
                     levels.push(l);
                 }
@@ -192,6 +197,12 @@ fn run(args: &Args) -> Result<(), String> {
         // rooms below write theirs again after their own set-up.
         castle::write_bank(&m, &args.out, id).map_err(|e| e.0)?;
         // Areas behind pipes (the header's alternate level) are extracted too.
+        if let Some(j) = &asset.junction
+            && let Some(w) = worlds.iter().find(|w| w.0 == id).map(|w| w.1)
+            && !worlds.iter().any(|w| w.0 == j.level)
+        {
+            worlds.push((j.level, w));
+        }
         if let Some(j) = &asset.junction
             && !levels.iter().any(|l| l.0 == j.level)
         {
@@ -293,6 +304,9 @@ fn run(args: &Args) -> Result<(), String> {
             title::extract(&rom, &mut m, &args.out).map_err(|e| e.0)?;
         }
         n += 1;
+    }
+    if args.levels.is_empty() {
+        sma4_assets::write_level_worlds(&args.out, &worlds).map_err(|e| e.to_string())?;
     }
 
     // After the castle: the letter (taken with the throne room) and the save screen.

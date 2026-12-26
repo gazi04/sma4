@@ -52,6 +52,12 @@ const SOUND_BLOCK_BREAK: u8 = 0x5D;
 const PSWITCH_TIME: u8 = 0x7F;
 /// 0x0809A450: the P-switch's screen shake, 0x10 frames.
 const SHAKE_PSWITCH: u8 = 0x10;
+/// Frames the player holds after coming out of a door (see `enter_area`).
+const DOOR_ARRIVAL_HOLD: u8 = 1;
+/// The clock's first frame in a new area is the one with 0x03003AE8 = 4 (the port's frame
+/// 3): 1-3 still draw it (0x03003DCF bit 3; mGBA, both ways through 0x18E's and 0x18F's
+/// doors).
+const AREA_DRAW_FRAMES: u8 = 3;
 /// 0x08172C2C: the shake's offsets.
 const SHAKE_STEPS: [i32; 8] = [0, 2, 3, 1, 0, -2, -3, -1];
 
@@ -85,7 +91,8 @@ struct Scroll {
     screen: i32,
     left: bool,
     facing: bool,
-    speed: i32,
+    /// 0x03003AFE: the side the last scroll went to (true left).
+    side: bool,
 }
 
 /// 0x0809869C: the player's screen x it keeps, its speeds by |speed| >> 4 (0x08172D6F), and
@@ -137,6 +144,12 @@ pub struct Game {
     pub goomba_pipes: Vec<enemies::GoombaPipe>,
     /// Frames of invulnerability left after taking a hit.
     pub invulnerable: u16,
+    /// The objects stand still this frame (0x03007848 + 0xBD1, set by 0x08094780 between the
+    /// player's update and theirs): he changes form, is held by a hit, or has died in it.
+    paused: bool,
+    /// The hold after a door (`DOOR_ARRIVAL_HOLD`): the player's main does not run at all, so
+    /// his timers and the dither hold too.
+    arriving: bool,
     /// Status-bar "P" blink counter (0x03003852), counted down while the P-meter is full.
     pub p_blink: u8,
     /// The level's clock in seconds (0 = none).
@@ -167,6 +180,10 @@ pub struct Game {
     pub pipe: Option<Pipe>,
     /// A pipe led to the other area: the host loads it and calls `enter_area`.
     pub pending_area: Option<AreaRequest>,
+    /// The fade out after a pipe's way in (mode 0x1D): frames left, and the area asked for
+    /// when it ends.
+    pub switch_fade: u8,
+    switch_to: Option<AreaRequest>,
     /// World 1-3's warp trigger (type 0x07), in a level that has one.
     warp_trigger: Option<toad_house::WarpTrigger>,
     /// The trigger fired, or a map Toad House was entered: the host loads this Toad House
@@ -240,6 +257,8 @@ pub struct Game {
     pub end_rooms: Option<[sma4_assets::EndRoom; sma4_assets::WORLDS]>,
     /// The pipe the player is in is an end-of-level pipe.
     pipe_to_end: bool,
+    /// The pipe entered is a transit pipe within the area (`pipes::transit`).
+    pipe_transit: bool,
     /// Water splashes (effect slots 0x03007848 + 0x888) and air bubbles (+ 0x858).
     pub splashes: Vec<water::Splash>,
     pub bubbles: Vec<water::Bubble>,
@@ -293,6 +312,10 @@ pub struct Game {
     /// A map object's battle: the item its chest holds (0x0300379D).
     pub battle: Option<u8>,
     pub crusher: Option<crusher::Crusher>,
+    /// The ceiling's shift the player last stood on its blocks with.
+    crusher_carry: Option<i32>,
+    /// How far they carried him in the last step, 1/256 px.
+    carried: i32,
     /// Camera x limits set by objects (min: player +0xA0, max: +0x9E).
     camera_limits: (Option<i32>, Option<i32>),
     /// Boom Boom's intro holds the player (+0x40 = 0xFF).
@@ -301,6 +324,12 @@ pub struct Game {
     pub fortress_clear: Option<goal::ClockTally>,
     /// 0x03003D0F set by Boom Boom's burst or the opened chest: the clock (0x080044B8) holds.
     clock_stopped: bool,
+    /// The 8 px column (x & 0xF8) the background was last drawn from (0x03003AFF), and
+    /// whether this frame draws a new one (0x03003DCF bit 3): see `step_columns`.
+    drawn_column: Option<(bool, i32)>,
+    drawing_column: bool,
+    /// Frames after an area's load that still draw it (`AREA_DRAW_FRAMES`).
+    area_draw: u8,
     /// The castle's tables and messages (`sma4_assets::CastleAsset`); without them the
     /// throne room is an empty room.
     pub castle_data: Option<std::sync::Arc<sma4_assets::CastleAsset>>,
@@ -367,8 +396,11 @@ fn level_exit_kind(level: u16) -> u8 {
     }
 }
 
-// TODO(re): the ROM's post-hit invulnerability length (player flashing) is not decoded yet.
-const INVULNERABLE_FRAMES: u16 = 120;
+/// The post-hit timer +0x3C (0x0804A5F4), -1 with each draw of the player (0x080A6E0C).
+const INVULNERABLE_FRAMES: u16 = 0x71;
+
+/// +0x40 on each frame of a hit's hold (0x08094780).
+const HIT_HOLD_FREEZE: u8 = 2;
 
 /// Bump-block slots (0x03007848 + 0x690 / 0x700 / 0x770).
 const MAX_BUMPS: usize = 3;
@@ -420,6 +452,8 @@ impl Game {
         self.scroll_step = (0, 0);
         self.player.stuck = 0;
         self.invulnerable = 0;
+        self.paused = false;
+        self.arriving = false;
         self.spawn = spawn;
         self.player = Player::spawn(spawn.0, spawn.1);
         self.bumps.clear();
@@ -462,11 +496,16 @@ impl Game {
         self.exit_timer = 0;
         self.chest_effect = false;
         self.crusher = None;
+        self.crusher_carry = None;
+        self.carried = 0;
         self.level.shift = None;
         self.camera_limits = (None, None);
         self.boss_freeze = false;
         self.fortress_clear = None;
         self.clock_stopped = false;
+        self.drawn_column = None;
+        self.drawing_column = false;
+        self.area_draw = 0;
         self.scroll = None;
         let start_y = self.level.start_camera_y.unwrap_or(0);
         self.camera_zones =
@@ -548,6 +587,10 @@ impl Game {
         self.level.start_camera_y = Some(to.exit.camera_y as i32);
         self.camera_zones.set(to.exit.camera_y as i32);
         pipes::place(&mut self.player, &to.exit, to.level);
+        // The area load (mode 0x1E, 0x08005C4C) leaves 0x03003AE8 at 0: the next frame is
+        // the port's frame 0 (mGBA, World 2-2's goal room: 0, 1, 2 from the arrival on).
+        self.frame = u32::MAX;
+        self.area_draw = AREA_DRAW_FRAMES;
         // The airship's intro (start kind 6, 0x0809F400) and its deck (kind 7, 0x0809F43C).
         if self.level.start_kind == airship::INTRO_KIND {
             self.pipe = None;
@@ -566,11 +609,22 @@ impl Game {
         if to.exit.dir == doors::DOOR_EXIT {
             self.pipe = None;
             self.player.on_ground = true;
+            // The player's main does not run on the first two frames in the new area (mGBA,
+            // 0x18E's door to 0x18F: the speed dither 0x03003CED and the P-meter's timer
+            // +0x69 hold from the door frame until then, and the dither did not step for
+            // the switch either). The port's moves run a frame ahead of its speeds: it holds
+            // one frame, and the dither and the timer hold for the other.
+            self.freeze = self.freeze.max(DOOR_ARRIVAL_HOLD);
+            self.arriving = true;
+            self.player.dither = self.player.dither.wrapping_sub(0x70).wrapping_sub(0x70);
+            if self.player.p_timer != 0 {
+                self.player.p_timer += 1;
+            }
         } else if to.exit.dir == pipes::SKY_EXIT {
             self.pipe = None;
             self.player.sky = player::SKY_ARRIVAL;
         } else {
-            self.pipe = Some(Pipe::exit(to.exit.dir));
+            self.pipe = Some(Pipe::arrive(&mut self.player, to.exit.dir));
             // 0x0809F2B8: out of a pipe (the host loads the area between frames: the
             // player's set reaches `sounds` with the next frame).
             self.player.sounds.play(sound::PIPE);
@@ -660,6 +714,27 @@ impl Game {
         (x, y)
     }
 
+    /// A block's item and a lift take object slots from the same pool as the list's
+    /// enemies (the highest free from 0xE, 0x0804B768), after the list has spawned that
+    /// frame (checked in mGBA, World 2-2: the wood block's item in slot 0xC, the Piranha
+    /// Plant then in 0xB; the lift in 0xE, the Cheep Cheeps below it; the off-screen test
+    /// 0x0804A0C4 is phased by the slot).
+    fn slot_items(&mut self) {
+        let used = |g: &Self| -> Vec<u8> {
+            g.enemies.iter().map(|e| e.slot).chain(g.items.iter().map(|i| i.slot)).chain(g.lifts.iter().map(|l| l.slot)).chain(g.spawner.band_slots()).collect()
+        };
+        for i in 0..self.items.len() {
+            if self.items[i].slot == enemies::NO_SLOT {
+                self.items[i].slot = enemies::top_free_slot(used(self).into_iter());
+            }
+        }
+        for i in 0..self.lifts.len() {
+            if self.lifts[i].slot == enemies::NO_SLOT {
+                self.lifts[i].slot = enemies::top_free_slot(used(self).into_iter());
+            }
+        }
+    }
+
     fn scroll_limits(&self) -> (i32, i32) {
         let w = SCREEN_W as i32;
         let (min_x, max_x) = self.level.camera_x.unwrap_or((0, (self.level.pixel_width() - w).max(0)));
@@ -675,9 +750,10 @@ impl Game {
     /// facing (+0x60 bit 6) is last frame's (+0x23): by the speed's sign, at speed 0 by the
     /// facing. mGBA, 0x59: the camera of a whole clear and of runs back and forth, every
     /// frame, once the whirlwind's pull moves Mario 4 px in a frame it lags 1 px.
-    /// The ROM reads the speed this frame's update left; the port, a frame ahead in
-    /// position, has the last one (it differs only on frames the speed crosses a table
-    /// step or turns round).
+    /// The ROM reads the speed this frame's update left; the port reads its own speed now,
+    /// the update before that (it differs only on frames the speed crosses a table step;
+    /// mGBA, World 2-2: a wood block bumped from the side turns the speed round, 38 to -16,
+    /// and the camera follows Mario back 1 px that frame).
     // TODO(re): the look-ahead (+0x104 bit 7, 0x10), the offset +0xBE, and a whirlwind's
     // hold (0x03007820 + 9) and catch (0x030038C5), which steer it by the push.
     fn scroll_step(&mut self) {
@@ -687,29 +763,36 @@ impl Game {
         let speed = self.player.vx / player::UNIT + self.player.slope_push();
         let facing = self.player.facing_left;
         let Some(mut s) = self.scroll.filter(|s| (target - s.x).abs() <= SCROLL_SNAP) else {
-            self.scroll = Some(Scroll { x: target, screen: SCROLL_SCREEN, left: facing, facing, speed });
+            self.scroll = Some(Scroll { x: target, screen: SCROLL_SCREEN, left: facing, facing, side: false });
             return;
         };
         // Screen x of the player's frame, as the ROM keeps it.
         let screen = SCROLL_SCREEN + target - s.x;
-        let v = s.speed;
+        let v = speed;
         if screen != SCROLL_SCREEN && facing == s.facing {
             s.left = if v != 0 { v < 0 } else { facing };
         }
         let near = (SCROLL_SCREEN - 1..=SCROLL_SCREEN + 1).contains(&s.screen);
         let step = SCROLL_SPEEDS[((v.unsigned_abs() >> 4) as usize).min(7)] + !near as i32;
         let (lo, hi) = if s.left { (SCROLL_SCREEN, SCROLL_SCREEN + 1) } else { (SCROLL_SCREEN - 1, SCROLL_SCREEN) };
-        let d = if screen > hi {
+        // Turning round (+0x60 != +0x23), 0x0809869C jumps past the x scroll to 0x080992A6
+        // (unless he stands on an object, 0x030038C5): the camera waits a frame (mGBA, 0x18E
+        // and 0x18F: each change between Left and Right held).
+        let d = if facing != s.facing && self.player.riding.is_none() {
+            0
+        } else if screen > hi {
+            s.side = false;
             (screen - hi).min(step)
         } else if screen < lo && (s.left || s.x != 0) {
+            s.side = true;
             (screen - lo).max(-step)
         } else {
+            s.side = s.left;
             0
         };
         s.x = (s.x + d).clamp(min_x, max_x);
         s.screen = SCROLL_SCREEN + target - s.x;
         s.facing = facing;
-        s.speed = speed;
         self.scroll = Some(s);
     }
 
@@ -811,6 +894,10 @@ impl Game {
                 let rng = &self.rng;
                 water::dive(&mut self.bubbles, &self.player, |i| rng.byte(i));
             }
+        }
+        // Those two hold with the objects.
+        if self.paused {
+            return;
         }
         if self.player.in_water {
             let moving = held.contains(Buttons::A) || held.contains(Buttons::LEFT) || held.contains(Buttons::RIGHT);
@@ -934,11 +1021,10 @@ impl Game {
         self.puffs.retain_mut(|p| p.step());
 
         let camera_x = self.camera().0;
+        let had_ball = self.ball.is_some();
         if let Some(b) = &mut self.boom_boom {
             let (bx, by) = b.px();
-            let touching = b.touches(pbox);
-            // 0x08048F80 with +0x40 set: a landing when the frame is at least 8 px above him.
-            let stomp = touching && self.player.vy >= 0 && self.player.frame().1 <= by - 8;
+            let touching = b.touches(&self.player);
             if star && touching && let Some(ball) = b.star_hit() {
                 self.status.chain_popup(bx, by, self.player.star_chain.min(STAR_CHAIN_MAX));
                 self.player.star_chain += 1;
@@ -949,12 +1035,19 @@ impl Game {
                 self.sounds.push_at(sound::BOOM_BOOM_BURST, bx - camera_x);
                 return hurt;
             }
-            let ev = b.step(&self.level, &self.player, camera_x, self.player.on_ground, stomp, frame);
+            // 0x03003AE8 is the port's frame + 1, as for the enemies (mGBA, 0x18E: his leap's
+            // speed eases on its odd frames, 0x23, 0x25, ...).
+            let ev = b.step(&self.level, &self.player, camera_x, self.player.on_ground, touching, frame.wrapping_add(1));
             if let Some(c) = ev.lock_camera {
                 self.camera_limits = (Some(c), Some(c));
                 // 0x0806CFEC: scroll mode 2's window from where the camera is.
                 self.camera_zones.rebase();
+                // Speed 0 every frame he waits for Mario to land. The ROM's next move goes by
+                // it, before the held direction speeds him up again (mGBA, 0x18E: Right held
+                // in the air there, x stays 0xA65F0), and so does the first one after the
+                // intro.
                 self.player.vx = 0;
+                self.player.object_vx = Some(0);
                 if b.phase == 1 {
                     self.boss_freeze = true;
                 }
@@ -975,11 +1068,12 @@ impl Game {
             }
             if let Some(kind) = ev.stomped {
                 self.sounds.push_at(sound::STOMP, bx - camera_x);
-                self.player.vy = boom_boom::STOMP_BOUNCE;
+                // The next move goes by it as set (mGBA, 0x18E: 3 px up, then speed 0xD5).
+                self.player.object_speed(boom_boom::STOMP_BOUNCE, false);
                 self.player.on_ground = false;
                 self.status.popup(bx, by, kind);
             }
-            hurt |= ev.hurt_player || (touching && !stomp && !star);
+            hurt |= ev.hurt_player && !star;
             if let Some(ball) = ev.burst {
                 self.sounds.push_at(sound::BOOM_BOOM_BURST, bx - camera_x);
                 self.clock_stopped = true;
@@ -993,7 +1087,7 @@ impl Game {
             let bx = b.px().0;
             for f in &mut self.player_fireballs {
                 let (fx, fy) = f.px();
-                if f.live() && b.touches((fx, fy, 8, 8)) {
+                if f.live() && b.fireball_touches((fx, fy, 8, 8)) {
                     b.fireball();
                     f.hit();
                     // 0x0808B2F0: from the object's screen x.
@@ -1001,8 +1095,13 @@ impl Game {
                 }
             }
         }
-        if let Some(ball) = &mut self.ball
-            && ball.step(&self.level, pbox)
+        // 0x0806DF60: while the touched ball is there (the tally and its 0x40 frames), the
+        // player stands still.
+        self.player.stand_still |= self.fortress_clear.is_some();
+        // The burst makes the ball in Boom Boom's slot: its main starts the frame after.
+        if had_ball
+            && let Some(ball) = &mut self.ball
+            && ball.step(&self.level, &self.player)
         {
             // 0x0806DF60: the map is to open Boom Boom's lock (0x03003872).
             if let Some(map) = &mut self.world_map {
@@ -1056,26 +1155,48 @@ impl Game {
         // 0x08092BF0: nothing runs while the player is busy (+0x3E / +0x3B: a hit's shrink,
         // a power-up), the spike test included (checked in mGBA, 0x18F).
         if let Some(c) = &mut self.crusher
-            && !self.player.transforming()
+            && !self.paused
         {
-            // 0x0809290C: the thud at the bottom (a null position).
-            if c.step(frame) {
+            // 0x0809290C: the thud at the bottom (a null position). Stepped with
+            // 0x03003AE8, the port's frame + 1 as for the enemies (mGBA, whole run of
+            // 0x18F: the ceiling's speed first steps on the eighth frame after it starts).
+            if c.step(frame.wrapping_add(1)) {
                 self.sounds.push_x(sound::THUD, SoundX::Null);
             }
-            self.level.shift = Some((c.split_y(), c.shift()));
+            self.level.shift = Some((c.split_y(), c.camera_shift()));
             self.level.camera_y = Some(c.base());
             // 0x08092030: the head against the spikes: the raw map byte (page buffers
             // 0x08136134, no second-plane mapping) against the class's hurt tile
             // 0x08172E36 and spikes 0x08172E1A.
             let (fx, fy) = self.player.frame();
             let head = if self.player.form == Form::Small { crusher::HEAD_SMALL } else { crusher::HEAD_BIG };
-            let y = fy + head - c.shift();
+            let y = fy + head - c.camera_shift();
             let byte = self.level.metatile((fx + 8).div_euclid(level::TILE_PX), y.div_euclid(level::TILE_PX)).map(|m| m as u8);
             if byte.is_some_and(|b| b == self.level.hurt_tile() || self.level.is_spike(b)) {
                 hurt = true;
             }
         }
         hurt
+    }
+
+    /// 0x0800CFF4: when the camera (as the last frame left it) has crossed into another 8 px
+    /// column, or scrolls the other way (0x03003AFE: the other side's column), this frame
+    /// draws it and 0x0802917C leaves the status bar (0x08004A60), and so the clock, alone:
+    /// a second lasts longer while the screen scrolls (mGBA, 0x18E: about 59 frames
+    /// walking, 41 standing).
+    fn step_columns(&mut self) {
+        let column = (self.scroll.is_some_and(|s| s.side), self.camera().0 & 0xF8);
+        self.drawing_column = self.drawn_column.replace(column).is_some_and(|c| c != column) || self.area_draw != 0;
+        self.area_draw = self.area_draw.saturating_sub(1);
+    }
+
+    /// The clock's frame (0x080044B8), wherever the player's update ends: the ROM asks
+    /// whether he is held (0x03003D08) before that update, so the clock still runs on the
+    /// frame he goes into a pipe or a door (mGBA, 0x18E). Running out of time kills him.
+    fn step_clock(&mut self) {
+        if !self.drawing_column && !self.clock_stopped && self.landing.is_none() && self.status.tick_clock() {
+            self.die();
+        }
     }
 
     /// The end of a fortress: the ball's tally then the map (cleared), or the chest's
@@ -1201,6 +1322,7 @@ impl Game {
         }
         self.level.set_pswitch(self.pswitch != 0);
         self.step_shake();
+        self.camera_zones.shake(self.shake_y);
     }
 
     /// 0x08095790, after the player's collision: while the counter runs, the offset
@@ -1275,7 +1397,7 @@ impl Game {
         self.bumps.retain_mut(|b| !b.step(level, player, false).1);
         let (level, player) = (&*level, &self.player);
         self.enemies.retain_mut(|e| e.step(level, player, frame));
-        Self::step_coin_pops(&mut self.coin_pops, &mut self.status, camera);
+        Self::step_coin_pops(&mut self.coin_pops, &mut self.status, camera, false);
         self.sparkles.retain_mut(|s| s.step(frame));
         let mut paid = Vec::new();
         self.end_coins.retain_mut(|c| {
@@ -1486,11 +1608,12 @@ impl Game {
     fn step_larry(&mut self, hidden: bool) -> bool {
         let camera = self.camera();
         let Some(l) = &mut self.larry else { return false };
-        let counter = self.frame as u8;
+        // 0x03003AE8, the port's frame + 1 as for the enemies.
+        let counter = self.frame.wrapping_add(1) as u8;
         let mut view = larry::PlayerView::of(&self.player);
         view.ignore = hidden;
         // 0x03007848 + 0xBD1: everything waits while the player changes form.
-        let held = self.player.transforming();
+        let held = self.paused;
         let ev = l.step(&self.level, &view, camera, counter, held);
         let mut hurt = ev.hurt_player;
         let larry_x = l.px().0 - camera.0;
@@ -1499,11 +1622,14 @@ impl Game {
             self.sounds.push_at(sound::STOMP, larry_x);
         }
         if ev.bounce {
-            self.player.vy = larry::STOMP_BOUNCE;
+            // The next move goes by it as set (mGBA: 3 px up, then speed 0xD5).
+            self.player.object_speed(larry::STOMP_BOUNCE, false);
             self.player.on_ground = false;
         }
         if let Some(vx) = ev.push {
+            // As the bounce: 3 px across on the next move, whatever is held.
             self.player.vx = vx;
+            self.player.object_vx = Some(vx);
             // 0x080735DC: +0x70 = 8 (`Player::push_timer`).
             self.player.push_timer = larry::PUSH_TIME;
         }
@@ -1613,8 +1739,13 @@ impl Game {
     /// 0x0808AA20: the block coins (slots 3..0). A spin's end starts the 100-points popup
     /// (0x080934B4, type 5, at the coin's x - 4 and its y kept on the screen); the slot then
     /// shows the follow-up (`step_wand` draws it).
-    fn step_coin_pops(coin_pops: &mut Vec<CoinPop>, status: &mut Status, camera: (i32, i32)) {
+    /// `paused`: a spinning coin holds with the objects (0x0808A974), its sparkle does not
+    /// (0x0808A6DC).
+    fn step_coin_pops(coin_pops: &mut Vec<CoinPop>, status: &mut Status, camera: (i32, i32), paused: bool) {
         coin_pops.retain_mut(|c| {
+            if paused && c.spinning() {
+                return true;
+            }
             let s = c.step(camera.0);
             if s.popup {
                 let (x, y) = c.popup_at(camera.1);
@@ -1860,6 +1991,9 @@ impl Game {
     /// The player is not drawn: before the restored throne room's scene starts (0x20) and
     /// after its letter.
     pub fn player_hidden(&self) -> bool {
+        if self.pipe.is_some_and(Pipe::hides_player) {
+            return true;
+        }
         match &self.ending {
             Some(ending::Ending::Throne(r)) => !r.mario_shown(),
             Some(ending::Ending::Leaving(t)) => *t >= ending::LOAD,
@@ -2388,8 +2522,10 @@ impl Game {
         if self.step_wand_clear() {
             return;
         }
+        self.step_columns();
+        let screen_y = self.player.frame().1 - self.camera().1;
         if let Some(d) = &mut self.dying {
-            match d.step() {
+            match d.step(screen_y) {
                 Some(dy) => self.player.y += dy,
                 None => {
                     self.lose_life();
@@ -2408,21 +2544,73 @@ impl Game {
         // In a pipe: only the slide runs (the player is busy, 0x08094BD8, so the clock
         // holds too); at the end of the way in, the host switches the area.
         if let Some(pipe) = self.pipe {
-            self.pipe = pipe.step(&mut self.player);
+            if pipe != Pipe::Switching {
+                self.player.step_dither();
+            }
+            if let Pipe::Transit { dir } = pipe {
+                let mut y = self.camera_zones.y;
+                self.pipe = pipes::transit(&self.level, &mut self.player, dir, &mut y);
+                self.camera_zones.set(y);
+                // Scroll mode 2's window follows the camera where the way through ends
+                // (mGBA, 0x18E: the camera stays at 0x20 above the pipe, not 0xF0).
+                if matches!(self.pipe, Some(Pipe::Exit { .. })) {
+                    self.camera_zones.rebase();
+                }
+                self.pause_objects();
+                return;
+            }
+            self.pipe = pipe.step(&mut self.player, self.frame);
+            // A transit pipe's way in ends in the way through (0x03003BF1 = 5).
+            if self.pipe_transit && self.pipe == Some(Pipe::Switching) {
+                if let Pipe::Enter { dir, .. } = pipe {
+                    self.pipe = Some(Pipe::Transit { dir });
+                }
+                self.pipe_transit = false;
+                self.pause_objects();
+                return;
+            }
             // 0x080A8764 / 0x080A8CC0: the end of a way out down or sideways sets scroll
             // mode 2's window from the camera (the way out up, 0x080A86F4, does not).
             if matches!(pipe, Pipe::Exit { dir, .. } if dir != pipes::UP) && self.pipe.is_none() {
                 self.camera_zones.rebase();
             }
+            if matches!(pipe, Pipe::Exit { dir: pipes::UP, .. }) && self.pipe.is_none() {
+                self.player.settle_on_floor(&self.level);
+                // The usual player update already runs on this frame, the scroll with it
+                // (mGBA, 0x18E's transit pipe: camera y 0x1E, then 0x20 as he stands).
+                self.player.moved_here();
+                self.camera_zones.step(&self.player);
+            }
+            // The objects run again from the frame the way out's timer (+0x64) ends and
+            // clears +0x4A, the clock (0x03003D08) a frame later. The way out up lasts a
+            // frame longer here, that next one (mGBA, 0x18E's transit pipe).
+            if let Pipe::Exit { dir, timer } = pipe
+                && timer <= if dir == pipes::UP { 2 } else { 1 }
+            {
+                self.step_objects(held, dir != pipes::UP || self.pipe.is_some());
+                return;
+            }
+            if pipe != Pipe::Switching {
+                self.pause_objects();
+            }
             if pipe != Pipe::Switching && self.pipe == Some(Pipe::Switching) {
                 let world = (self.status.world as usize).saturating_sub(1);
-                self.pending_area = if self.pipe_to_end {
+                self.switch_to = if self.pipe_to_end {
                     self.end_rooms.and_then(|r| r.get(world).map(pipes::end_room))
                 } else {
                     pipes::destination(&self.level, &self.player)
                 };
-                if self.pending_area.is_none() {
+                if self.switch_to.is_none() {
                     self.pipe = None;
+                } else {
+                    self.switch_fade = pipes::SWITCH_FADE_FRAMES;
+                }
+            } else if pipe == Pipe::Switching && self.switch_fade != 0 {
+                // 0x0800373C (mode 0x1D): the screen fades out, the frame counter runs and
+                // nothing else moves; the area is loaded after the last step.
+                self.switch_fade -= 1;
+                if self.switch_fade == 0 {
+                    self.pending_area = self.switch_to.take();
                 }
             }
             return;
@@ -2443,6 +2631,11 @@ impl Game {
         // Frozen (+0x40): no input, no movement (0x080A8000 only draws the player).
         let frozen = self.freeze > 0 || self.boss_freeze;
         self.freeze = self.freeze.saturating_sub(1);
+        // 0x08094780 counts the player's timers and the speed dither 0x03003CED whatever holds
+        // him (mGBA, 0x18E, Boom Boom's intro (+0x40 = 0xFF): 0xA0, 0x10, 0x80, ...).
+        if frozen && !std::mem::take(&mut self.arriving) {
+            self.player.step_timers();
+        }
         if self.step_fortress_end() {
             return;
         }
@@ -2467,26 +2660,126 @@ impl Game {
         let was_left = self.player.facing_left;
         // The player's probes see the crusher's split where 0x08099FB8 puts it (lower in 0x18F).
         let shown = self.level.shift;
-        if let (Some(c), Some((_, d))) = (&self.crusher, shown) {
+        let (mut carried, mut before_carry) = (0, None);
+        if let (Some(c), Some(_)) = (&self.crusher, shown) {
+            // The port's coordinates are the ROM's moved by the camera (0x03003CE0), which
+            // takes the ceiling a frame late. Standing, the player stays where the ROM
+            // keeps him, against that camera; in the air 0x08092214 carries him with the
+            // ceiling's new y (mGBA, 0x18F: a jump into the spiked blocks hurts with the
+            // new y, a walk into them stops at the camera's, and standing on the blocks
+            // he shakes with the camera).
+            // Standing on the ceiling's blocks, above the fixed floor, he goes with them,
+            // by the ceiling's own y (the camera takes it this frame, after the player).
+            let feet = self.player.frame().1 + player::FRAME_H;
+            let on_blocks = self.player.on_ground && feet < c.probe_split_y();
+            let d = if self.player.on_ground && !on_blocks { c.camera_shift() } else { c.shift() };
+            // From the frame he lands on: the feet probes then read the blocks' row at any
+            // height (mGBA, 0x18F: he dies landing at frame (0x55, 0x141), +0xBB4 0xFF00).
+            before_carry = self.crusher_carry;
+            if on_blocks && self.player.put_off.is_none() {
+                carried = (d - self.crusher_carry.unwrap_or(d)) * player::SUB;
+                self.player.y += carried;
+            }
+            if self.player.put_off.is_none() {
+                self.crusher_carry = Some(d);
+            }
             self.level.shift = Some((c.probe_split_y(), d));
+            self.level.fixed_drop = ((c.base() - 0x20) & 0xF) + 1;
+        }
+        // This frame's camera takes the ceiling's y, after the player and before the objects.
+        self.player.room_step = self.crusher.map_or(0, |c| c.camera_shift() - c.shift());
+        self.player.ceiling_fall = self.crusher.map_or(0, |c| c.fall());
+        let morphing = self.player.morph != 0;
+        if frozen && self.player.late_hold {
+            self.player.late_update(self.input.held, self.input.pressed, &self.level, self.frame);
         }
         let head_hit = if frozen || landing { None } else { self.player.step(held, pressed, &self.level, self.frame) };
-        self.level.shift = shown;
-        // 0x0809D91C / 0x0809DA14 call 0x0804A5F4 from inside the player's handlers.
-        if std::mem::take(&mut self.player.spiked) {
-            self.hurt();
+        // Held by a change of form: nothing of his update runs.
+        let busy = !frozen && !landing && self.player.busy;
+        // Off the ground the blocks no longer carry him from the ROM's frame on
+        // (0x08092214 keeps him still against the floor): this step's, and for a jump the
+        // last one's too, made before the port knew of it (mGBA, 0x18F: jumping off them).
+        let last_carried = std::mem::replace(&mut self.carried, carried);
+        if !self.player.on_ground && before_carry.is_some() && (carried != 0 || last_carried != 0) {
+            self.player.y -= if self.player.vy < 0 { carried + last_carried } else { 0 };
+            self.carried = 0;
         }
-        if !frozen && !landing {
+        if busy {
+            self.player.splash = None;
+        }
+        self.level.shift = shown;
+        self.level.fixed_drop = 0;
+        // 0x0809D91C / 0x0809DA14 call 0x0804A5F4 from inside the player's handlers.
+        if std::mem::take(&mut self.player.head_spiked) {
+            self.hurt();
+            // As for the feet below: the hit comes inside the ROM's collision, its speed
+            // cleared (no hop), and the drop starts a frame sooner than after an object's.
+            if let Some(d) = &mut self.dying {
+                d.vy = 0;
+                d.freeze -= 1;
+            } else {
+                // Living on, he has bumped his head as on any block (mGBA: Raccoon Mario
+                // shrinking under the blocks as they come down at 3: speed 3, then 8).
+                self.player.bump_head();
+            }
+        }
+        if std::mem::take(&mut self.player.spiked) {
+            let height = self.player.height();
+            self.hurt();
+            // The ROM's handlers test where it has just moved to, the port's position
+            // before this step's move; the hit stops the player there, so the port's move
+            // (the ROM's next) does not happen (mGBA, 0x18F: landing on the spiked blocks,
+            // frozen at x 0x6510 with the port a move further on).
+            if self.dying.is_some() || self.player.transforming() {
+                // The collision after the handlers still runs on that frame: on the floor
+                // it clears the death's hop (+0x1D), so he only drops after the freeze
+                // (mGBA, 0x18F: speed 0, then 2, 4, 6 down). The death began a move earlier
+                // than the port's step, and the port's moves run a frame ahead: the drop
+                // starts two frames sooner than after a hit from an object.
+                let ground = self.player.undo_move(height, carried);
+                self.crusher_carry = before_carry;
+                // A shrink too: it began in the port's last step.
+                self.player.morph = self.player.morph.saturating_sub(1);
+                if let Some(d) = &mut self.dying {
+                    d.freeze -= 2;
+                    if ground {
+                        d.vy = 0;
+                    }
+                }
+            }
+        }
+        self.pause_check(morphing);
+        let paused = self.paused;
+        if !frozen && !landing && !busy {
             self.try_grab_block(pressed);
         }
         self.player.step_hold(was_left);
+        // 0x0809B598 from the collision: walking into a sideways pipe (`pipes::RIGHT`).
+        let mut side_entered = false;
+        if let Some(dir) = self.player.side_pipe.take()
+            && self.pipe.is_none()
+            && !self.player.transforming()
+            && self.level.junction.is_some()
+        {
+            self.pipe = Some(Pipe::enter_sideways(&mut self.player, dir));
+            self.pipe_to_end = false;
+            self.pipe_transit = false;
+            side_entered = true;
+            // 0x0809BCB8: from the player's screen x (+0x14).
+            self.sounds.push_at(sound::PIPE, self.player.frame().0 - self.camera().0);
+        }
         // Tile 0x79 on an idle Advance Coin's cell (0x080750F0) for everything else.
         let camera = self.camera();
         self.level.solid_cells = self.advance_coins.iter().filter(|c| c.solid(camera)).map(|c| c.cell()).collect();
-        self.skid_dust.step(&self.player);
+        if !paused {
+            self.skid_dust.step(&self.player);
+        }
         self.step_water(held);
-        self.camera_zones.step(&self.player);
-        self.scroll_step();
+        // 0x0809869C, the scroll, is part of the player's update.
+        if !busy {
+            self.camera_zones.step(&self.player);
+            self.scroll_step();
+        }
         if let Some(t) = self.warp_trigger
             && t.hit(&self.player)
         {
@@ -2511,7 +2804,7 @@ impl Game {
             return;
         }
         // 0x0808C068 -> 0x0808BFEC: a free slot (a bursting fireball still holds its own).
-        if self.player.wants_fireball(self.input.pressed) && self.player_fireballs.len() < fire::FIREBALL_SLOTS {
+        if !paused && self.player.wants_fireball(self.input.pressed) && self.player_fireballs.len() < fire::FIREBALL_SLOTS {
             self.player_fireballs.push(if self.player.form == Form::Hammer {
                 fire::PlayerFireball::hammer(&self.player)
             } else {
@@ -2522,12 +2815,19 @@ impl Game {
             self.sounds.push_at(sound::FIREBALL, self.player.frame().0 - self.camera().0);
         }
         // Doors (0x0809588C).
-        if !self.player.transforming()
+        if !busy
+            && !self.player.transforming()
             && self.crusher.is_none_or(|c| c.door_open())
             && let Some(snap) = doors::entry(&self.level, &self.player, pressed, self.level.class)
         {
-            if let Some(x) = snap {
+            // 0x0809588C runs before the player's move: he goes in from where the last
+            // frame left him (mGBA, 0x18F's door: x 0x25EA0 then 0x260A0, the speed's step
+            // not taken; 0x18E's 0x8C9C0 then 0x8D0C0). The port is a move ahead, so that
+            // is the x it started its last step at.
+            self.player.back_to_seen_x();
+            if snap.is_some() {
                 let fx = self.player.frame().0;
+                let x = doors::snap_x(fx);
                 self.player.x += (x - fx) * player::SUB;
             }
             self.pending_area = pipes::destination(&self.level, &self.player);
@@ -2536,16 +2836,28 @@ impl Game {
                 self.player.vx = 0;
                 // 0x0809588C: from the player's screen x (+0x14).
                 self.sounds.push_at(sound::DOOR, self.player.frame().0 - self.camera().0);
+                self.step_clock();
                 return;
             }
         }
-        if !self.player.transforming()
-            && let Some((dir, to_end)) = pipes::entry(&self.level, &self.player, held)
+        // As on the way in down, the objects already hold on the frame the player goes in
+        // sideways (mGBA, World 2-2's end pipe).
+        if side_entered {
+            self.step_clock();
+            self.pause_objects();
+            return;
+        }
+        if !busy
+            && !self.player.transforming()
+            && let Some((dir, kind)) = pipes::entry(&self.level, &self.player, held)
         {
-            self.pipe = Some(Pipe::enter(dir));
-            self.pipe_to_end = to_end;
+            self.pipe = Some(Pipe::enter_vertical(&mut self.player, dir));
+            self.pipe_to_end = kind == pipes::PipeKind::End;
+            self.pipe_transit = kind == pipes::PipeKind::Transit;
             // 0x0809BCB8: from the player's screen x (+0x14).
             self.sounds.push_at(sound::PIPE, self.player.frame().0 - self.camera().0);
+            self.step_clock();
+            self.pause_objects();
             return;
         }
         if self.player.p_meter & 0x40 != 0 {
@@ -2555,12 +2867,20 @@ impl Game {
         // feet probe bumps note blocks the player stands on.
         // Each with its probe's line, where a coin starts from (none for the feet: note
         // blocks give no coins).
+        // The side probes (0x0809A450 for probes 3 and 2): 0x03003CFB by the speed, or by
+        // the frame x's half of its cell when still.
+        let wall_from = HitFrom::Wall {
+            right: if self.player.vx == 0 { self.player.frame().0 & 0xF < 8 } else { self.player.vx > 0 },
+        };
+        let side_cells = if frozen || landing { Vec::new() } else { self.player.side_cells.to_vec() };
         let hits = head_hit
             .map(|t| (t, HitFrom::Below, Some(self.player.head_probe_y)))
             .into_iter()
+            .chain(side_cells.into_iter().map(|t| (t, wall_from, None)))
             .chain(self.player.tail_block().map(|t| (t, HitFrom::Side, Some(self.player.tail_probe_y()))))
             .chain(self.player.feet_block(&self.level).map(|t| (t, HitFrom::Above, None)));
-        for ((tx, ty), from, probe_y) in hits.collect::<Vec<_>>() {
+        let hits: Vec<_> = if busy { Vec::new() } else { hits.collect() };
+        for ((tx, ty), from, probe_y) in hits {
             let head = from == HitFrom::Below;
             // An Advance Coin's cell is no block (the coin handles the hit itself).
             if self.level.solid_cells.contains(&(tx, ty)) {
@@ -2585,13 +2905,19 @@ impl Game {
                     if head {
                         self.player.vy = blocks::HEAD_BUMP_PUSH;
                     }
+                    // 0x08069E30: pushed back off the wood block, sound 0x60 (player +0x14).
+                    if let HitFrom::Wall { right } = from {
+                        self.player.object_vx = Some(if right { -blocks::WALL_BUMP_KNOCK } else { blocks::WALL_BUMP_KNOCK });
+                        self.sounds.push_at(sound::BUMP, self.player.frame().0 - self.camera().0);
+                    }
                     self.bumps.push(bump);
                 }
             }
         }
         // Level coins: one coin and 50 points each (0x08094780).
         let player_x = self.player.frame().0 - self.camera().0;
-        for (tx, ty) in coins::collect(&mut self.level, &self.player, self.frame) {
+        let collected = if busy { Vec::new() } else { coins::collect(&mut self.level, &self.player, self.frame) };
+        for (tx, ty) in collected {
             // 0x0809A450: from the player's screen x (+0x14).
             self.sounds.push_at(sound::COIN, player_x);
             self.status.add_coin();
@@ -2604,17 +2930,21 @@ impl Game {
         let (level, player) = (&mut self.level, &mut self.player);
         let a_pressed = self.input.pressed.contains(Buttons::A);
         let mut spawned = Vec::new();
-        self.bumps.retain_mut(|b| {
-            let (item, done) = b.step(level, player, a_pressed);
-            spawned.extend(item);
-            !done
-        });
-        self.items.extend(spawned);
-        self.items.retain_mut(|i| i.step(level));
-        Self::step_coin_pops(&mut self.coin_pops, &mut self.status, view);
-        let frame = self.frame;
-        self.sparkles.retain_mut(|s| s.step(frame));
-        self.debris.retain_mut(|d| d.step(frame, view));
+        if !paused {
+            self.bumps.retain_mut(|b| {
+                let (item, done) = b.step(level, player, a_pressed);
+                spawned.extend(item);
+                !done
+            });
+            self.items.extend(spawned);
+            self.items.retain_mut(|i| i.step(level));
+        }
+        Self::step_coin_pops(&mut self.coin_pops, &mut self.status, view, paused);
+        if !paused {
+            let frame = self.frame;
+            self.sparkles.retain_mut(|s| s.step(frame));
+            self.debris.retain_mut(|d| d.step(frame, view));
+        }
         // 0x08094780: the multi-coin block's timer.
         self.level.coin_timer = self.level.coin_timer.saturating_sub(1);
 
@@ -2623,7 +2953,7 @@ impl Game {
         // Power-ups give 1000 points (0x0806AF68, popup type 9).
         let mut taken = Vec::new();
         self.items.retain(|i| {
-            let t = i.touches(player);
+            let t = !paused && i.touches(player);
             if t {
                 taken.push((i.kind, i.px()));
             }
@@ -2645,11 +2975,9 @@ impl Game {
         }
         self.step_pswitch();
 
-        self.invulnerable = self.invulnerable.saturating_sub(1);
-        let before = self.enemies.len();
         // Autoscroll (0x08092BF0, after the player and the objects): held while the player
         // is busy (transforming).
-        if !self.player.transforming()
+        if !paused
             && let (Some(a), Some(scripts)) = (&mut self.autoscroll, &self.autoscroll_scripts)
         {
             let before = a.camera().0;
@@ -2669,8 +2997,73 @@ impl Game {
                 self.push_along(speed);
             }
         }
+        self.step_objects(held, frozen || busy);
+    }
+
+    /// 0x08094780 after the player's update: the post-hit timer (+0x3C) and whether the
+    /// objects stand still this frame (+0xBD1). `morphing`: the grow / shrink steps ran as the
+    /// frame began.
+    fn pause_check(&mut self, morphing: bool) {
+        // 0x080A6E0C counts +0x3C each time it draws him: twice on the frame the grow or
+        // shrink ends, for its last step and for the update (mGBA: 0x43, then 0x41).
+        let draws = if morphing && self.player.morph == 0 { 2 } else { 1 };
+        self.invulnerable = self.invulnerable.saturating_sub(draws);
+        // A hit on a Fire or tail form (0x03007820 + 8): 0x20 frames, the player held (+0x40)
+        // from the one after the first and two frames longer (mGBA, 0x18E's first Dry Bones).
+        let hold = self.invulnerable != 0 && self.player.hit_hold != 0;
+        if hold {
+            self.player.hit_hold -= 1;
+            self.freeze = self.freeze.max(HIT_HOLD_FREEZE);
+        }
+        // A hit inside his update holds them from that very frame; the port, a move ahead, had
+        // run them on it already, so they make up for it on the frame he moves again.
+        self.paused = hold || self.player.transforming() || self.player.caught_up || self.dying.is_some();
+    }
+
+    /// The objects while the player is in a pipe (+0x4A, so 0x03007848 + 0xBD1): their mains
+    /// still run, but hold.
+    fn pause_objects(&mut self) {
+        for e in &mut self.enemies {
+            e.pause(&self.player);
+        }
+    }
+
+    /// The objects' half of a frame they stand still on (+0xBD1): new ones still come up, a
+    /// carried shell stays with the player, Larry is drawn, and the points go on unless a
+    /// hit's hold is all that stops them (0x08093A48).
+    fn hold_objects(&mut self, frozen: bool) {
+        self.player.riding = None;
+        self.pause_objects();
+        self.step_larry(true);
+        if let Some(sky) = &mut self.sky {
+            sky.step(self.rng.byte(0), self.dying.is_none());
+            sky.move_front();
+            if sky.thunder {
+                self.sounds.push(sky::SOUND_THUNDER);
+            }
+        }
+        if self.player.transforming() {
+            self.status.step_popups(self.frame);
+        }
+        if !frozen {
+            self.step_clock();
+        }
+    }
+
+    /// The list entries whose columns come up (0x0804C92C). Returns the first new enemy's
+    /// index.
+    fn spawn_objects(&mut self) -> usize {
+        let before = self.enemies.len();
         let camera_x = self.camera().0;
-        self.spawner.spawn(camera_x, &self.player, &mut self.enemies, &mut self.goomba_pipes);
+        let taken: Vec<u8> = self.items.iter().map(|i| i.slot).chain(self.lifts.iter().map(|l| l.slot)).collect();
+        // List entries' y is absolute: one spawned while 0x18F's ceiling is down is that
+        // much lower against the floor the port keeps still (mGBA, 0x18F: the Boo of col 30).
+        let sunk = self.crusher.as_ref().map_or(0, |c| c.shift());
+        self.spawner.spawn(camera_x, &self.player, &mut self.enemies, &mut self.goomba_pipes, &taken);
+        for e in &mut self.enemies[before..] {
+            e.y += sunk * player::SUB;
+        }
+        self.slot_items();
         for s in self.spawner.take_ship() {
             self.ship.add(&s);
         }
@@ -2689,11 +3082,25 @@ impl Game {
             self.spawn_fortress(&s);
         }
         self.lifts.extend(self.spawner.take_lifts().iter().map(lifts::Lift::spawn));
+        self.slot_items();
+        before
+    }
+
+    /// The objects' half of the frame (0x08044AF0 on), after the player's: spawning, the
+    /// enemies, what they throw, the contacts, then the clock.
+    fn step_objects(&mut self, held: Buttons, frozen: bool) {
+        let before = self.spawn_objects();
+        if self.paused {
+            self.hold_objects(frozen);
+            return;
+        }
         let (camera, level_h, frame) = (self.camera(), self.level.pixel_height(), self.frame);
         let player = &mut self.player;
         player.riding = None;
         self.lifts.retain_mut(|l| {
-            let (alive, contact) = l.step(player, camera, level_h, frame);
+            let (alive, contact) = l.step(player, level_h, frame);
+            // The off-screen test's 0x03003AE8, as the enemies'.
+            let alive = alive && !l.leaves(camera.0, frame.wrapping_add(1));
             // 0x030038C5: the object the player stands on, for the crouch (0x0809F0F4).
             if contact.standing {
                 player.riding = Some(l.speed());
@@ -2727,7 +3134,10 @@ impl Game {
         // 0x08055B34: past World 1 (0x03002A69 != 0; `status.world` counts from 1), fire
         // plants spit twice per appearance.
         let twice = self.status.world > 1;
-        let (level, player, frame) = (&self.level, &self.player, self.frame);
+        // The enemies' frame counter 0x03003AE8: the port's frame + 1, their positions
+        // running a frame ahead of the ROM's as the player's do (checked in mGBA, World
+        // 2-2: the Goomba's off-screen test, the Cheep Cheeps' bob).
+        let (level, player, frame) = (&self.level, &self.player, self.frame.wrapping_add(1));
         let camera = self.camera();
         for (i, e) in self.enemies.iter_mut().enumerate() {
             e.rand = self.rng.byte(e.rand_slot(i));
@@ -2744,15 +3154,22 @@ impl Game {
             // 0x0804A1C0 -> 0x0804A0C4 for Bullet Bills and whirlwinds (a whirlwind left
             // behind would still blow: 0x08060870 measures the distance in a byte; mGBA,
             // 0x59: removed 0x40 px left of the camera).
-            let gone = if matches!(e.kind, ship::BULLET_BILL | enemies::WHIRLWIND) {
+            // The green Cheep Cheep's main 0x0805455C runs its test after the move (mGBA,
+            // World 2-2), and so does the Dry Bones' 0x0806EDE8; the others' before.
+            let after = matches!(e.kind, enemies::GREEN_CHEEP | enemies::DRY_BONES);
+            let mut gone = if matches!(e.kind, ship::BULLET_BILL | enemies::WHIRLWIND) {
                 e.leaves(camera.0, frame)
-            } else if e.list_leaves(camera.0, frame) {
+            } else if !after && e.list_leaves(camera.0, frame) {
                 released.extend(e.record);
                 true
             } else {
                 e.from_pipe && e.off_screen(camera)
             };
             let alive = e.step(level, player, frame);
+            if after && alive && !gone && e.list_leaves(camera.0, frame) {
+                released.extend(e.record);
+                gone = true;
+            }
             if e.kind == ship::BULLET_BILL {
                 e.y += carry_dy * player::SUB;
             }
@@ -2761,6 +3178,7 @@ impl Game {
         for r in released {
             self.spawner.release(r);
         }
+        self.spawner.step_bands(camera.0);
         // 0x08060870: a whirlwind's wind on the player, after his move. (Its catch also
         // puts its slot in 0x030038C5, which stops the vertical scroll in 0x0809869C, but
         // that is 0xFF again by the next frame: mGBA, level 0x59.)
@@ -3067,10 +3485,10 @@ impl Game {
 
         self.step_goal();
         self.status.step_popups(self.frame);
-        // Clock (0x080044B8); running out of time kills the player.
-        // 0x080044B8 holds the clock while the player is busy (0x03003D08), e.g. growing.
-        if !self.player.transforming() && !self.clock_stopped && self.landing.is_none() && self.status.tick_clock() {
-            self.die();
+        // 0x080044B8 holds the clock while the player is busy (0x03003D08: growing, or held
+        // by +0x40, Boom Boom's intro), not on the frame of the hit itself.
+        if !frozen {
+            self.step_clock();
         }
         // Falling out of the level costs a life straight away: 0x080952F0, when the
         // player's screen y byte +0x18 (frame y - camera y) reaches 0xD8..0xDF (mGBA: frame
@@ -3313,7 +3731,7 @@ mod tests {
         g.enter_level(note_level(), (4 * TILE_PX, 7 * TILE_PX), &[]);
         g.screen = Screen::Level;
         let (x, y) = g.player.px();
-        g.items.push(Item { kind: blocks::ONE_UP, x: x * player::SUB, y: y * player::SUB, vx: 0, vy: 0, phase: ItemPhase::Walking, grace: 0 });
+        g.items.push(Item { kind: blocks::ONE_UP, x: x * player::SUB, y: y * player::SUB, vx: 0, vy: 0, phase: ItemPhase::Walking, grace: 0, slot: enemies::NO_SLOT, grounded: false });
         let lives = g.status.lives;
         g.step(Buttons::empty());
         assert!(g.items.is_empty());
@@ -3368,7 +3786,12 @@ mod tests {
         assert!(grab(&mut g), "grabbed");
         assert_eq!(g.level.metatile(5, 8), Some(SKY), "the cell is empty");
         let b = g.enemies.iter().find(|e| e.kind == enemies::GRAB_BLOCK).expect("the block");
-        assert_eq!(b.state, EnemyState::Carried(enemies::GRAB_BLOCK_LIFE));
+        // Its life may have ticked once already (on frames where 0x03003AE8 & 3 is 0).
+        assert!(
+            matches!(b.state, EnemyState::Carried(t) if t >= enemies::GRAB_BLOCK_LIFE - 1),
+            "{:?}",
+            b.state
+        );
         let mut frames = 0;
         while g.player.carrying {
             g.step(Buttons::B);
@@ -4194,11 +4617,92 @@ mod tests {
     }
 
     #[test]
+    fn the_arena_lock_holds_mario_still_in_the_air_and_after_the_intro() {
+        // mGBA, 0x18E: jumping in with Right held, x stays 0xA65F0 from the lock to the
+        // first frame after the intro, while the speed dither 0x03003CED steps on.
+        let mut g = arena();
+        let mut locked = None;
+        let (mut waited, mut held) = (0, 0);
+        for _ in 0..900 {
+            g.invulnerable = 100;
+            let jump = if g.camera().0 >= 0x8D8 { Buttons::A } else { Buttons::empty() };
+            let (frozen, dither) = (g.boss_freeze, g.player.dither);
+            g.step(Buttons::RIGHT | jump);
+            let Some(x) = locked else {
+                if g.camera_limits.0 == Some(0x8F8) {
+                    assert!(!g.player.on_ground, "locked in the air");
+                    locked = Some(g.player.x);
+                }
+                continue;
+            };
+            if held == 0 || frozen {
+                assert_eq!(g.player.x, x, "no creep");
+            }
+            if frozen {
+                held += 1;
+                assert_eq!(g.player.dither, dither.wrapping_add(0x70), "the dither steps in the hold");
+            } else if held == 0 {
+                waited += 1;
+            } else {
+                assert_eq!((g.player.x, g.player.vx), (x, 0), "the first frame goes by the held speed");
+                g.step(Buttons::RIGHT);
+                g.step(Buttons::RIGHT);
+                assert!(g.player.x > x, "then he walks");
+                assert!(waited > 5, "waited in the air ({waited})");
+                return;
+            }
+        }
+        panic!("the intro never ended");
+    }
+
+    #[test]
+    fn a_stomp_on_boom_boom_needs_the_roms_boxes_to_meet_and_bounces_as_set() {
+        // mGBA, 0x18E: small Mario falling at x + 8 with his frame 0x18 px above Boom Boom is
+        // not on him yet (his box starts 17 px down, 13 high; Boom Boom's 10 px down).
+        let mut g = arena();
+        for _ in 0..600 {
+            g.invulnerable = 100;
+            g.step(if g.camera().0 < 0x8F0 { Buttons::RIGHT } else { Buttons::empty() });
+        }
+        while g.boom_boom.unwrap().anim != 0 {
+            g.step(Buttons::empty());
+        }
+        let b = g.boom_boom.unwrap();
+        let (bx, by) = b.px();
+        let at = |dy: i32| {
+            let mut p = Player::spawn(0, 0);
+            p.set_frame_sub((bx + 8) * player::SUB, (by - dy) * player::SUB);
+            assert_eq!(p.frame(), (bx + 8, by - dy));
+            p
+        };
+        assert!(!b.touches(&at(0x15)), "a pixel short");
+        assert!(b.touches(&at(0x14)), "the boxes meet");
+        // From the side (less than 8 px above him) he hurts; from above he is stomped.
+        let hit = |dy: i32| {
+            let (mut b, p) = (b, at(dy));
+            b.step(&g.level, &p, g.camera().0, false, true, 1)
+        };
+        assert!(hit(8).stomped.is_some() && !hit(8).hurt_player);
+        assert!(hit(7).stomped.is_none() && hit(7).hurt_player);
+        // The first move of the bounce goes by the speed as set: 3 px up.
+        g.player = at(0x10);
+        g.player.on_ground = false;
+        g.player.vy = 0x20 * player::UNIT;
+        while g.boom_boom.unwrap().hp == b.hp {
+            g.step(Buttons::empty());
+        }
+        let y = g.player.y;
+        assert_eq!(g.player.vy, boom_boom::STOMP_BOUNCE);
+        g.step(Buttons::empty());
+        assert_eq!(g.player.y - y, -3 * player::SUB);
+    }
+
+    #[test]
     fn world_2s_boom_boom_closes_his_arena_with_paired_blocks() {
         let mut g = arena();
         g.level.id = 0x18E;
         g.status.world = 2;
-        // Respawn him with the level id in place (init 0x0806CB5C reads it).
+        // He spawns when his column comes up, after this (init 0x0806CB5C reads the id).
         let mut seen = Vec::new();
         for _ in 0..600 {
             g.invulnerable = 100;
@@ -4246,6 +4750,10 @@ mod tests {
             if g.boom_boom.is_some() && g.boom_boom.map(|b| b.hp) != before {
                 stomps += 1;
             }
+            if g.boom_boom.is_none() {
+                let ball = g.ball.expect("the ball");
+                assert_eq!(ball.vy(), boom_boom::BALL_LEAP, "its first step is the next frame's");
+            }
         }
         assert_eq!(stomps, 3);
         assert!(g.boom_boom.is_none() && g.ball.is_some(), "he burst into the ball");
@@ -4264,6 +4772,134 @@ mod tests {
         }
         assert!(g.status.score > score, "the clock is counted into the score");
         assert_eq!(g.screen, Screen::Map);
+    }
+
+    #[test]
+    fn mario_stands_still_from_the_ball_to_the_end_and_the_clock_pays_full_points() {
+        // mGBA, 0x18E: 0x0806DF60 and 0x0809588C hold him every frame, whatever is pressed.
+        let mut g = arena();
+        for _ in 0..600 {
+            g.invulnerable = 100;
+            g.step(if g.camera().0 < 0x8F0 { Buttons::RIGHT } else { Buttons::empty() });
+        }
+        let b = g.boom_boom.expect("Boom Boom");
+        g.player.star = 100;
+        g.player.x = b.x;
+        g.player.y = b.y;
+        g.step(Buttons::empty());
+        let ball = g.ball.expect("the ball");
+        assert_eq!((ball.x, ball.y), {
+            let b = boom_boom::Ball::burst(&b);
+            (b.x, b.y)
+        }, "it only starts to move the frame after the burst");
+        g.player.star = 0;
+        for _ in 0..200 {
+            if g.fortress_clear.is_some() {
+                break;
+            }
+            let (x, y) = g.ball.expect("still there").px();
+            g.player.x = (x + 2) * player::SUB;
+            g.player.y = y * player::SUB;
+            g.step(Buttons::RIGHT);
+        }
+        assert!(g.fortress_clear.is_some(), "touched");
+        for _ in 0..3 {
+            g.step(Buttons::RIGHT);
+        }
+        let units = |c: [u8; 3]| c.iter().fold(0u32, |n, &d| n * 10 + d as u32);
+        let (x, clock, score) = (g.player.x, units(g.status.clock), g.status.score);
+        while g.fortress_clear.is_some() {
+            g.step(Buttons::RIGHT | Buttons::B);
+            assert_eq!((g.player.x, g.player.vx), (x, 0));
+        }
+        // 0x0816EE44: 100 points a unit, in tens.
+        assert!(clock > 0);
+        assert_eq!(g.status.score - score, clock * 10);
+    }
+
+    #[test]
+    fn the_clock_skips_the_frames_that_draw_a_new_column() {
+        // 0x03003DCF bit 3 (0x0800CFF4): walking along loses clock frames, standing none.
+        let ticks = |held: Buttons| {
+            let mut g = arena();
+            g.enemies.clear();
+            g.player.x = 20 * TILE_PX * player::SUB;
+            for _ in 0..100 {
+                g.step(held);
+            }
+            // From one tick to the fourth after it.
+            let mut ticks = Vec::new();
+            for f in 0..2000 {
+                let clock = g.status.clock;
+                g.step(held);
+                if g.status.clock != clock {
+                    ticks.push((f, g.camera().0));
+                }
+                if ticks.len() == 5 {
+                    break;
+                }
+            }
+            (ticks[4].0 - ticks[0].0, (ticks[4].1 >> 3) - (ticks[0].1 >> 3))
+        };
+        let (still, none) = ticks(Buttons::empty());
+        let (walking, columns) = ticks(Buttons::RIGHT);
+        assert_eq!(none, 0);
+        assert!(columns > 10);
+        assert_eq!(still, 4 * 41);
+        assert!((walking - still - columns).abs() <= 1, "{walking} frames, {still} standing, {columns} columns");
+    }
+
+    #[test]
+    fn the_camera_waits_the_frame_mario_turns_round() {
+        // 0x0809869C jumps past the x scroll when +0x60 differs from +0x23.
+        let mut g = arena();
+        g.enemies.clear();
+        g.player.x = 60 * TILE_PX * player::SUB;
+        for _ in 0..80 {
+            g.step(Buttons::RIGHT);
+        }
+        let x = g.camera().0;
+        g.step(Buttons::RIGHT);
+        assert!(g.camera().0 > x, "scrolling along");
+        let x = g.camera().0;
+        g.step(Buttons::LEFT);
+        assert!(g.player.facing_left && g.player.vx > 0, "still sliding right");
+        assert_eq!(g.camera().0, x);
+        g.step(Buttons::LEFT);
+        assert!(g.camera().0 > x, "and on with the slide");
+    }
+
+    #[test]
+    fn a_dry_bones_left_behind_comes_back_with_its_column_and_bands_hold_a_slot() {
+        let (w, h) = (160, 27);
+        let mut kinds = vec![TileKind::Empty; w * h];
+        kinds[25 * w..].fill(TileKind::Solid);
+        let s = |kind, col, extra| sma4_assets::EnemySpawn { kind, col, row: 24, extra };
+        let list = [
+            s(camera_zones::BAND_LEFT, 28, [0, 0]),
+            s(enemies::DRY_BONES, 28, Default::default()),
+            s(camera_zones::BAND_RIGHT, 40, [0, 0]),
+        ];
+        let mut g = Game::new();
+        g.enter_level(Level::from_kinds(w, h, &kinds).with_start_camera_y(272), (18 * TILE_PX, 24 * TILE_PX), &list);
+        g.set_time_limit(300);
+        let walk = |g: &mut Game, held: Buttons, until: &dyn Fn(&Game) -> bool| {
+            for _ in 0..2000 {
+                g.invulnerable = 100;
+                g.step(held | Buttons::B);
+                if until(g) {
+                    return;
+                }
+            }
+            panic!("never");
+        };
+        walk(&mut g, Buttons::RIGHT, &|g| !g.enemies.is_empty());
+        assert_eq!(g.enemies[0].slot, enemies::LIST_SLOT_TOP - 1, "below the band's");
+        walk(&mut g, Buttons::RIGHT, &|g| g.enemies.is_empty());
+        walk(&mut g, Buttons::RIGHT, &|g| g.camera().0 > 41 * TILE_PX + 0x40);
+        assert_eq!(g.spawner.band_slots().count(), 0, "the band went off screen too");
+        walk(&mut g, Buttons::LEFT, &|g| !g.enemies.is_empty());
+        assert_eq!(g.enemies[0].kind, enemies::DRY_BONES);
     }
 
     #[test]
@@ -5227,6 +5863,55 @@ mod tests {
     }
 
     #[test]
+    fn larrys_bounce_and_shell_push_start_at_full_speed() {
+        // mGBA, 0x213: small Mario dropped on Larry goes up 3 px on the first move (speed
+        // 0xD0, then 0xD5); on the shell he is also pushed 3 px across, left (0xD0) when
+        // 0x03003AE8 is even, right (0x30) when odd, whatever is held.
+        let mut g = Game::new();
+        let list = [sma4_assets::EnemySpawn { kind: larry::LARRY, col: 10, row: 7, ..Default::default() }];
+        g.enter_level(block_level((20, 2)), (0x20, 9 * TILE_PX - 16), &list);
+        g.set_time_limit(300);
+        while g.larry.as_ref().is_none_or(|l| l.bits & 4 == 0 || l.magic != 0) {
+            g.invulnerable = 100;
+            g.step(Buttons::empty());
+        }
+        let drop = |g: &mut Game, held: Buttons| {
+            let (lx, ly) = g.larry.as_ref().unwrap().px();
+            g.player.set_frame_sub(lx * player::SUB, (ly - 0x20) * player::SUB);
+            (g.player.vx, g.player.vy, g.player.on_ground) = (0, 0x20 * player::UNIT, false);
+            for _ in 0..40 {
+                g.invulnerable = 100;
+                g.step(held);
+                if g.player.vy == larry::STOMP_BOUNCE {
+                    return (g.player.x, g.player.y);
+                }
+            }
+            panic!("no bounce");
+        };
+        let (_, y) = drop(&mut g, Buttons::empty());
+        assert_eq!(g.larry.as_ref().unwrap().hits, 1);
+        g.step(Buttons::empty());
+        assert_eq!(g.player.y - y, -3 * player::SUB, "the bounce");
+        while g.larry.as_ref().unwrap().frame < 4 {
+            g.step(Buttons::empty());
+        }
+        let mut sides = [false; 2];
+        for wait in 0..2 {
+            for held in [Buttons::LEFT, Buttons::RIGHT] {
+                let mut g = g.clone();
+                (0..wait).for_each(|_| g.step(Buttons::empty()));
+                let (x, y) = drop(&mut g, held);
+                let odd = g.frame.wrapping_add(1) & 1;
+                g.step(held);
+                let dx = if odd == 1 { 3 } else { -3 } * player::SUB;
+                assert_eq!((g.player.x - x, g.player.y - y), (dx, -3 * player::SUB), "the push");
+                sides[odd as usize] = true;
+            }
+        }
+        assert_eq!(sides, [true; 2], "both sides");
+    }
+
+    #[test]
     fn larry_beaten_by_three_stomps_flies_off_and_his_wand_comes_down() {
         let mut g = Game::new();
         let list = [sma4_assets::EnemySpawn { kind: larry::LARRY, col: 10, row: 7, ..Default::default() }];
@@ -5437,4 +6122,49 @@ mod tests {
         assert!(g.wand.unwrap().vy > -31, "once: the tail waits 8 frames, then it is out of reach");
     }
 
+    /// A floor with a Goomba far to the right of the player, on screen.
+    fn floor_with_a_goomba() -> Game {
+        let (w, h) = (24, 10);
+        let mut m = vec![SKY; w * h];
+        for x in 0..w {
+            m[(h - 1) * w + x] = 0x53;
+        }
+        let mut g = Game::new();
+        g.enter_level(Level::new(w, h, m, TEST_SOLIDITY, BlockRules::default()), (16, 8 * TILE_PX), &[]);
+        for _ in 0..60 {
+            g.step(Buttons::empty());
+        }
+        g.enemies.push(enemies::Enemy::spawn_at(enemies::WALKER, 12 * TILE_PX, 8 * TILE_PX, &g.player));
+        for _ in 0..4 {
+            g.step(Buttons::empty());
+        }
+        g
+    }
+
+    /// 0x08094780 -> 0x03007848 + 0xBD1: how many frames the Goomba stands still after a hit.
+    fn stopped_after_a_hit(form: Form) -> usize {
+        let mut g = floor_with_a_goomba();
+        g.player.set_form(form);
+        g.hurt();
+        assert_eq!(g.invulnerable, INVULNERABLE_FRAMES);
+        let mut last = g.enemies[0].x;
+        let mut stopped = 0;
+        for _ in 0..100 {
+            g.step(Buttons::empty());
+            stopped += (g.enemies[0].x == last) as usize;
+            last = g.enemies[0].x;
+        }
+        assert_eq!(g.invulnerable, 0x71 - 100 - (form == Form::Big) as u16);
+        stopped
+    }
+
+    #[test]
+    fn the_objects_stand_still_while_a_hit_changes_the_players_form() {
+        // mGBA, 0x18E's first Dry Bones: 46 frames for Big Mario's shrink, 0x20 for Fire
+        // and Raccoon Mario, none for a suit.
+        assert_eq!(stopped_after_a_hit(Form::Big), 46);
+        assert_eq!(stopped_after_a_hit(Form::Fire), 0x20);
+        assert_eq!(stopped_after_a_hit(Form::Raccoon), 0x20);
+        assert_eq!(stopped_after_a_hit(Form::Frog), 0);
+    }
 }

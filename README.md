@@ -27,6 +27,8 @@ cargo run -p sma4-bevy -- --viewer           # browse the extracted graphics
 cargo run -p sma4-bevy -- --script "-20 R120 RA30 R15" --screenshot out.png   # automated check
 ```
 Re-run the extractor when it learns new assets. More levels: `--level <hex id>:<tileset>`.
+Debug: `--level <hex id>` starts in the world whose map has that level (`--level 18e`: the status
+bar says WORLD 2, and World 2's map follows).
 
 Colours are the GBA's: every palette goes through the game's own brightness curve with the
 setting a GBA gets at boot (slightly brighter than a Game Boy Player's), so levels, the map,
@@ -98,6 +100,13 @@ pipe. Where he comes out, and the room's camera limits, come from the level data
 ROM (`sma4-extract` now also extracts the area behind each level's pipes; re-run it).
 Debug: `--spawn-col 141 --spawn-row 7 --form 3` starts on top of the sky pipe;
 `--level 23 --spawn-col 22 --spawn-row 19` under the room's exit pipe.
+
+Some pipes lie on their side, like the one at the end of World 2-2 (`--level 5b`): walk into
+its mouth on the ground, holding toward it, and Mario walks in half a pixel a frame and
+disappears into it, then rises out of the pipe in the goal room. Everything else stops
+while he goes in. After any pipe's way in the game holds for 16 frames, the time of the
+ROM's fade out (the screen is not darkened yet), and the new area's frame count starts at 0
+as in the ROM.
 
 The level ends at the roulette card as in the ROM: it cycles mushroom, flower and star
 every 8 frames; touching it stops the clock and the scroll, turns the enemies into coins
@@ -304,8 +313,9 @@ to a hit makes Mario big, and a white outline of the suit floats up from where h
 drifts right off the screen (re-run `sma4-extract` for its art). World 9 shows its "WORLD 9
 WARP ZONE!" sign and the world numbers over its pipes, and each pipe leads to its world's map (Worlds 2-8), which starts with its "WORLD n" panel;
 maps wider than the screen scroll by half a screen when Mario stands near an edge. World
-2's levels load and can be walked through (the desert's sand floor included), but most of
-their enemies are not ported yet (see `docs/world2.md`). In World 2-1 the Pile Driver
+2's levels load and can be walked through (the desert's sand floor included), with
+all the enemies of 2-1 to 2-5, the sun's desert and the fortress; the pyramid's, the pipeways'
+and the airship's are not ported yet (see `docs/world2.md`). In World 2-1 the Pile Driver
 Micro-Goombas sit among the bricks looking like bricks: with Mario within three tiles
 across, one lifts its brick (the Micro-Goomba's feet show), then hops at him with a thud
 when it lands hard, and rests a while before the next hop. Stomped, or hit by the tail, a
@@ -318,7 +328,11 @@ to and fro across the pools, bobbing up and down, and turn at the ends of their 
 at a wall; touching one hurts, even from above, and a fireball knocks it out. Green
 Paratroopas fly left and right over and through the pools, bobbing as they go; stomp one
 and it walks on as a Koopa. A wooden lift over the first pool waits for Mario, then carries
-him off to the right, speeding up to a steady glide. In a sand dip a red Venus Fire Trap
+him off to the right, speeding up to a steady glide. Running or jumping into the side of a
+wood block bumps it: it slides out a little and back, knocks Mario back and lets out its
+item, a mushroom that walks off the block and drops down the shaft below. A clear of 2-2
+was checked against the ROM in mGBA frame by frame (Mario, the camera and every enemy;
+before a jump Mario is a frame ahead, as everywhere). In a sand dip a red Venus Fire Trap
 rises higher than the green one, watches Mario and spits fire at him, twice each time it
 comes out. World 2-4 (`--level 190`) has every enemy in place.
 In World 2-5 (`--level 18b`) Chain Chomps are chained to wood blocks: one lunges at
@@ -340,9 +354,11 @@ and vanish. Spikes hurt Mario where he
 stands on them (with one foot on safe ground he is spared) and munchers hurt in any
 level; World 2's fortress (`--level 18e`) has its own spikes. Its door near the end (`--level 18e --spawn-col 140 --spawn-row 9`,
 then Up) leads to a room of spiked blocks that come down a little and go back up (its own
-door, back to the fortress, only opens while they are up); they
-stop while Mario shrinks from a hit, and caught under one he is pushed out sideways a
-pixel at a time, as in any level where Mario ends up inside a block. The fortress's Thwomps wait
+door, back to the fortress, only opens while they are up). Landing on their spikes hurts, but right after
+a hit Mario can stand on them and jump off. Caught under one he is pushed out sideways a
+pixel at a time, as in any level where Mario ends up inside a block. Whenever Mario changes
+form (a power-up, or a hit), everything around him stands still until he is done, as on the
+GBA; a hit on Fire or Raccoon Mario stops things for half a second. The fortress's Thwomps wait
 in their alcoves until Mario comes close underneath, then drop, landing with a thud that shakes
 the screen and a puff of dust, rest a moment and climb back up. They only hurt: stomping, fire and
 the tail do nothing to them, but a hammer knocks them out. Its Boos drift after Mario
@@ -461,8 +477,8 @@ gets up and fights harder (crouching and jumping high, then running faster). Thr
 (or five fireballs, or a touch with the star once the fight is on) beat him: he bursts in
 sparks into a ball, which bounces, and the clock stops; touching the ball plays the
 course-clear sequence: about four seconds later "LEVEL CLEARED!" appears, then the line
-"(clock) x 100 = ...", and the clock counts into the score (100 points per ten seconds, 10
-per second; you can still move meanwhile) before the game returns to the map, where the
+"(clock) x 100 = ...", and the clock counts into the score (100 points a
+second; Mario stands still from the touch on) before the game returns to the map, where the
 fortress crumbles to rubble under Mario's card, the map flashes and the fortress's lock opens
 in a puff, clearing the path (`--world 2 --map-at 8,5 --map-return 1` shows it on World 2's
 map). Podoboos,
@@ -479,8 +495,8 @@ palettes. The player (small, big, raccoon) uses frames extracted from your ROM a
 ROM's movement: walk/run/P-speed, acceleration, jump and gravity, and the P-meter.
 
 Status bar: drawn from the ROM's own status-bar map and tiles (extracted from your ROM):
-WORLD, lives (M x n), the clock (300 s in 1-1, one tick per 41 frames; running out costs
-a life), coins (100 give a life) and the score, plus the P-meter at the bottom. Points
+WORLD, lives (M x n), the clock (300 s in 1-1, one tick per 41 frames, a little slower while the
+screen scrolls sideways, as on the GBA; running out costs a life), coins (100 give a life) and the score, plus the P-meter at the bottom. Points
 work as in the ROM: stomp chains 100, 200, 400 ... 8000 then 1-UPs, shell and tail
 knockouts, 50 per coin, 100 per block coin, 1000 per power-up, with the floating
 "100" popups and the zooming "1UP".

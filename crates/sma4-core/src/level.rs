@@ -52,6 +52,10 @@ pub struct Level {
     /// The crushing ceiling's split screen (`crate::crusher`): pixel rows above `.0` show
     /// (and collide as) the level `.1` px higher up.
     pub shift: Option<(i32, i32)>,
+    /// How far below its cell line the fixed floor under `shift`'s split holds the player
+    /// (0x0809EA00 with +0xBE7: y = c + ((y - c) & 0xF0) + 1, c = camera y - 0x20), set
+    /// for the player's probes only.
+    pub fixed_drop: i32,
     /// A P-switch runs (0x03003CF8 != 0): the player's and objects' tile reads swap coins and
     /// bricks (`seen`).
     pswitch: bool,
@@ -105,6 +109,7 @@ impl Level {
             coin_timer: 0,
             coin_hi: 0,
             shift: None,
+            fixed_drop: 0,
             pswitch: false,
         }
     }
@@ -113,6 +118,14 @@ impl Level {
     pub fn offset_at(&self, y: i32) -> i32 {
         match self.shift {
             Some((split, d)) if y < split => d,
+            _ => 0,
+        }
+    }
+
+    /// `fixed_drop` at pixel row `y` (in the fixed floor), else 0.
+    pub fn floor_drop(&self, y: i32) -> i32 {
+        match self.shift {
+            Some((split, _)) if y >= split => self.fixed_drop,
             _ => 0,
         }
     }

@@ -313,6 +313,7 @@ pub fn extract_at(
     let rules = BlockRules {
         bump_behaviour: t.bump_behaviour,
         land_behaviour: t.land_behaviour,
+        side_behaviour: t.side_behaviour,
         result_hi: t.result_hi,
         item_types: t.item_types,
         final_kind: t.final_kind,

@@ -32,6 +32,9 @@ const WALK_MAX: i32 = 0x18;
 /// Grow / shrink animation length (+0x3B = 0x2F) and transformation puff (+0x3E = 0x17).
 pub const MORPH_FRAMES: u8 = 0x2F;
 pub const PUFF_FRAMES: u8 = 0x17;
+/// Frames the game holds after a form request (+0x50) from the Fire or raccoon form
+/// (0x080952F0), counted only while the post-hit timer (+0x3C) runs.
+pub const HIT_HOLD: u8 = 0x20;
 /// The Tanooki's statue (0x080952F0, request 0x20): +0x52 = 0xC0, -1 a frame.
 pub const STATUE_FRAMES: u8 = 0xC0;
 /// A statue in the air falls 7 more a frame (0x08097FE0).
@@ -125,6 +128,7 @@ pub const P_FULL: u8 = 0x7F;
 const P_FILL_FRAMES: u8 = 8;
 const P_DRAIN_FRAMES: u8 = 0x18;
 const P_HOLD_FRAMES: u8 = 0x10;
+const LAND_HOLD_FRAMES: u8 = 0x18;
 /// Raccoon (forms with 0x08173040 bit 0): A in the air sets a 16-frame flutter timer.
 /// While it runs, a falling player glides at 0x10, a flying one rises at 0x18.
 const FLUTTER_FRAMES: u8 = 0x10;
@@ -149,9 +153,11 @@ pub const STAND_STEP: u8 = 2;
 
 /// Collision box width in pixels.
 pub const HITBOX_W: i32 = 12;
+/// The no-slope collision's head and feet probes, from the box's x (frame x + 4, + 0x0B).
+const FEET_PROBES: (i32, i32) = (2, 9);
 /// The ROM's player frame is 16x32 with the feet on its bottom row.
 const FRAME_W: i32 = 16;
-const FRAME_H: i32 = 32;
+pub(crate) const FRAME_H: i32 = 32;
 
 /// Power-up form (player byte +0x37 in the ROM: 0 small, 1 big, 2 fire, 3 raccoon, 4 frog,
 /// 5 tanooki, 6 hammer).
@@ -351,10 +357,13 @@ pub struct Player {
     walk_timer: u8,
     /// P-meter (0x03003C9F) and its step timer (+0x69).
     pub p_meter: u8,
-    p_timer: u8,
+    pub(crate) p_timer: u8,
+    /// +0x6C: after a landing out of a take-off with the meter full (0x080A517C from the
+    /// floor routine), 0x18 frames in which the full meter does not drain.
+    land_hold: u8,
     /// Running at run speed this frame (+0x53) and allowed to take off (+0x1F).
     running: bool,
-    fly_ready: bool,
+    pub(crate) fly_ready: bool,
     /// Flight time left (+0x20); counts down on odd frames.
     pub flight: u16,
     /// Raccoon flutter (+0x39) and tail wag animation (+0x65) timers.
@@ -372,6 +381,28 @@ pub struct Player {
     /// The speed the wall stop took away this frame: the ROM picks the side to probe
     /// (0x0809E528 -> 0x080A1D78) before 0x0809E664 clears it.
     stopped_from: i32,
+    /// The buttons held this frame (0x03003AEA), for the sideways pipe test.
+    held: Buttons,
+    /// This frame's lower side probe read a sideways pipe end on the ground with the way
+    /// into it held (0x0809B598, before the push out): the pipe's direction
+    /// (`pipes::RIGHT` / `pipes::LEFT`). Taken by `Game::step`, which starts the entry.
+    pub(crate) side_pipe: Option<u8>,
+    /// The cell id the lower side probe read (0x03007820 + 0x10).
+    side_id: u8,
+    /// On the ground before this frame's y move.
+    grounded: bool,
+    /// The cells of this frame's side probes (3 upper, then 2 lower), for the blocks that
+    /// bump sideways (0x0809A450 -> 0x0809FC1C).
+    pub(crate) side_cells: [(i32, i32); 2],
+    /// An x speed an object set after this frame's update (the sideways bump's init
+    /// 0x08069E30, Boom Boom's wait 0x0806CFEC): it replaces the next update's, as `object_speed` does for y.
+    pub(crate) object_vx: Option<i32>,
+    /// 0x03007820 + 0x0C, written by the touched ball every frame (0x0806DF60): the next
+    /// step (0x0809588C) has no speed across and no input, and 0x08097ACC shows the
+    /// standing pose 0x0813DEF0[form].
+    pub(crate) stand_still: bool,
+    /// The step it held: for the pose.
+    stood_still: bool,
     /// Tanooki statue timer +0x52 (Down + B as a Tanooki, 0x08097FE0). The port has no
     /// Tanooki suit yet, so nothing sets it; the wand reacts to it (`wand`).
     pub statue: u8,
@@ -382,6 +413,23 @@ pub struct Player {
     /// Enemies stomped since last on the ground (+0x5A), for the score chain; cleared on
     /// landing (0x080A3A5C).
     pub stomp_chain: u16,
+    /// The transformation held the player this frame (0x08094BD8: no update, so the clock,
+    /// the camera and the block probes wait too).
+    pub busy: bool,
+    /// 0x03007820 + 8: frames a hit on a Fire or tail form holds the game (`HIT_HOLD`), set by
+    /// the form request (0x080952F0) and counted while the post-hit timer runs (0x08094780).
+    pub hit_hold: u8,
+    /// The move put off by a hit inside the player's update (`undo_move`).
+    pub put_off: Option<(i32, i32)>,
+    /// How far the crushing ceiling's camera moved this frame, px: the ROM moves him with it
+    /// before the objects run, them after.
+    pub room_step: i32,
+    /// A hit hold asked for: one more update to run on its first frame (`late_update`), and
+    /// the move of that update, for when the hold ends.
+    pub late_hold: bool,
+    late_move: Option<(i32, i32)>,
+    /// That move ran this frame.
+    pub caught_up: bool,
     /// Grow / shrink animation timer (+0x3B): 0x2F, -1 per frame; the player is frozen.
     pub morph: u8,
     /// Smoke puff of a transformation (+0x3E): 0x17, -1 per frame; the player is hidden
@@ -406,6 +454,19 @@ pub struct Player {
     /// The slope pass stopped a rise at a ceiling: the ROM's collision comes after the speed
     /// update, so the stop is applied after the next one (`vertical`).
     bonk: bool,
+    /// The last slope pass found the head against a ceiling (pushed out, or just touching).
+    /// In the water the ROM's collision after this frame's stroke clears the new rise
+    /// (0x0809A7E8: speed byte 0 while rising there; mGBA, World 2-2: a stroke under the
+    /// pool's ceiling right after a push out moves nothing).
+    ceiling_touch: bool,
+    /// +0x72 in a level without slopes: the head hit a solid tile this frame
+    /// (`bump_head`), which a pipe's way in from below needs (0x0809B598).
+    pub(crate) head_bumped: bool,
+    /// `bump_head` sets the speed byte to 1 at the next speed update (dropped when a pipe
+    /// takes the player instead: its way in sets the speed).
+    pub(crate) bump_speed: bool,
+    /// The crushing ceiling's speed down (0x03007848 + 0xBBA negated), which that speed takes.
+    pub ceiling_fall: i32,
     /// How far the last slope pass moved a grounded player to the floor (1/256 px). The
     /// ROM's jump (or stroke) comes before its collision, which then leaves a rising player
     /// where the move put him; the port's collision ran a step earlier, so a take-off takes
@@ -420,6 +481,8 @@ pub struct Player {
     /// The position after the last move, before its collision: what the ROM's next update
     /// probes (it moves, updates, then collides).
     moved: (i32, i32),
+    /// `moved` is this step's (a move ran).
+    moved_now: bool,
     /// The frame counter of this step; the slope pass probes the walls on alternate sides
     /// with it while standing still.
     clock: u32,
@@ -441,6 +504,11 @@ pub struct Player {
     kicking: bool,
     /// Standing on an object (0x030038C5), with its speed byte across; set by the game.
     pub riding: Option<i32>,
+    /// What the lift the player stands on moved him across last frame (1/256 px). The
+    /// ROM's lift sees a jump that starts this frame (0x0806B530 runs after the player's
+    /// speed update): rising, it neither stands him on it nor carries him, so a jump off
+    /// the lift takes the port's carry back (mGBA, 2-2's lift 0x26).
+    pub(crate) lift_carry: i32,
     /// Micro-Goombas riding the player (0x03007820 + 7), set by the game every frame.
     pub stuck: u8,
     /// Fire Flower flash (+0x3F = 0x1F, 0x0806B1E4): the player and the objects stop.
@@ -464,8 +532,14 @@ pub struct Player {
     /// A spike or muncher tile under a probe hurt the player this step (0x0809D91C /
     /// 0x0809DA14); `Game` applies the hit.
     pub spiked: bool,
-    /// The body probe was in a solid cell this frame (+0x104 bit 3, `wedged`).
+    /// The head hit the class's spikes on the way up this step (`move_y`).
+    pub head_spiked: bool,
+    /// The body probe was in a solid cell this frame (+0x104 bit 3, `wedge_push`).
     wedge: bool,
+    /// Wedged on the ground before this step's move: the next update's presses are dropped,
+    /// and a body probe on spikes hurts in it.
+    wedged: bool,
+    wedge_spiked: bool,
     /// A whirlwind's push across (0x03007820 + 10, a speed byte; 0x08060870), added to the
     /// next move (0x080A35A0) and cleared after it (0x0809869C).
     pub wind_push: i8,
@@ -504,7 +578,7 @@ pub struct Player {
     /// (0x0809588C, the swimming handlers) decides on what the ROM sees, the state a step
     /// earlier, and a speed it changes redoes the last move (the ROM's move comes after it).
     now: Option<(i32, i32, bool)>,
-    seen: (i32, i32, bool),
+    pub(crate) seen: (i32, i32, bool),
     /// The camera y as of last frame, set by the game: the draw (0x080A6E0C) leaves the
     /// player's screen y in +0x18 for the next update.
     pub camera_y: i32,
@@ -568,6 +642,17 @@ impl Player {
         self.frame_at(self.x, self.y)
     }
 
+    /// The frame after this step's move, before its collision (`moved`); the frame when
+    /// no move ran.
+    pub fn moved_frame(&self) -> (i32, i32) {
+        if self.moved_now { self.frame_at(self.moved.0, self.moved.1) } else { self.frame() }
+    }
+
+    /// Moved by a pipe instead: `moved_frame` is where he is.
+    pub(crate) fn moved_here(&mut self) {
+        self.moved_now = false;
+    }
+
     /// Puts the frame's top-left at (fx, fy), 1/256 px (the ROM's +0 / +4).
     pub fn set_frame_sub(&mut self, fx: i32, fy: i32) {
         self.x = fx + (FRAME_W / 2 - HITBOX_W / 2) * SUB;
@@ -625,6 +710,7 @@ impl Player {
     /// 0x17, sound 0x4B).
     pub fn leaf(&mut self) {
         if self.form != Form::Raccoon {
+            self.request_hold();
             self.set_form(Form::Raccoon);
             self.puff = PUFF_FRAMES;
             self.sounds.play(sound::PUFF);
@@ -637,6 +723,7 @@ impl Player {
     /// +0x3F = 0x1F; already fire, nothing but the points.
     pub fn fire_flower(&mut self) {
         if self.form != Form::Fire {
+            self.request_hold();
             self.set_form(Form::Fire);
             self.flash = FIRE_FLASH;
             self.sounds.play_all(&sound::POWER_UP);
@@ -693,8 +780,16 @@ impl Player {
         self.morph != 0 || self.puff != 0 || self.flash != 0
     }
 
+    /// 0x080952F0, on a form request: 0x20 frames' hold from the Fire and raccoon forms (2, 3
+    /// and 7), none from the others.
+    fn request_hold(&mut self) {
+        self.hit_hold = if matches!(self.form, Form::Fire | Form::Raccoon) { HIT_HOLD } else { 0 };
+        self.late_hold = self.hit_hold != 0;
+    }
+
     /// Takes a hit. Returns false if the player had no hit points left.
     pub fn hurt(&mut self) -> bool {
+        self.request_hold();
         match self.form {
             Form::Raccoon | Form::Fire => {
                 self.set_form(Form::Big);
@@ -717,24 +812,65 @@ impl Player {
         true
     }
 
+    /// Per-frame timers of the player loop (0x08094780: bytes +0x64..+0x70) and the speed
+    /// dither.
+    pub(crate) fn step_timers(&mut self) {
+        self.p_timer = self.p_timer.saturating_sub(1);
+        self.land_hold = self.land_hold.saturating_sub(1);
+        self.wag = self.wag.saturating_sub(1);
+        self.whip = self.whip.saturating_sub(1);
+        self.throw = self.throw.saturating_sub(1);
+        self.push_timer = self.push_timer.saturating_sub(1);
+        self.step_dither();
+    }
+
     /// Advances one frame. `frame` is the global frame counter. Returns the tile the
     /// head-centre probe hit while moving up, if any.
     pub fn step(&mut self, held: Buttons, pressed: Buttons, map: &Level, frame: u32) -> Option<(i32, i32)> {
         // 0x080A8000: the puff (+0x3E) and the grow / shrink steps (+0x3B) replace the
         // player's update while they run.
+        self.moved_now = false;
         self.skidding = false;
-        if self.flash != 0 {
-            self.flash -= 1;
-            return None;
-        }
-        if self.puff != 0 {
-            self.puff -= 1;
-            return None;
-        }
-        if self.morph != 0 {
+        self.held = held;
+        self.side_pipe = None;
+        self.side_cells = [(-1, -1); 2];
+        // 0x08094780 runs these whatever holds the player (mGBA: 0x03003CED through a shrink).
+        self.step_timers();
+        // 0x08094BD8 asks for the puff and the flash before 0x080A8000 counts them, for the
+        // grow / shrink steps after: the player moves again on the frame those end.
+        self.caught_up = false;
+        let was_busy = self.busy;
+        self.busy = self.flash != 0 || self.puff != 0;
+        self.flash = self.flash.saturating_sub(1);
+        self.puff = self.puff.saturating_sub(1);
+        if !self.busy && self.morph != 0 {
             self.morph -= 1;
+            self.busy = self.morph != 0;
+        }
+        if self.busy {
+            if !was_busy && self.put_off.is_none() {
+                self.late_update(held, pressed, map, frame);
+            }
             return None;
         }
+        // The move a hit inside the update put off (`undo_move`), by the speed it was given.
+        if let Some((dx, dy)) = self.put_off.take() {
+            self.caught_up = true;
+            self.x += dx;
+            self.y += dy;
+            return None;
+        }
+        if let Some((dx, dy)) = self.late_move.take() {
+            self.x += dx;
+            self.y += dy;
+            return None;
+        }
+        self.update(held, pressed, map, frame)
+    }
+
+    /// The player's update while nothing holds him.
+    fn update(&mut self, held: Buttons, pressed: Buttons, map: &Level, frame: u32) -> Option<(i32, i32)> {
+        let lift_carry = std::mem::take(&mut self.lift_carry);
         // 0x080A8000: sky flight: no speed across; the y speed byte is +0x27, which counts
         // up to 0 one a frame. In the ROM the player moves +0x27 + 1 a frame (checked in
         // mGBA: 126, 125, ... / 16 px after +0x27 = 0x80).
@@ -743,12 +879,6 @@ impl Player {
             self.vx = 0;
             self.sky += 1;
         }
-        // Per-frame timers of the player loop (0x08094780: bytes +0x64..+0x70).
-        self.p_timer = self.p_timer.saturating_sub(1);
-        self.wag = self.wag.saturating_sub(1);
-        self.whip = self.whip.saturating_sub(1);
-        self.throw = self.throw.saturating_sub(1);
-        self.push_timer = self.push_timer.saturating_sub(1);
         // 0x080A6E0C: the star runs down on odd frames.
         if self.star != 0 {
             if frame & 1 != 0 {
@@ -760,8 +890,13 @@ impl Player {
                 self.star_flash();
             }
         }
-        self.dither = (self.dither & 0xF0).wrapping_add(0x70);
         self.clock = frame;
+        self.stood_still = std::mem::take(&mut self.stand_still);
+        let (held, pressed) = if self.stood_still { (Buttons::empty(), Buttons::empty()) } else { (held, pressed) };
+        if self.stood_still {
+            self.vx = 0;
+            self.held = held;
+        }
 
         let wall_push = std::mem::take(&mut self.wall_push);
         let last = self.now.replace((self.x, self.y, self.on_ground));
@@ -769,7 +904,8 @@ impl Player {
         self.seen.2 &= !self.took_off;
         let grounded = self.on_ground;
         self.crouch_check(held, map);
-        let wedged = self.wedged(map);
+        let wedged = std::mem::take(&mut self.wedged);
+        self.spiked |= std::mem::take(&mut self.wedge_spiked);
         // The Tanooki's handler (0x08096778 / 0x08096798) first runs the statue
         // (0x08097FE0): while it holds, nothing else moves him.
         if self.form == Form::Tanooki && self.statue_step(held, pressed) {
@@ -784,7 +920,7 @@ impl Player {
         let mut jumped = false;
         self.splash = self.water(held, &mut pressed, map, frame);
         if (vx, vy) != (self.vx, self.vy) {
-            self.x = self.seen.0 + self.vx;
+            self.x = self.seen.0 + self.vx + wall_push as i32 * SUB;
             self.y = self.seen.1 + self.vy;
         }
         if self.in_water {
@@ -810,6 +946,9 @@ impl Player {
             self.vertical(held, pressed);
             // The jump sets the ROM's air flag (+0x35) before the form's handler reads it.
             jumped = standing && !self.on_ground;
+            if jumped && self.riding.is_some() {
+                self.x -= lift_carry;
+            }
             self.land_late();
             self.slide(held);
         }
@@ -872,6 +1011,14 @@ impl Player {
                 speeds.0 = 0;
             }
         }
+        if let Some(vx) = self.object_vx.take() {
+            self.vx = vx;
+            speeds.0 = vx;
+        }
+        if self.wedge_push(map) {
+            speeds.0 = 0;
+        }
+        speeds.1 = if self.wedge { self.vy } else { speeds.1 };
         let moved_by = (self.vx, self.vy);
         self.move_x(map);
         let head_hit = self.move_y(map);
@@ -1046,6 +1193,12 @@ impl Player {
             }
             if !(-SWIM_LIMIT..SWIM_LIMIT).contains(&vy) {
                 vy = if vy < 0 { -SWIM_LIMIT } else { SWIM_LIMIT };
+            }
+            if (std::mem::take(&mut self.bonk) || self.ceiling_touch) && vy < 0 {
+                vy = 0;
+            }
+            if std::mem::take(&mut self.bump_speed) {
+                vy = self.ceiling_fall.max(1);
             }
         }
         self.vy = vy * UNIT;
@@ -1282,16 +1435,33 @@ impl Player {
                 self.fly_ready = false;
                 self.flight = FLIGHT_TIME;
             }
+            if self.p_meter == P_FULL {
+                self.land_hold = 0;
+            }
         }
         if ground || (landed && self.on_ground) {
-            if !self.is_raccoon() {
+            // Landing ends the take-off's flight timer (+0x20) but for the raccoon; the
+            // meter stays full (mGBA, 0x18F: small Mario's +0x20 0 on landing, 0x03003C9F
+            // still 0x7F).
+            // 0x080A517C: a landing with the take-off's timer running and the meter full
+            // holds the meter 0x18 frames (mGBA, 0x18F: +0x6C 0x17, 0x16, ... after the
+            // landing, 0x03003C9F 0x7F until the next jump).
+            if self.flight != 0 && self.p_meter == P_FULL && self.land_hold == 0 {
+                self.land_hold = LAND_HOLD_FRAMES;
+            }
+            // 0x08096F9C on the ground: the timer ends there (0x08173040[form] bit 0 clear),
+            // the raccoon's only once that hold is over.
+            if !self.is_raccoon() || self.land_hold == 0 {
                 self.flight = 0;
             }
             self.vy = vy * UNIT;
             return;
         }
         let g = if vy < HOLD_ABOVE && held.contains(Buttons::A) { GRAVITY_HOLD } else { GRAVITY };
-        vy += g;
+        // The ROM's move clamps the fall to 0x40 and 0x08096F9C adds gravity after it, so
+        // the byte reads 0x40 + 5 at full fall (mGBA, World 2-2: 60, 65, 69, 69, ...); the
+        // port's move clamps it (`move_y`).
+        vy = vy.min(MAX_FALL) + g;
         self.flutter = self.flutter.saturating_sub(1);
         if self.is_raccoon() && pressed.contains(Buttons::A) {
             self.flutter = FLUTTER_FRAMES;
@@ -1311,7 +1481,10 @@ impl Player {
         if std::mem::take(&mut self.bonk) && vy < 0 {
             vy = 0;
         }
-        self.vy = vy.min(MAX_FALL) * UNIT;
+        if std::mem::take(&mut self.bump_speed) {
+            vy = self.ceiling_fall.max(1);
+        }
+        self.vy = vy * UNIT;
     }
 
     /// Raccoon extras: tail wag (0x080981C4), speed limit while flying or gliding, tail
@@ -1325,9 +1498,10 @@ impl Player {
                     self.sounds.play(sound::TAIL);
                 }
             }
-            // While flying or fluttering, speed above walking speed bleeds off by 1.
+            // While flying or fluttering (a jump's own press flutters too, +0x39), speed from
+            // walking speed up (0x08172C82) bleeds off by 1.
             let speed = self.vx / UNIT;
-            if (self.flight != 0 || self.flutter != 0) && speed.abs() > WALK_MAX {
+            if (self.flight != 0 || self.flutter != 0) && speed.abs() >= WALK_MAX {
                 self.vx -= speed.signum() * UNIT;
             }
         }
@@ -1340,19 +1514,22 @@ impl Player {
         }
     }
 
-    /// 0x0809F9A0.
+    /// 0x0809F9A0. A full meter while running sets the hold timer on every frame, not
+    /// only once the timer is out (mGBA, 0x18E: +0x69 reads 0x0F all through a full-speed
+    /// run, so the meter stays full for 0x10 frames after it).
     fn update_p_meter(&mut self, frame: u32) {
         if self.flight != 0 {
             if frame & 1 != 0 {
                 self.flight -= 1;
-                if self.flight == 0 {
+                if self.flight == 0 && self.land_hold == 0 {
                     self.p_meter = 0;
                 }
             }
+        } else if self.p_meter == P_FULL && self.land_hold != 0 {
+        } else if self.p_meter == P_FULL && self.running {
+            self.p_timer = P_HOLD_FRAMES;
         } else if self.p_timer == 0 {
-            if self.p_meter == P_FULL && self.running {
-                self.p_timer = P_HOLD_FRAMES;
-            } else if self.running {
+            if self.running {
                 self.p_meter = (self.p_meter << 1 | 1) & P_FULL;
                 self.p_timer = P_FILL_FRAMES;
             } else {
@@ -1425,6 +1602,10 @@ impl Player {
             return p;
         }
         if self.puff == 0 && self.morph == 0 && !self.in_water {
+            // 0x08097ACC, last of all (in the air too).
+            if self.stood_still {
+                return if self.carrying { Pose::Hold(0) } else { Pose::Walk(0) };
+            }
             // 0x08097ACC: the kick pose last, over everything else; before it the shell's
             // poses (0x0809EEB4) replace the walking, running and jumping ones.
             if self.kicking {
@@ -1573,7 +1754,12 @@ impl Player {
         if !self.on_ground {
             return;
         }
-        self.set_uphill();
+        // Only the tile collision's landing writes 0x03003CE4 (0x0809A7E8): standing on an
+        // object keeps the last one (mGBA, 2-2: jumping off an uphill slope onto the lift
+        // 0x26, the speed runs down to the uphill target 0x16 there).
+        if self.riding.is_none() {
+            self.set_uphill();
+        }
         let (p, mut s) = (self.push, self.slide);
         let against = s != 0 && (if s < 0 { -p } else { p }) < 0;
         if !against {
@@ -1593,7 +1779,8 @@ impl Player {
     }
 
     /// 0x03003CE4, for the next frame's speed: the push against the motion (a speed of 0
-    /// counts as rightward). Set only on landing: a jump keeps it.
+    /// counts as rightward). Set only on landing on tiles: a jump, or standing on an
+    /// object, keeps it.
     fn set_uphill(&mut self) {
         self.uphill = self.push != 0 && (self.push < 0) != (self.vx < 0);
     }
@@ -1631,6 +1818,59 @@ impl Player {
             self.crouch = crouch;
             self.y += (h - self.height()) * SUB;
         }
+    }
+
+    /// Back to where this step started (`now`): a hit from the tile handlers stops the
+    /// player before the port's move. Returns whether he stood on the ground there.
+    /// Puts the player back at the x the ROM sees this frame (`seen`): its move of this
+    /// frame, the port's of the last step, not taken.
+    pub(crate) fn back_to_seen_x(&mut self) {
+        self.x = self.seen.0;
+    }
+
+    /// The update the ROM still ran in the frame of a hit or a change of form that holds him
+    /// (`late_hold`, `busy`; the port's moves are one ahead of its speeds): the speeds change now, by that frame's
+    /// input and dither, and the move comes when the hold ends (mGBA, 0x18F: Fire Mario
+    /// landing on the spiked blocks, Raccoon Mario running into an enemy, Big Mario hit in
+    /// the air: 0x20 and 3 when he moves on).
+    pub(crate) fn late_update(&mut self, held: Buttons, pressed: Buttons, map: &Level, frame: u32) {
+        self.late_hold = false;
+        let (x, y) = (self.x, self.y);
+        self.update(held, pressed, map, frame);
+        self.late_move = Some((self.x - x, self.y - y));
+        (self.x, self.y) = (x, y);
+    }
+
+    /// The frame's top left before this step's move, where 0x0809588C has the player, and
+    /// whether he stood there.
+    pub fn seen_frame(&self) -> ((i32, i32), bool) {
+        (self.frame_at(self.seen.0, self.seen.1), self.seen.2)
+    }
+
+    /// Back to where this step's move began (`height`: his height then), the move put off
+    /// until a change of form ends; moving blocks had just `carried` him and will again.
+    /// Returns whether he stood there.
+    pub(crate) fn undo_move(&mut self, height: i32, carried: i32) -> bool {
+        let Some((x, y, ground)) = self.now else { return false };
+        let y = y + (height - self.height()) * SUB - carried;
+        if self.transforming() {
+            self.put_off = Some((self.x - x, self.y - y - carried));
+        }
+        (self.x, self.y) = (x, y);
+        ground
+    }
+
+    /// Sets the walk cycle's step (a scripted walk, such as into a sideways pipe).
+    /// The speed dither 0x03003CED steps (+0x70) in every frame the player's main runs,
+    /// a pipe's way in or out included (checked in mGBA, World 2-2's end pipe: it steps
+    /// through the walk in and the way out, and holds only while the area switches).
+    pub(crate) fn step_dither(&mut self) {
+        self.dither = (self.dither & 0xF0).wrapping_add(0x70);
+    }
+
+    pub(crate) fn set_walk_step(&mut self, step: u8) {
+        self.walk_step = step & 3;
+        self.on_ground = true;
     }
 
     /// 0x08097800: advance the walk cycle at a speed-dependent rate; standing still with
@@ -1705,11 +1945,13 @@ impl Player {
     fn side_walls(&mut self, map: &Level) {
         let fx = self.frame_x_sub();
         let fy = self.y + (self.height() - FRAME_H) * SUB;
-        // 0x0809E664 does nothing while the player is wedged (+0x104 bit 3, `wedged`).
+        // 0x0809E664 does nothing while the player is wedged (+0x104 bit 3, `wedge_push`).
         if self.wedge {
             return;
         }
-        if let Some(side) = self.wall_probe(map, fx, fy) {
+        let side = self.wall_probe(map, fx, fy);
+        self.enters_side_pipe(fx);
+        if let Some(side) = side {
             self.x += self.push_out(fx, side, false) - fx;
         }
     }
@@ -1725,7 +1967,9 @@ impl Player {
     /// (1 right, -1 left) when either probe is in a solid cell.
     fn wall_probe(&mut self, map: &Level, fx: i32, fy: i32) -> Option<i8> {
         let vx = if self.vx == 0 { std::mem::take(&mut self.stopped_from) } else { self.vx };
-        let right = vx > 0 || (vx == 0 && self.clock & 1 != 0);
+        // The ROM's collision runs after its move, which is this step's in the next frame: that
+        // frame's counter (mGBA, 0x18F: pushed out by the blocks coming down beside him).
+        let right = vx > 0 || (vx == 0 && self.clock & 1 == 0);
         let small = self.small_box();
         let (dx, upper, lower) = if map.has_slopes() {
             (if right { 0xD } else { 3 }, if small { 0x17 } else { 0xC }, 0x18)
@@ -1746,7 +1990,34 @@ impl Player {
             let y = (fy.div_euclid(SUB) + dy).min(bottom);
             map.at(x.div_euclid(TILE_PX), map.row_at(y)) == TileKind::Solid
         };
+        let (x, y) = (fx.div_euclid(SUB) + dx, (fy.div_euclid(SUB) + lower).min(bottom));
+        self.side_id = map.collision_id(x.div_euclid(TILE_PX), map.row_at(y)).unwrap_or(0);
+        let upper_y = (fy.div_euclid(SUB) + upper).min(bottom);
+        self.side_cells = [(x.div_euclid(TILE_PX), map.row_at(upper_y)), (x.div_euclid(TILE_PX), map.row_at(y))];
         (wall(upper) || wall(lower)).then_some(if right { 1 } else { -1 })
+    }
+
+    /// 0x0809B598, run by the collision after the side probes and before the push out: on
+    /// the ground (+0x35 = 0), the lower side probe (+0x10) on a sideways pipe end 0xB5, and
+    /// the way in held, picked by the frame x's pixel: right (0x08172E55[0] = R) in a cell's
+    /// left half, left (L) in its right half. The push out still follows, and then the
+    /// entry clears the x fraction (checked in mGBA, World 2-2's end pipe: running in at
+    /// speed 35, the frame moves to x 0x7C44, is pushed to 0x7C34 and the entry +0x4A is
+    /// set that frame with x 0x7C300). Which side was probed is not checked, as in the ROM.
+    fn enters_side_pipe(&mut self, fx: i32) -> bool {
+        if !self.grounded || self.side_id != crate::pipes::SIDE_PIPE {
+            return false;
+        }
+        let (dir, key) = if fx.div_euclid(SUB) & 0xF < 8 {
+            (crate::pipes::RIGHT, Buttons::RIGHT)
+        } else {
+            (crate::pipes::LEFT, Buttons::LEFT)
+        };
+        if !self.held.contains(key) {
+            return false;
+        }
+        self.side_pipe = Some(dir);
+        true
     }
 
     /// 0x0809E664's push out of a wall: 1 px a frame away from the side probed until the
@@ -1790,7 +2061,7 @@ impl Player {
     fn wall_stop(&mut self, dir: i8) {
         self.stopped_from = 0;
         if dir != 0 && (dir < 0) == (self.vx >= 0) {
-            self.stopped_from = self.vx;
+            self.stopped_from = if self.in_water { 0 } else { self.vx };
             self.vx = 0;
             self.slide = 0;
         }
@@ -1801,20 +2072,60 @@ impl Player {
         self.x + (HITBOX_W / 2 - FRAME_W / 2) * SUB
     }
 
+    /// 0x0809E898 (no slopes), the head against a solid tile on the way up: +0x72 set and
+    /// the speed byte 1 (the negated speed of the crushing ceiling 0x03007848 + 0xBBA when
+    /// it is negative, `ceiling_fall`: 0x080A2DB4), the position left where the move put it, inside the
+    /// tile (checked in mGBA, World 2's 0x18E: small Mario rising at -4 px stops with the
+    /// frame at y 0x11D under a block whose bottom is 0x130, speed 1, then 6, 11, ...).
+    ///
+    /// The ROM's collision comes after its speed update, so the port, whose speed update
+    /// comes first, sets the 1 at the next one (`bump_speed`; mGBA, whole run of 0x18E:
+    /// the move after the bump is 1/16 px, then the speed is 6).
+    pub(crate) fn bump_head(&mut self) {
+        self.bump_speed = true;
+        self.head_bumped = true;
+    }
+
+    /// The ROM's collision on the way out's still last frame (no slopes): feet that the
+    /// slide left inside a solid tile stand on it (mGBA, 0x18E: out of the transit pipe at
+    /// frame y 0x70.80, on the block at 0x70 that frame).
+    pub(crate) fn settle_on_floor(&mut self, map: &Level) {
+        if map.has_slopes() {
+            return;
+        }
+        let (px, py) = self.px();
+        let h = self.height();
+        let ty = map.row_at(py + h);
+        let top = map.row_top(ty, py + h);
+        let cols = tile_span(px + FEET_PROBES.0, FEET_PROBES.1 - FEET_PROBES.0 + 1);
+        if self.y + h * SUB > top * SUB && cols.into_iter().any(|tx| map.at(tx, ty) == TileKind::Solid) {
+            self.land(top);
+        }
+    }
+
     fn move_y(&mut self, map: &Level) -> Option<(i32, i32)> {
         let h = self.height();
         let old_bottom = self.y.div_euclid(SUB) + h;
-        self.y += self.vy;
-        let (px, py) = self.px();
-        let cols = tile_span(px, HITBOX_W);
+        self.y += self.vy.min(MAX_FALL * UNIT);
+        let py = self.px().1;
         let grounded = self.on_ground;
+        self.grounded = grounded;
         self.on_ground = false;
         self.push = 0;
+        self.ceiling_touch = false;
+        self.head_bumped = false;
         self.moved = (self.x, self.y);
+        self.moved_now = true;
         if map.has_slopes() {
             return self.slope_pass(map, grounded);
         }
         self.side_walls(map);
+        // 0x0809A190: the wall push-out (0x0809E664) comes before the head and feet probes
+        // (0x0809E898 / 0x0809EA00), at frame x + 4 and + 0x0B (the box's x + 2 and + 9;
+        // mGBA, whole run of 0x18E: small Mario walking right off a ledge falls with the
+        // frame at x + 4 past it, and jumping into a wall does not bump the ceiling there).
+        let px = self.px().0;
+        let cols = tile_span(px + FEET_PROBES.0, FEET_PROBES.1 - FEET_PROBES.0 + 1);
         if self.vy >= 0 {
             let ty = map.row_at(py + h);
             let top = map.row_top(ty, py + h);
@@ -1825,12 +2136,11 @@ impl Player {
                 TileKind::Empty => false,
             });
             if lands && py + h >= top {
-                self.land(top);
+                self.land(top + map.floor_drop(py + h));
             }
             None
         } else {
             let ty = map.row_at(py);
-            let below = map.row_top(ty + 1, py);
             // Hidden blocks (World 1-5's 0x46): passable tiles with a bump behaviour stop
             // the head-centre probe from below only (checked in mGBA: the head turns there
             // and the tile becomes 0x71).
@@ -1841,13 +2151,19 @@ impl Player {
                     m < 0x100 && map.rules.bump_behaviour[m as usize] != sma4_assets::BlockRules::NOT_BUMPABLE
                 })
             {
-                self.y = below * SUB;
-                self.vy = 0;
+                self.bump_head();
                 return Some((centre_tx, ty));
             }
             if cols.clone().any(|tx| map.at(tx, ty) == TileKind::Solid) {
-                self.y = below * SUB;
-                self.vy = 0;
+                // 0x0809D91C reads the collision's last probes: rising, the head's. On the
+                // class's spikes they hurt and clear the speed (mGBA, 0x18F: small Mario
+                // jumping into the spiked blocks' 0x7D stops with speed 0 and dies).
+                if cols.clone().any(|tx| map.collision_id(tx, ty).is_some_and(|id| map.is_spike(id))) {
+                    self.vy = 0;
+                    self.head_spiked = true;
+                    return None;
+                }
+                self.bump_head();
                 // The ROM's head-centre probe (probe 1) decides which block was hit.
                 return (map.at(centre_tx, ty) == TileKind::Solid).then_some((centre_tx, ty));
             }
@@ -1939,7 +2255,8 @@ impl Player {
 
     /// 0x0809588C, after the crouch: the body probe (0x08099FB8 at the frame + (8, 0x14), or
     /// at (8, 0x0A) for a big player not crouching) in a solid id (at or above the quadrant's
-    /// solid threshold 0x030037D6), at the position the ROM has before its move (`seen`):
+    /// solid threshold 0x030037D6), at the position before the move, which in the port's step
+    /// comes after the speed update:
     /// * On the ground (+0x35 clear), out of the water (+0x4C): speed across 0 (+0x1C), this
     ///   frame's presses dropped (0x03003AEC = 0), the frame 1 px right, then 0x0809D9D0: the
     ///   probe on the class's spikes hurts (`spiked`). (With +0x103 bit 3 and a second-plane
@@ -1952,32 +2269,28 @@ impl Player {
     ///
     /// The crushing ceiling's blocks coming down on Mario push him out sideways this way
     /// (checked in mGBA, World 2's 0x18F). True when wedged on the ground.
-    fn wedged(&mut self, map: &Level) -> bool {
-        let (sx, sy, ground) = self.seen;
-        let (fx, fy) = self.frame_at(sx, sy);
+    fn wedge_push(&mut self, map: &Level) -> bool {
+        let (fx, fy) = self.frame_at(self.x, self.y);
         let dy = if self.form != Form::Small && !self.crouch { 0x0A } else { 0x14 };
         let (tx, ty) = ((fx + 8).div_euclid(TILE_PX), map.row_at(fy + dy));
         self.wedge = map.at(tx, ty) == TileKind::Solid;
         if !self.wedge {
             return false;
         }
-        let on_ground = ground && !self.in_water;
-        if on_ground {
+        self.wedged = self.on_ground && !self.in_water;
+        if self.wedged {
             self.vx = 0;
-            // The ROM pushes its position (`seen`); the port's runs a move ahead of it.
             self.x += SUB;
-            if map.collision_id(tx, ty).is_some_and(|id| map.is_spike(id)) {
-                self.spiked = true;
-            }
+            self.wedge_spiked = map.collision_id(tx, ty).is_some_and(|id| map.is_spike(id));
         }
         if self.vy < UNIT {
             self.vy = 4 * UNIT;
         }
-        if !ground {
+        if !self.on_ground {
             let down = if map.shift.is_some() { 1 } else { (0x10 - ((fy + dy) & 0xF)).min(5) };
             self.y += down * SUB;
         }
-        on_ground
+        self.wedged
     }
 
     /// The frame where 0x0809B598's tile handlers probe: the position the ROM has just moved
@@ -2005,9 +2318,8 @@ impl Player {
     /// which ends the chain (quicksand is not looked at).
     ///
     /// * 0x0809D91C, the feet on the class's spikes (`Level::is_spike`, 0x08172E1A[class]):
-    ///   a foot on them hurts unless the player is not rising (+0x1D >= 0) and the other
-    ///   foot stands on something that is not spikes (an id at or above the quadrant's top
-    ///   threshold, 0x030037D2). Rising, the speed is then cleared.
+    ///   a foot on them hurts unless the other foot stands on something that is not spikes
+    ///   (an id at or above the quadrant's top threshold, 0x030037D2).
     /// * 0x0809DA14: any of the four probes on the class's hurt tile (0x08172E36[class]) or
     ///   the muncher 0x66 hurts.
     ///
@@ -2015,27 +2327,21 @@ impl Player {
     fn tile_hazards(&mut self, map: &Level) -> bool {
         let ids = self.tile_probes(map);
         let feet = [ids[0], ids[1]];
-        let spikes = (0..2).rev().any(|i| {
-            let Some(id) = feet[i] else { return false };
-            if !map.is_spike(id) {
-                return false;
-            }
-            if self.vy >= 0 {
-                let other = feet[i ^ 1];
-                if other.is_some_and(|o| o >= map.solidity.top[(o >> 6) as usize] && !map.is_spike(o)) {
-                    return false;
-                }
-            }
-            true
-        });
-        if spikes {
-            if self.vy < 0 {
-                self.vy = 0;
-            }
-            return true;
-        }
         let hurt = map.hurt_tile();
-        ids.iter().any(|id| id.is_some_and(|id| id == hurt || id == MUNCHER))
+        let hurts = |id: u8| id == hurt || id == MUNCHER;
+        // Rising, the collision's first two probes are the head's, (8, 0x10) small and (8, 6)
+        // big, not the feet's: he can jump off spikes while they can't hurt him (mGBA, 0x18F,
+        // after a shrink on the blocks). The spikes over his head are `head_spiked`'s.
+        if self.vy < 0 {
+            let (fx, fy) = self.probe_frame();
+            let dy = if self.small_box() { 0x10 } else { 6 };
+            let head = map.collision_id((fx + 8).div_euclid(TILE_PX), map.row_at(fy + dy));
+            return [head, ids[2], ids[3]].into_iter().flatten().any(hurts);
+        }
+        (0..2).any(|i| {
+            feet[i].is_some_and(|id| map.is_spike(id))
+                && !feet[i ^ 1].is_some_and(|o| o >= map.solidity.top[(o >> 6) as usize] && !map.is_spike(o))
+        }) || ids.into_iter().flatten().any(hurts)
     }
 
     /// Quicksand, 0x0809E230 (classes 2 and 13, 0x03003CF1; the last of 0x0809B598's tile
@@ -2175,8 +2481,10 @@ impl Player {
             }
         }
         let line = |fy: i32, to: i32| (fy & !(0xF * SUB)) + to * SUB;
-        // Where a rising player would be left (see `floor_snap`).
-        let mut air_y = self.y;
+        // Where a rising player would be left (see `floor_snap`): the ROM moved by the
+        // last frame's speed, 0 on the ground, not by this update's gravity (mGBA, World
+        // 2-2: a jump from an uphill slope at 0x6FC30 leaves from y 0x14B00).
+        let mut air_y = if grounded { self.y - self.vy.min(MAX_FALL * UNIT) } else { self.y };
         if SLOPE_FILL.contains(&feet) {
             fy = line(fy, -1);
             feet = shape_at(fx, fy, 0x20, 8);
@@ -2193,6 +2501,7 @@ impl Player {
                 head = shape_at(fx, fy, 0x12, 8);
             }
         }
+        self.enters_side_pipe(fx);
         if let Some(side) = walls.filter(|_| !self.wedge) {
             fx = self.push_out(fx, side, true);
         }
@@ -2216,7 +2525,17 @@ impl Player {
         if !grounded && px(fy) & 0xF < floor {
             return None;
         }
-        if (self.slide == 0 && self.vy < 0) || (!grounded && self.vy < -0x1C * UNIT) {
+        // The ROM's collision runs after the next speed update. A rise at -5 or slower ends
+        // there whatever the input (gravity 5 from `HOLD_ABOVE` up), so it lands now, as
+        // the ROM does then (mGBA, World 2-2: up a hill at vy -5, y 0x13F00 a frame before
+        // the late landing put it there); raccoon flight can still lift again.
+        let vy = self.vy / UNIT;
+        let rise_ends = vy >= HOLD_ABOVE
+            && vy + GRAVITY >= 0
+            && !self.in_water
+            && self.form != Form::Frog
+            && (!self.is_raccoon() || self.flight == 0);
+        if (self.slide == 0 && self.vy < 0 && !rise_ends) || (!grounded && self.vy < -0x1C * UNIT) {
             if !grounded {
                 self.late_landing = Some((floor_y, map.slope_push(feet)));
             }
@@ -2262,13 +2581,12 @@ impl Player {
         if ceiling < at {
             return None;
         }
+        self.ceiling_touch = true;
         let rising = self.vy < 0;
         if rising {
-            if self.in_water {
-                self.vy = 0;
-            } else {
-                self.bonk = true;
-            }
+            // In the water too the stop comes after the next update (mGBA, World 2-2: the
+            // speed byte reads -29 on the push-out frame, 0 the next).
+            self.bonk = true;
         }
         self.y += (ceiling - at) * SUB;
         // The block under the head-centre probe takes the bump.
@@ -2674,7 +2992,8 @@ mod tests {
         s.p.y = 0;
         s.p.on_ground = false;
         s.run(Buttons::empty(), 20);
-        assert_eq!(s.p.vy, MAX_FALL * UNIT, "plain fall");
+        // The byte reads 0x40 + gravity at full fall; the move goes 0x40.
+        assert_eq!(s.p.vy, (MAX_FALL + GRAVITY) * UNIT, "plain fall");
         s.p.y = 0;
         for _ in 0..4 {
             s.run(Buttons::A, 1);
@@ -2701,9 +3020,11 @@ mod tests {
         }
         assert!(ground - s.p.px().1 > 80, "climbed {} px", ground - s.p.px().1);
         assert!(matches!(s.p.pose(), Pose::FlyUp(_) | Pose::FlyDown(_)));
-        // Flight time runs out after 0x80 odd frames; the P-meter empties.
+        // Down on the ground the timer ends once the landing's hold (+0x6C, 0x18 frames)
+        // is over, and the meter drains from there.
         s.run(Buttons::empty(), 2 * FLIGHT_TIME as u32);
-        assert_eq!((s.p.flight, s.p.p_meter), (0, 0));
+        assert_eq!(s.p.flight, 0);
+        assert!(s.p.p_meter < P_FULL);
     }
 
     #[test]
@@ -2730,10 +3051,13 @@ mod tests {
                     steps.push(i);
                 }
             }
+            assert_eq!((s.p.x, s.p.y), (x, y), "frozen meanwhile");
             s.run(Buttons::RIGHT | Buttons::A, 1);
         }
         assert_eq!(steps, (0..12).rev().collect::<Vec<u8>>(), "growing plays 0x0813DE2F backwards");
-        assert_eq!((s.p.x, s.p.y), (x, y), "frozen meanwhile");
+        // The update of the frame he grew on still counts, its move when he is through.
+        assert_eq!((s.p.x - x, s.p.vx, s.p.vy < 0), (UNIT, UNIT, true));
+        s.run(Buttons::empty(), 120);
         // A hit plays it forwards while small.
         assert!(s.p.hurt());
         assert_eq!((s.p.form, s.p.pose()), (Form::Small, Pose::Morph(0)));
@@ -2753,7 +3077,8 @@ mod tests {
     fn tail_whip_hits_on_four_frames_and_turns_around() {
         let mut s = Sim::new(floor(), 64);
         s.p.leaf();
-        s.run(Buttons::empty(), PUFF_FRAMES as u32);
+        // The puff, then the move put off from its first frame.
+        s.run(Buttons::empty(), PUFF_FRAMES as u32 + 1);
         s.p.facing_left = false;
         let mut boxes = 0;
         let mut blocks = 0;
@@ -3078,8 +3403,8 @@ mod tests {
         // Feet at fx + 4 (column 3, ground) and fx + 0xB (column 4, spikes).
         assert!(!standing(0x38, 0).tile_hazards(&map), "one foot on the ground, not rising");
         let mut p = standing(0x38, -0x20);
-        assert!(p.tile_hazards(&map), "rising, the spikes hurt");
-        assert_eq!(p.vy, 0, "and the speed is cleared");
+        assert!(!p.tile_hazards(&map), "rising, the first two probes are the head's");
+        assert_eq!(p.vy, -0x20, "so he can jump off them");
         // World 1's fortress spikes (class 1, 0xE3) are just ground here; class 0 has none.
         assert!(!standing(0x60, 0).tile_hazards(&split_floor(0x53, 0x7E, 1)));
         assert!(!standing(0x60, 0).tile_hazards(&split_floor(0x53, 0x7E, 0)));
@@ -3108,18 +3433,52 @@ mod tests {
         map.set(6, 4, 0x53);
         let mut s = Sim { p: standing(0x60, 0), map, frame: 0, held: Buttons::empty() };
         s.p.on_ground = true;
-        let mut xs = vec![];
-        for _ in 0..10 {
+        s.run(Buttons::empty(), 1);
+        let mut xs = vec![s.p.frame().0];
+        for _ in 0..7 {
             s.run(Buttons::A, 1);
             xs.push(s.p.frame().0);
             assert!(s.p.on_ground, "presses are dropped: no jump");
         }
-        // 1 px a frame (no wall push-out on top, +0x104 bit 3), the probe at the ROM's
-        // position a move behind.
-        assert_eq!(xs, (0x61..=0x6A).collect::<Vec<_>>());
+        // 1 px a frame (no wall push-out on top, +0x104 bit 3) until the probe is out.
+        assert_eq!(xs, (0x61..=0x68).collect::<Vec<_>>());
         // Then the left side probe (frame + 3) pushes out to the cell edge, as in mGBA at
         // 0x18F (stopping at 0x7D there).
         s.run(Buttons::empty(), 20);
         assert_eq!(s.p.frame().0, 0x6D);
+    }
+
+    /// 0x0809E40C: rising, the first two probes are the head's.
+    #[test]
+    fn a_player_who_cannot_be_hurt_jumps_off_spikes() {
+        let mut s = Sim { p: standing(0x60, 0), map: split_floor(0x7E, 0x7E, 8), frame: 0, held: Buttons::empty() };
+        s.run(Buttons::empty(), 5);
+        assert!(s.p.on_ground && s.p.spiked);
+        s.run(Buttons::A, 2);
+        assert!(!s.p.on_ground && s.p.vy < 0);
+    }
+
+    /// 0x080A2DB4: a head bump sets speed 1, or the crushing ceiling's own speed down.
+    #[test]
+    fn a_head_bump_takes_the_speed_of_the_ceiling_coming_down() {
+        for (fall, speed) in [(0, 1), (3, 3)] {
+            let mut p = standing(0x60, -0x20 * UNIT);
+            p.on_ground = false;
+            p.ceiling_fall = fall;
+            p.bump_head();
+            p.vertical(Buttons::empty(), Buttons::empty());
+            assert_eq!(p.vy, speed * UNIT);
+        }
+    }
+
+    /// 0x080981C4: +0x39, set by the jump's own press, bleeds off speed from 0x18 up.
+    #[test]
+    fn a_raccoon_jump_holds_walking_speed_at_0x17() {
+        let mut s = Sim::new(floor(), 16);
+        s.p.set_form(Form::Raccoon);
+        s.run(Buttons::empty(), 60);
+        s.run(Buttons::RIGHT, 40);
+        s.run(Buttons::RIGHT | Buttons::A, 6);
+        assert_eq!(s.p.vx, 0x17 * UNIT);
     }
 }

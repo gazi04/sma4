@@ -24,7 +24,7 @@ pub use ending::*;
 pub const METATILE: u32 = 16;
 pub const DEFAULT_DIR: &str = "assets/extracted";
 
-const LEVEL_MAGIC: &[u8; 8] = b"SMA4LV1A";
+const LEVEL_MAGIC: &[u8; 8] = b"SMA4LV1B";
 /// A level's other enemy list (`LevelAsset::write_enemy_list`).
 const ENEMY_LIST_MAGIC: &[u8; 8] = b"SMA4EL01";
 
@@ -251,6 +251,9 @@ pub struct BlockRules {
     /// Per low-layer metatile id: behaviour when the feet probe (probe 0) stands on it
     /// (note blocks), or `NOT_BUMPABLE`.
     pub land_behaviour: [u8; 256],
+    /// Per low-layer metatile id: behaviour when a side probe (2 or 3) meets it (the wood
+    /// blocks 0x72..0x75 bump sideways), or `NOT_BUMPABLE`.
+    pub side_behaviour: [u8; 256],
     /// Per metatile id: high nibble of the hit result (selects the final tile kind).
     pub result_hi: [u8; 256],
     /// Object type spawned for a hit result's low nibble (0 = none).
@@ -265,11 +268,12 @@ pub struct BlockRules {
 
 impl BlockRules {
     pub const NOT_BUMPABLE: u8 = 0xFF;
-    const BYTES: usize = 256 + 256 + 256 + 32 + 16 + 64 + 11;
+    const BYTES: usize = 256 + 256 + 256 + 256 + 32 + 16 + 64 + 11;
 
     fn write(&self, out: &mut Vec<u8>) {
         out.extend_from_slice(&self.bump_behaviour);
         out.extend_from_slice(&self.land_behaviour);
+        out.extend_from_slice(&self.side_behaviour);
         out.extend_from_slice(&self.result_hi);
         self.item_types.iter().for_each(|v| out.extend_from_slice(&v.to_le_bytes()));
         out.extend_from_slice(&self.final_kind);
@@ -288,6 +292,7 @@ impl BlockRules {
         Self {
             bump_behaviour: take(256).try_into().unwrap(),
             land_behaviour: take(256).try_into().unwrap(),
+            side_behaviour: take(256).try_into().unwrap(),
             result_hi: take(256).try_into().unwrap(),
             item_types: u16s(take(32)).try_into().unwrap(),
             final_kind: take(16).try_into().unwrap(),
@@ -302,6 +307,7 @@ impl Default for BlockRules {
         Self {
             bump_behaviour: [Self::NOT_BUMPABLE; 256],
             land_behaviour: [Self::NOT_BUMPABLE; 256],
+            side_behaviour: [Self::NOT_BUMPABLE; 256],
             result_hi: [0; 256],
             item_types: [0; 16],
             final_kind: [0; 16],
@@ -1815,6 +1821,27 @@ pub struct EndRoom {
 pub const END_ROOM_ARRIVAL: (u16, u16) = (0x28, 0x180);
 pub const END_ROOM_CAMERA_Y: u16 = 0xF0;
 pub const WORLDS: usize = 8;
+
+/// Which world's map each extracted level belongs to (0 = World 1): the map's course levels
+/// and battle arenas, then the areas their pipes and doors lead to. u16 id, u8 world each.
+pub fn level_worlds_path(dir: &Path) -> PathBuf {
+    dir.join("levels").join("worlds.bin")
+}
+
+pub fn write_level_worlds(dir: &Path, worlds: &[(u16, u8)]) -> Result<()> {
+    let mut out = Vec::new();
+    for &(id, w) in worlds {
+        out.extend_from_slice(&id.to_le_bytes());
+        out.push(w);
+    }
+    write(&level_worlds_path(dir), &out)
+}
+
+/// The world of `level` (`write_level_worlds`), if it was extracted from a map.
+pub fn level_world(dir: &Path, level: u16) -> Option<u8> {
+    let d = read(&level_worlds_path(dir)).ok()?;
+    d.chunks_exact(3).find(|c| u16::from_le_bytes([c[0], c[1]]) == level).map(|c| c[2])
+}
 
 pub fn end_rooms_path(dir: &Path) -> PathBuf {
     dir.join("objects").join("end_rooms.bin")

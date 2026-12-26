@@ -58,6 +58,9 @@ pub struct Crusher {
     script: usize,
     /// How much lower the player's probes see the fixed floor (`PLAYER_SPLIT_LOWER`).
     probe_lower: i32,
+    /// +0xBB4 before the last step: the camera (0x03003CE0) follows it a frame late, and
+    /// the player's y is kept against the camera.
+    last_y: i32,
 }
 
 impl Crusher {
@@ -66,7 +69,7 @@ impl Crusher {
     pub fn start(camera_y: i32, script: u8, level: u16) -> Self {
         let script = if (script as usize) < ENDS.len() { script as usize } else { 0 };
         let probe_lower = if level == PLAYER_SPLIT_LEVEL { PLAYER_SPLIT_LOWER } else { 0 };
-        Self { y: camera_y << 8, speed: 0, dir: 0, pause: 0, base: camera_y, script, probe_lower }
+        Self { y: camera_y << 8, speed: 0, dir: 0, pause: 0, base: camera_y, script, probe_lower, last_y: camera_y << 8 }
     }
 
     /// A second entry restarts it from where it is: CpuSet 0x080EAA88 (fill, 0x10
@@ -74,7 +77,7 @@ impl Crusher {
     /// +0xBC0 = its script.
     pub fn restart(&mut self, script: u8) {
         let y = self.y >> 8 << 8;
-        *self = Self { y, probe_lower: self.probe_lower, ..Self::start(self.base, script, 0) };
+        *self = Self { y, last_y: y, probe_lower: self.probe_lower, ..Self::start(self.base, script, 0) };
     }
 
     fn ends(&self) -> [i32; 2] {
@@ -91,6 +94,13 @@ impl Crusher {
         self.base - (self.y >> 8)
     }
 
+    /// How far down the ceiling has come as the camera shows it (0x03003CE0, which takes
+    /// +0xBB4 a frame late: mGBA, 0x18F, camera 250 with +0xBB4 0xFB50, 251 the frame
+    /// after). The player's probes, the spike test and the picture go by it.
+    pub fn camera_shift(&self) -> i32 {
+        self.base - (self.last_y >> 8)
+    }
+
     /// Fixed-frame screen line from which the floor is fixed (`Level::shift`'s split).
     pub fn split_y(&self) -> i32 {
         self.base + SPLIT
@@ -101,12 +111,18 @@ impl Crusher {
         self.split_y() + self.probe_lower
     }
 
+    /// The ceiling's speed down (+0xBBA negated), 0 while it goes up.
+    pub fn fall(&self) -> i32 {
+        (-self.speed).max(0)
+    }
+
     pub fn door_open(&self) -> bool {
         ((self.y >> 8) - self.ends()[1]).abs() <= DOOR_SLACK
     }
 
     /// One frame (0x08092BF0 -> 0x0809290C). Returns true when it thuds at the bottom.
     pub fn step(&mut self, frame: u32) -> bool {
+        self.last_y = self.y;
         // 0x08092BF0 counts the pause down first; while it runs the ceiling shakes
         // (0x080928E8: y ^= (pause & 1) << 8, a pixel).
         if self.pause != 0 {

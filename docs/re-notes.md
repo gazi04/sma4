@@ -797,7 +797,9 @@ World 1-2 has three sideways pipes (tiles 0xB6-0xB9, the mouth on the right) wit
   status line, rows 18-19 the P-meter. Entries 0x280-0x2FF in BG palette 0 (yellow) or 15
   (white digits: the routines write digit - 0x1000).
 * 0x08004A60 each frame (map = (DA4 & 0x1F00) * 8 + 0x06000000), in-level offsets:
-  - world digit +0x08: 0x08131E6C[0x03002A69 + 1] (0x08004B6C); character icon +0x0C:
+  - world digit +0x08: 0x08131E6C[0x03002A69 + 1] (0x08004B6C); 0x03002A69 is the map's world
+    (from 0), set before a level is entered. A level has no world of its own: the port's
+    `--level` starts look it up in `levels/worlds.bin`. Character icon +0x0C:
     0x08131E64[char * 2] (0x08004ACC); "WORLD" and "x" are in the template.
   - lives +0x12 (0x08004058): 0x03002A6A[char] + 1 (cap 0x3E6), 1-3 white digits, blank
     tens (0xFF in levels), blank after when < 99. A new game stores 4 (0x08012BA8).
@@ -1664,6 +1666,7 @@ area switch (0x03003CA0 = 3).
 * Main 0x08077720 = `0x0816FA1C[+0x3A]` (0x080770CC, 0x08077160, 0x08077218, 0x080772A4,
   0x080773E4, 0x0807742C), then the corner HUD while +0x3B != 0. The object loop counts
   +0x23 down before the handler when 0xBD1 is clear (the generic timers +0x23..+0x28).
+* The objects stop while Mario changes form: see "Held while Mario changes form".
 * 0xBD1 is recomputed by the player main each frame (0x08094780): player +0x62 | +0x4A |
   +0x3E | +0x3F | +0x3B | +0xDF8 | 0x03003CA0; while it is set objects (and the frame
   counter 0x03003CF6) stand still.
@@ -1859,6 +1862,88 @@ area switch (0x03003CA0 = 3).
   translation): x, y with subpixels and the speed equal on every frame. The draw's six OAM
   entries equal `Lift::sprites` at six camera offsets, both cut-off edges included.
 * Port: `lifts::RIGHT_LIFT`, `Lift::step` (its branch), `Lift::sprites`.
+* In play (mGBA, a whole clear of 2-2): landing uses the enemies' touch test 0x08048718
+  (player box 0x08169624) against the lift's box, so it lands a frame later than a plain
+  overlap; standing keeps the player's y fraction (y = lift y - 0x1F00 + height offset);
+  the uphill flag 0x03003CE4 is only written by the tile landing 0x0809A7E8, so on the lift
+  it keeps the last slope's value (0x08096884 then caps the speed at 0x08172C8A[1] = 0x16
+  with B). The ROM carries the player by the lift's pixel move while he stands; on the
+  jump-off frame it does not. Both lift mains run 0x0804A0C4 with param 6
+  (0x08169DA8[6] / [7]: x > camera + 0x1E0, x <= camera - 0x100): the lift left behind at
+  the end drifts on under the stopped camera. Its slot is the list's (0xE in 2-2).
+
+## World 2-2 in mGBA, frame by frame
+* Recording: World 2's map with the fortress node poked open, 2-2 entered and saved 160
+  frames in; at load 0x03003CED = 0xD0 (dither), 0x03003CF6 = 26 (object counter) and
+  0x03003AE8 = 27 (frame counter) to line up with the port's idle of 27 frames. The port's
+  frame f then equals the ROM's frame f + 1 in position, and 0x03003AE8 there is the port's
+  frame + 1: the water's surface hold, the side probe's parity (`clock & 1 != 0` = right)
+  and the enemies' and lifts' phases (off-screen tests, the Cheep Cheeps' bob) all read it.
+* Sideways pipe (end pipe, cell 0xB5): 0x0809B598 tests the lower side probe (+0x10) on
+  the ground and the way in held by the frame x's pixel (< 8 in the cell: right). The push
+  out of the mouth runs that frame anyway (x 0x7C44 -> 0x7C34), then 0x0809BCB8 clears the
+  x fraction and rounds y to the cell. 0x080A8000: +-8 a frame while the timer is >= 0x10,
+  hidden from 0x23; kind 3 -> mode 0x1D -> the goal room 0x192. Objects hold from the
+  entry frame.
+* The area switch: mode 0x1D (0x0800373C) fades out in 8 steps, one every other frame (16
+  frames, 0x03003AE8 running, nothing else moving); mode 0x1E (0x08005C4C) calls the area
+  loader 0x08016434. The load takes 68 frames in mGBA, all spent in the loader: 0x03003AE8
+  frozen (173) for 49, then reset to 0 and frozen for 18 more, and one more before mode 0x1A
+  runs. Those frames are the emulated CPU's load time, not game logic, so the port's host
+  loads at once; the fade and the counter's reset are ported.
+* The vertical camera in scroll mode 2 (0x08099A48) reads the frame y between the move and
+  the collision: going up a hill it follows a frame after the player is lifted.
+* The way out up (0x08173018[2] = 0x3F) moves 0x40 times (-0x80 each, y 0x18000 ->
+  0x16000): once on the arrival frame (speed byte 0), then 0x3F frames with +0x1D = -8,
+  then one frame still; the speed takes the input after that. 0x03003CED steps (+0x70) in
+  every frame the player's main runs, the pipe frames included; it holds through the switch.
+* The sideways walk in: +0x1C reads 0 on its first frame, then +8 / -8 to the switch,
+  also once the player stands still at timer < 0x10.
+* Wood blocks hit from the side (0x72..0x75, range 3, mask 0x0C; 0x71, 0xBC): 0x0809A450
+  -> 0x0809FC1C with probe 2 / 3; 0x03003CFB = 2 (speed > 0, or 0 and x & 0xF < 8) else 3.
+  Bump object 0x1B (slot 0xF): init 0x08069E30 sets the player's speed byte 0xF0 (cfb 2) or
+  0x10, timer 0x03003CC0[slot] = 10, sound 0x60; main 0x08069ECC: item at t = 10
+  (0x08170340[result & 0xF], 1 px above the block), moves by last frame's speed, speed
+  0x08170377[t] (negated for cfb 3), contact 0x08048AC4 box (1, 13, 2, 8): t < 6 the
+  player moves with it, else he is put at the block's side; at 0 the tile comes back.
+* The scroll 0x0809869C reads the speed the frame's update left: the knock-back (38 ->
+  -16) turns it left in that frame.
+* Water: a wall push-out made last frame stays when the water changes the speed (the port
+  re-moves from `seen`); in the water the speed a wall stop clears is not the one the side
+  probe is picked by (0x080A1D78 sees speed 0 and goes by the frame's parity).
+* Objects' slots: block items (0x0D) and lifts take slots from the same 0xE-down pool as
+  the list (0x0804B768), after the list's spawns that frame; the slot phases 0x0804A0C4.
+* Green Cheep Cheep main 0x0805455C: 0x0804A1A8 (param 4) after its moves.
+* Items in a slope tileset (0x08049EC0): x and y move by the speeds, then the probe
+  0x08045E00 (floor at (8, 16), sides 0 / 15 at 9: a wall only negates the speed), then
+  gravity +3, then 0x0804E348 snaps on the ground (0x08045384, speed 0). 0x0804EA38 sets
+  the speed across only once the floor flag is up, so the item lands a frame before it
+  walks. 0x0804A0C4 removes it once y >> 16 > 1 (y 0x200 px).
+* Fall byte: the move clamps the fall to 0x40, then 0x08096F9C adds gravity, so the byte
+  reads 0x45 (69) at full fall.
+* Water ceiling: 0x0809A7E8's ceiling clears a rising speed byte after the update, also
+  in the water (-29 on the push-out frame, 0 the next). A stroke (0x080974C8, +0x1D - 0x20)
+  while the head is against the pool's ceiling moves nothing: the collision after it
+  clears the rise again (the stroke still counts in +0x4E for the pose).
+* Jumping from an uphill slope: the ROM moved by the last speed (0 on the ground) before
+  its collision, so the take-off undoes only the slope follow, not this frame's gravity.
+* A rise at -5 or slower (above -0x20, so gravity 5 whatever the input) into a slope's
+  floor ends in the next update; the ROM's collision after it lands then.
+* Compared exactly (no tolerance; port row f against ROM row f + 1 for x, y, camera and
+  enemies, row f for the speed bytes) over 1424 frames in 2-2 (the fade included) and 139
+  in the goal room, past the ROM's 68-frame load. Every enemy (types 0x26, 0x72, 0x77,
+  0x80, 0xA4, 0xA6) and the camera (x and y) match on every frame. The run counts as
+  matched; three differences are accepted (they come from the port's step order and its
+  instant load, not from missing ROM logic):
+  * The player's position on the frame before an A press on a slope or a moving lift
+    (frames 41, 62, 111, 153, 174, 314, 391, 1252). The ROM's jump frame skips the slope
+    follow and the lift's carry, which the port, a frame ahead, has already made and
+    takes back on the jump frame. This is the accepted one-frame input lead.
+  * The speed bytes on landing and pipe-entry rows (15 rows: 35, 60, 104, ...). The
+    port's step f holds the ROM's frame-f update and its frame-f+1 move and collision, so
+    a speed the collision clears reads 0 one row early. The objects of frame f+1 read
+    0 in both, and the positions are equal.
+  * The 68 frames of the ROM's area load (see the area switch above).
 
 ## Red Paratroopa (type 0x6F, init 0x080533A0, main 0x08053CDC)
 * +0x3A += 1, frame +0x17 = (+0x3A >> 3) & 1; y += speed * 16 (0x08049E80). With +0x23
@@ -2086,6 +2171,14 @@ then 0x080675D0 draws the box. Ghidra: register the touch table with
   +0x20, +0x26, +0x104 bits, +0x7B, +0x7C, +0x98). 0x0809C638 first: a lock (+0xA2) moves
   the camera 3 px a frame toward +0xAC. Else 0x08099624: camera < 0xF0 or +0xC6 -> the
   flying zone and 0x080996F0(+0xDA), otherwise 0x080996F0(0xF0).
+* 0x03003CE0 includes the screen shake: after a Thwomp's landing the camera moves by up to
+  the shake's offset while the player is at the edge of the dead zone (mGBA, 0x18E).
+* 0x0809869C skips the x scroll (to 0x080992A6) on the frame the facing +0x60 differs from
+  last frame's +0x23, unless the player stands on an object (0x030038C5 not 0xFF). Checked
+  by feeding the recorded inputs of 2164 frames to the rule: 3 differ, all walls hit after
+  the scroll.
+* The way out up of a pipe (0x080A86F4): objects run again (+0x4A = 0) on the frame its
+  timer ends, the player's usual update, the scroll and the clock on the next.
 * 0x080996F0(top): speed 0x08172D6F[|+0x1D| >> 4] (2, 2, 3, 4, 5, 6, 7, 7, 32); d = frame y
   - 0x03003CE0 (last camera y); d < +0xCC -> max(d - +0xCC, -speed); d < +0xCE -> 0; else
   min(d - +0xCE, speed) (+0xC6 and d < 0: max(d, -speed)). New y >= +0xCA - 0x9F -> that;
@@ -2099,6 +2192,18 @@ then 0x080675D0 draws the box. Ghidra: register the touch table with
   entering across, n once the y test passes).
 * Checked frame by frame against 0x0809C638 / 0x08099624 and the trigger objects' own
   code in the emulator over runs through World 1-5 (its lock boxes and band).
+
+## The clock's frames (0x080044B8, called through 0x08004A60 in 0x0802917C)
+* Skipped on a frame where 0x03003DCF bit 3 is set: 0x0800CFF4 draws a new 8 px column (the
+  camera x & 0xF8 changed since the last frame, or the scrolled side 0x03003AFE did). So a
+  second lasts 41 frames standing and about 59 walking. Also skipped after a tile change
+  (0x03003BF5, set by 0x08028174 / 0x0804FFFC), with text up (0x03003780), 0x03003C7A and
+  0x03003CAA: not ported.
+* 0x03003D08 (the player busy: changing form, in a pipe, held by +0x40) holds it too, but is
+  read before the player's update, so it still ticks on the frame he goes into a pipe or a
+  door. After an area loads frames 1-3 don't tick, 4 does.
+* Checked in mGBA (0x18E -> 0x18F -> 0x18E, 2819 frames): the clock's phase stays a constant
+  apart from the port's, but for the frames next to a change of direction.
 
 ## Player update order
 * The ROM moves the player by last frame's speed (0x080A35A0 inside 0x0809588C) before the
@@ -2171,6 +2276,8 @@ speeds (x += +0xA * 16, y += +8 * 16), +0xE type, +0x15 timer.
   player (0x0804A3AC) and walks after the next move. Harmless meanwhile.
 * +0x64 = 0x1201: fireballs burst on it; 0x0816A3E8 bit 7: the raccoon tail does nothing.
 * Draw 0x0806EC40: frames 0-1 standing (16x32), 2-3 the heap.
+* Off screen 0x0804A1C0, after the move (so do the Thwomps, before theirs): removed and
+  released to come back with its column.
 * The weed tiles 0x164 / 0x165 collide as 0xC0 with the second-plane flag (0x080A04E4):
   open.
 
@@ -2243,6 +2350,43 @@ speeds (x += +0xA * 16, y += +8 * 16), +0xE type, +0x15 timer.
   (0x7D at frame 120) he is pushed right 1 px a frame to x 0x7D (the left side probe's edge,
   0x7D + 3 = 0x80), and lives.
 
+* Order in a frame: this push, then the move by the speed it just cleared, the collision, the
+  speed update. The port updates speeds first, so it pushes between that and the move
+  (`Player::wedge_push`); the presses it drops and its spike hit belong to the next step
+  (mGBA, 0x18F: small Mario running at 24 under a block coming down goes on 1 px a frame).
+
+### Held while Mario changes form (0xBD1, mGBA 0x18E / 0x18F)
+* 0x08094780 sets 0x03007848 + 0xBD1 after the player's update, so the objects of that same
+  frame already stand still. The frame counter 0x03003AE8, the dither 0x03003CED and the
+  player's timers +0x64..+0x70 keep running.
+* Big Mario hit on frame F: +0x3B = 0x2F, the objects stop for 46 frames, he and they run
+  again on F + 0x2F.
+* Fire and Raccoon Mario (old form 2, 3 or 7): the form request 0x080952F0 sets 0x03007820
+  + 8 = 0x20. He still moves on F + 1, is held (+0x40) F + 2 .. F + 0x22, and the objects
+  stop F + 1 .. F + 0x20. The suits (4, 5, 6): no hold.
+* The frame of the hit has already updated his speeds: he moves by them when he is let go.
+* +0x3C after a hit starts at 0x71 and goes down with each draw (0x080A6E0C), twice on the
+  frame the shrink ends.
+* The clock ticks on the hit's frame and holds with the player (0x03003D08). Points
+  (0x08093A48) go on through a shrink but not through the 0x20 hold; coin sparkles go on;
+  spinning coins, bumps, items, debris, splashes and projectiles hold.
+* A hit from inside his own update (spikes, 0x0809D91C) stops him where he landed; the move
+  that would have followed comes when the shrink ends.
+
+### Landing on the moving blocks, head bumps and doors in 0x18F
+* The feet probes of the frame he lands on read the blocks' row with that frame's camera
+  (0x03003CE0): landing at frame (0x55, 0x141) with the ceiling at 0xFF kills small Mario.
+* Rising, 0x0809E40C's first two probes are the head's ((8, 0x10) small, (8, 6) big), so
+  0x0809D91C does not see spikes under the feet: he can jump off them while +0x3C runs.
+* 0x080A2DB4: a head bump sets +0x1D to 1, or to the ceiling's speed down (-(+0xBBA)).
+* 0x0809E664's side for a still player goes by 0x03003AE8 of the frame of the collision.
+* 0x0809588C tests the door at the position before the move: Up pressed at frame x 598 while
+  running does not open the door whose column starts at 608 (the probe is x + 8).
+* When the ceiling's camera moves a pixel, Mario moves with it before the objects run and
+  they after: for that frame the Boo's height test (0x0804A3D8) is a pixel off.
+* 0x080981C4: the raccoon's bleed-off starts at speed 0x18 (0x08172C82), not above it, and a
+  jump's own press sets +0x39: a running jump at walking speed holds 0x17.
+
 ### Spikes and munchers (by tileset class 0x03003CF1)
 * Tables by class: hurt tile 0x08172E36 = 66 66 66 66 66 F4 66 66 66 66 66 F4 66 66; spikes
   0x08172E1A = FF E3 FF FF FF 0D FF 0D 7E FF FF FF FF FF (0xFF none; the id and the one
@@ -2286,6 +2430,19 @@ speeds (x += +0xA * 16, y += +8 * 16), +0xE type, +0x15 timer.
 * Phase 0 (0x0806CFEC, arena 0): frame 7; camera low byte + 0xC <= 7 -> camera = .. 0xF8,
   player +0xA0 = it, player speed 0; player on the ground -> phase 1, player +0x40 = 0xFF
   (held), +0x4E = 0x0816F26E[0] = 0x90.
+* Phase 0 zeroes the player's speed +0x1C on every frame from the camera lock until he
+  stands, and phase 1 holds him (+0x40 = 0xFF, counting down; 0x0806D4A0 clears it at the
+  end). The ROM moves before it updates the speed, so with a direction held in the air his
+  x does not change at all, nor on the first frame after the intro. The speed dither
+  0x03003CED keeps stepping by 0x70 through the hold. Checked in mGBA, whole run of 0x18E
+  (`target/mgba/f18e/`): x 0xA65F0 from the lock to the first frame after the intro.
+* Boxes 0x08048718: his 0x08169F44[0xD] where he was drawn this frame (before his move)
+  against the player's 0x08169624. The landing test then compares whole positions, his
+  after the move while +0x3D runs (0x0806DB5C: physics, then contact). The player's next
+  move goes by the bounce 0xD0 as set (3 px), gravity after it.
+* His counter tests use 0x03003AE8, which is the port's frame + 1; +0x3C starts the frame
+  after he spawns. Checked in mGBA in a whole run of 0x18E: every field of his on all 548
+  frames from the spawn through three stomps, and the player's position.
 * Phase 1 (0x0806D4F8 -> 0x0816F390[+0x3E]): 0x0806D280: while +0x4E >> 5, at +0x4E & 0x1F
   = 0 the block 0x0816F33E[0] = 0xE4 at (camera + 8, 0x100 + 0x0816F2A1[+0x4E >> 5]) (rows
   21-24), at 4 a puff (projectile 0x16) and sound 0x57; then 0x0806D424: 0x10 frames, the
@@ -2332,9 +2489,15 @@ speeds (x += +0xA * 16, y += +8 * 16), +0xE type, +0x15 timer.
 * 0x08069920: 0x08049EC0, then on the ground a bounce at -(speed >> 2) while below -2.
 * 0x0806DDD4 once falling: touched -> +0x3A = 1, music 0x21, 0x03003BB4 = 0x150, y = camera
   + 0xA0. Then each frame 0x08066F08(obj, 2, 1): the clock drained for 0x0816EE44[2..]
-  (100 per ten seconds, 10 per second, in tens); done -> +0x23 = 0x40; at 1 the level ends
-  (0x03003AE7 + 1, 0x03003872 = +0x3B). Nothing holds the player meanwhile: player +0x105
-  bit 3 only mutes the P-meter sound (0x0809FAD4), 0x03003BB0 only blocks the pause.
+  (100 per ten seconds, 10 per second, in tens: 1000 and 100 points); done -> +0x23 = 0x40;
+  at 1 the level ends (0x03003AE7 + 1, 0x03003872 = +0x3B).
+* The player stands still from the touch to the end: the main writes 0x03007820 + 0x0C
+  every frame, for which 0x0809588C clears his speed and his input and 0x08097ACC shows the
+  standing pose 0x0813DEF0[form] (mGBA, 0x18E: Left and Right held through the tally).
+  Player +0x105 bit 3 only mutes the P-meter sound (0x0809FAD4), 0x03003BB0 only blocks
+  the pause.
+* Its main first runs the frame after the burst; the touch is 0x08048AB4 with box
+  0x08169F44[1] against the player's. Checked in mGBA (0x18E): 96 frames equal.
 
 ### Chest (0x52, init 0x08069A00, main 0x08069DBC) and level effect 7
 * List 0x1AA: 0x0300379D = the record's row byte (the item: 0x0C, the Warp Whistle). 0x166:
@@ -3004,6 +3167,13 @@ waits out the text and leaves for the airship.
     hurt, or +0x52 / +0x3B / held... are set).
   * above: if the player is on the ground (+0x35 == 0) or falling faster than 7 (+0x1D):
     +0x1D = 0xD0 (bounce) and, with +0x24 at 0, sound 0x7E and 0x0807214C.
+  * The player's next move goes by the speeds as set (mGBA, `target/mgba/larry/`, small
+    Mario dropped on him: y 0x6860 -> 0x6560 with +0x1D 0xD0, then 0xD5; on the shell x
+    0xE320 -> 0xE020 with Right held). The counter 0x03003AE8 is the port's frame + 1.
+    Port against ROM, nothing held: the player's y, +0x70 and the hits equal on 230 frames
+    through the stomp and the shell's push. Open: on arrival his main waits until
+    the player is out of the ceiling's pipe (first run at counter 9); in the port's replay
+    that came a frame or two earlier, so his first spell is out of phase.
 * Hit 0x0807214C: speed 0, a rising speed 0; +0x3B + 1; below +0x1E: +0x24 = 0x80. The
   last: object slots 4..0 (but his own) with a state become puffs (state 8, +0x23 = 0x1F;
   speeds kept; port: `Enemy::larry_beaten`),
@@ -3666,6 +3836,10 @@ waits out the text and leaves for the airship.
   with, replayed through `Enemy::step` with the recorded player: x, y with subpixels, both
   speeds, +0x17, +0x1A, +0x3A and the OAM entries (bodies and trail) equal on every frame.
   Replay alignment: the ROM's row k + 1 player for step k, compared to row k + 1.
+* Paused (0xBD1, e.g. in a pipe): 0x0804F354 still counts, so a Boo sets off the moment Mario
+  comes out of a pipe looking away (`Enemy::pause`; mGBA, 0x18E's transit pipe).
+* In 0x18F list entries' y is absolute: a Boo spawned while the ceiling is 3 px down sits 3 px
+  lower against the floor (mGBA, col 30).
 * Port: `enemies::BOO`, `Boo` (`Enemy::boo`), `step_boo`, `boo_sprites`; the game plays
   0x8B on `boo.started`.
 
@@ -3835,6 +4009,13 @@ waits out the text and leaves for the airship.
     was 0x90, else speed y 4, y += it, +0x1A bit 4 (behind the tiles); its contact handler
     0x081698C8[type] = 0x0804381C is empty (only the star knocks it out); 0x080437A8 frees it
     off screen (x outside camera - 0x80 .. + 0x16F).
+  * The floor probe 0x08045ABC is one point, 0x08169E78[class]: (16, 8) for the 16 px kinds,
+    (32, 8) for the Brothers and Thwomps, landing with the feet less than 6 px into the tile
+    (0x08045E00; any depth through 0x08045DF4, the Pile Driver). A walker falls when its
+    middle passes the edge (mGBA, 0x18E: three Dry Bones).
+  * A camera band (0xE0 / 0xE1) holds one object slot while its ends are within camera - 0x40
+    .. + 0x12F (0x08057FD8), which shifts the slots, and so the off-screen phase, of what
+    spawns after it. The locks (0xC8, 0xF4) take one too: not ported.
   * Off screen (0x0804A0C4): on frames where (slot + 0x03003AE8) is even, bit 1 picks the
     right limit (gone when x > camera + limit) or the left (gone from x <= camera - limit,
     the sign of ((camera - limit - x) >> 8) as a byte flipped); limits 0x08169DA8[param]:

@@ -599,7 +599,7 @@ mod tests {
     #[test]
     fn the_ball_shows_level_cleared_at_0x50_and_its_line_below_0x30() {
         let mut clock = [0, 0, 3];
-        let mut t = ClockTally::new(0x150, [10, 1], clock, LINE_BALL);
+        let mut t = ClockTally::new(0x150, [100, 10], clock, LINE_BALL);
         let (mut text, mut line) = (None, None);
         for f in 1..0x200 {
             if t.step(&mut clock).1 {

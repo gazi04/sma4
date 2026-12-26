@@ -110,6 +110,8 @@ struct Args {
     map_at: Option<(usize, usize)>,
     map_return: Option<u8>,
     world: u8,
+    world_given: bool,
+    level_given: bool,
     spade: bool,
     streak: Option<u8>,
     title: bool,
@@ -143,6 +145,8 @@ fn parse_args() -> Option<Args> {
         map_at: None,
         map_return: None,
         world: 1,
+        world_given: false,
+        level_given: false,
         spade: false,
         streak: None,
         title: false,
@@ -153,7 +157,10 @@ fn parse_args() -> Option<Args> {
     while let Some(a) = it.next() {
         match a.as_str() {
             "--assets" => args.assets = it.next()?.into(),
-            "--level" => args.level = u16::from_str_radix(it.next()?.trim_start_matches("0x"), 16).ok()?,
+            "--level" => {
+                args.level = u16::from_str_radix(it.next()?.trim_start_matches("0x"), 16).ok()?;
+                args.level_given = true;
+            }
             "--viewer" => args.viewer = true,
             "--script" => args.script = Some(it.next()?),
             "--screenshot" => args.screenshot = it.next()?,
@@ -163,6 +170,7 @@ fn parse_args() -> Option<Args> {
             "--map" => args.map = true,
             "--world" => {
                 args.world = it.next()?.parse().ok().filter(|w| (1..=9).contains(w))?;
+                args.world_given = true;
                 args.map = true;
             }
             "--lives" => args.lives = Some(it.next()?.parse().ok()?),
@@ -224,7 +232,7 @@ fn parse_args() -> Option<Args> {
 }
 
 fn main() -> AppExit {
-    let Some(args) = parse_args() else {
+    let Some(mut args) = parse_args() else {
         eprintln!("{USAGE}");
         return AppExit::error();
     };
@@ -259,6 +267,11 @@ fn main() -> AppExit {
     if args.viewer {
         app.add_plugins(viewer::ViewerPlugin);
     } else {
+        // A level of another world's map starts in that world (its HUD number, its map
+        // after the level, 0x03002A69 for what depends on the world).
+        if args.level_given && !args.world_given {
+            args.world = sma4_assets::level_world(&args.assets, args.level).unwrap_or(0) + 1;
+        }
         let mut level = match LevelAsset::read(&args.assets, args.level) {
             Ok(l) => l,
             Err(e) => {

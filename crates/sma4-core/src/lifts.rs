@@ -53,9 +53,12 @@ const SIDE_BELOW: i32 = 8;
 const SIDE_BELOW_SMALL: i32 = 0x10;
 /// A head hit sends the player down at this speed byte.
 const HEAD_PUSH: i32 = 0x10;
-/// Removed this far off the screen (0x08169DA8: x > camera + 0x120, x < camera - 0x40).
-const OFFSCREEN_RIGHT: i32 = 0x120;
-const OFFSCREEN_LEFT: i32 = 0x40;
+/// Both mains run 0x0806B46C -> 0x0804A1EC, the off-screen test 0x0804A0C4 with param 6
+/// (0x08169DA8[6..8]: x > camera + 0x1E0, x <= camera - 0x100), not the 0x120 / 0x40 of
+/// param 0 (checked in mGBA, World 2-2: the lift Mario leaves behind at the end goes on
+/// drifting right below the stopped camera).
+const OFFSCREEN_RIGHT: i32 = 0x1E0;
+const OFFSCREEN_LEFT: i32 = 0x100;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Lift {
@@ -64,6 +67,9 @@ pub struct Lift {
     pub y: i32,
     vx: i32,
     vy: i32,
+    /// Its object slot (`enemies::NO_SLOT` until the game gives it one): the off-screen
+    /// test's phase.
+    pub slot: u8,
 }
 
 /// What the lift did to the player this frame.
@@ -81,7 +87,7 @@ impl Lift {
         let nudge = if y & 0xFF00 == 0 { 2 } else { 1 };
         // 0x0806B9CC: speed 0xF8 for 0x36; 0x0806B82C alone leaves 0x26's at 0.
         let vx = if s.kind == RIGHT_LIFT { 0 } else { DRIFT };
-        Self { kind: s.kind, x: s.col as i32 * TILE_PX * SUB, y: y - nudge, vx, vy: 0 }
+        Self { kind: s.kind, x: s.col as i32 * TILE_PX * SUB, y: y - nudge, vx, vy: 0, slot: crate::enemies::NO_SLOT }
     }
 
     pub fn px(&self) -> (i32, i32) {
@@ -98,8 +104,9 @@ impl Lift {
     }
 
     /// One frame: move, then the player contact (0x0806B9DC; 0x0806B85C for 0x26 with the
-    /// frame counter `frame`, 0x03003CF6). False once it is gone.
-    pub fn step(&mut self, player: &mut Player, camera: (i32, i32), level_h: i32, frame: u32) -> (bool, Contact) {
+    /// frame counter `frame`, 0x03003CF6). False once it has fallen out of the level
+    /// (the off-screen test is `leaves`).
+    pub fn step(&mut self, player: &mut Player, level_h: i32, frame: u32) -> (bool, Contact) {
         if self.kind == RIGHT_LIFT {
             let old = self.x >> 8;
             self.x += self.vx * 16;
@@ -107,8 +114,7 @@ impl Lift {
             if (self.vx == 0 && contact.standing) || (self.vx != 0 && self.vx != RIGHT_SPEED && frame & 1 != 0) {
                 self.vx += 1;
             }
-            let x = self.px().0;
-            return (x <= camera.0 + OFFSCREEN_RIGHT && x >= camera.0 - OFFSCREEN_LEFT, contact);
+            return (true, contact);
         }
         self.vy = self.vy.min(MAX_FALL);
         self.y += self.vy * 16;
@@ -122,9 +128,18 @@ impl Lift {
             }
             self.vy += 1;
         }
-        let (x, y) = self.px();
-        let alive = x <= camera.0 + OFFSCREEN_RIGHT && x >= camera.0 - OFFSCREEN_LEFT && y < level_h + TILE_PX;
-        (alive, contact)
+        (self.px().1 < level_h + TILE_PX, contact)
+    }
+
+    /// 0x0804A0C4 on frames where its slot + 0x03003AE8 (`counter`) is even: & 3 = 0 tests
+    /// the right side, 2 the left.
+    pub fn leaves(&self, camera_x: i32, counter: u32) -> bool {
+        let x = self.px().0;
+        match (self.slot as u32).wrapping_add(counter) & 3 {
+            0 => x > camera_x + OFFSCREEN_RIGHT,
+            2 => x <= camera_x - OFFSCREEN_LEFT,
+            _ => false,
+        }
     }
 
     /// The OBJ entries of the draw 0x0806B310 at the camera `camera` (World 2-2's lift is
@@ -151,10 +166,12 @@ impl Lift {
     /// 0x0806B530 for types 0x36 and 0x26.
     fn contact(&self, p: &mut Player, dx: i32) -> Contact {
         let (lx, ly) = self.px();
-        let (bdx, bw, bdy, bh) = BOX;
-        let (px, py) = p.px();
-        let overlap = lx + bdx < px + HITBOX_W && px < lx + bdx + bw && ly + bdy < py + p.height() && py < ly + bdy + bh;
-        if !overlap {
+        let (bdx, bw, _, _) = BOX;
+        let (px, _) = p.px();
+        // 0x08048718 with the player's box 0x08169624 (mGBA, 2-2: small Mario falling onto
+        // the lift 0x26, 14 px from his box top (frame + 17) to its box's (lift - 2) does
+        // not touch yet, 9 does).
+        if !crate::enemies::rom_touch(p, (lx, ly), BOX) {
             return Contact::default();
         }
         let fy = p.frame().1;
@@ -163,11 +180,13 @@ impl Lift {
                 return Contact::default();
             }
             // 0x0806B4B4: on top, carried across (0x080A3C6C lands the player).
-            let feet = ly - STAND_OFFSET + 32;
-            p.y = (feet - p.height()) * SUB;
+            // The frame's y is the lift's less 0x1F px, its fraction kept (mGBA, 2-2: the
+            // lift at 0x13FFF, the frame at 0x120FF).
+            p.y = self.y - STAND_OFFSET * SUB + (32 - p.height()) * SUB;
             p.vy = 0;
             p.on_ground = true;
             p.x += dx * SUB;
+            p.lift_carry = dx * SUB;
             return Contact { standing: true, head: false };
         }
         let below = if p.form == Form::Small || p.crouch { SIDE_BELOW_SMALL } else { 0 };
@@ -206,20 +225,20 @@ mod tests {
         assert_eq!(l.px(), (64, 95), "1 px above its row");
         let mut away = Player::spawn(300, 0);
         for _ in 0..32 {
-            l.step(&mut away, (0, 0), 1000, 0);
+            l.step(&mut away, 1000, 0);
         }
         assert_eq!(l.px(), (48, 95), "1/2 px a frame to the left");
         // The player lands on it: it stops across and starts to fall.
         let mut p = Player::spawn(l.px().0 + 10, l.px().1 - 16);
         p.vy = 16;
-        let (_, c) = l.step(&mut p, (0, 0), 1000, 0);
+        let (_, c) = l.step(&mut p, 1000, 0);
         assert!(c.standing && p.on_ground);
         assert_eq!(p.frame().1, l.px().1 - STAND_OFFSET);
         let x = l.px().0;
         let mut speeds = Vec::new();
         for _ in 0..0x50 {
             let y = l.y;
-            l.step(&mut p, (0, 0), 1000, 0);
+            l.step(&mut p, 1000, 0);
             speeds.push(l.y - y);
         }
         assert_eq!(l.px().0, x, "no longer drifts");
@@ -234,19 +253,19 @@ mod tests {
         assert_eq!(l.px(), (64, 95));
         let mut away = Player::spawn(300, 0);
         for f in 0..32 {
-            l.step(&mut away, (0, 0), 1000, f);
+            l.step(&mut away, 1000, f);
         }
         assert_eq!((l.px(), l.speed()), ((64, 95), 0), "waits");
         let mut p = Player::spawn(l.px().0 + 10, l.px().1 - 16);
         p.vy = 16;
-        let (_, c) = l.step(&mut p, (0, 0), 1000, 32);
+        let (_, c) = l.step(&mut p, 1000, 32);
         assert!(c.standing && p.on_ground);
         assert_eq!(l.speed(), 1);
         for f in 33..33 + 2 * 15 {
-            l.step(&mut away, (0, 0), 1000, f);
+            l.step(&mut away, 1000, f);
         }
         assert_eq!(l.speed(), RIGHT_SPEED, "+1 every other frame, ridden or not");
-        l.step(&mut away, (0, 0), 1000, 63);
+        l.step(&mut away, 1000, 63);
         assert_eq!(l.speed(), RIGHT_SPEED);
         assert!(!l.falling());
     }

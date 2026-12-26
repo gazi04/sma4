@@ -30,12 +30,16 @@ const HEAD_CENTRE_PROBE: usize = 1;
 const LAND_FIRST_RANGE: usize = 3;
 /// The feet probe (probe 0, frame + (0x20, 8)): landing on a note block bumps it.
 const FEET_PROBE: usize = 0;
+/// The side probes (2 lower, 3 upper; masks 4 and 8): wood blocks bump sideways.
+const SIDE_PROBE: usize = 2;
 
 /// Tables needed to reproduce block hits, in plain form.
 pub struct BlockTables {
     pub bump_behaviour: [u8; 256],
     /// The same for the feet probe while moving down or standing (note blocks).
     pub land_behaviour: [u8; 256],
+    /// The same for the side probes (2 and 3), moving either way (wood blocks).
+    pub side_behaviour: [u8; 256],
     pub result_hi: [u8; 256],
     pub item_types: [u16; 16],
     pub final_kind: [u8; 16],
@@ -51,6 +55,7 @@ impl Rom {
         let mask = self.slice(RANGE_PROBE_MASK, 15)?;
         let probe_mask = self.u8(PROBE_MASKS + HEAD_CENTRE_PROBE as u32)?;
         let feet_mask = self.u8(PROBE_MASKS + FEET_PROBE as u32)?;
+        let side_mask = self.u8(PROBE_MASKS + SIDE_PROBE as u32)?;
         let behaviour = self.slice(BEHAVIOUR, 0x27)?;
         let result_hi = self.slice(RESULT_HI, 0x27)?;
         // Moving up, the search starts at range 6 (7 for tileset class 8) and walks down.
@@ -59,6 +64,7 @@ impl Rom {
         let mut t = BlockTables {
             bump_behaviour: [NOT_BUMPABLE; 256],
             land_behaviour: [NOT_BUMPABLE; 256],
+            side_behaviour: [NOT_BUMPABLE; 256],
             result_hi: [0; 256],
             item_types: [0; 16],
             final_kind: [0; 16],
@@ -84,6 +90,17 @@ impl Rom {
                 let idx = (tile.wrapping_sub(start[k]) + base[k]) as usize;
                 t.land_behaviour[tile as usize] = behaviour[idx];
                 debug_assert!(hit == landed);
+            }
+            // The side probes start at range 3 moving down, at `first` moving up; ranges 4
+            // and up are the head's only, so both find the same: ranges 0 (0xBC), 1 (0x71)
+            // and 3 (0x72..0x75, the wood blocks, side probes only).
+            let side = (0..=first).rev().find(|&k| {
+                tile.wrapping_sub(start[k]) < len[k] && mask[k] & side_mask != 0
+            });
+            if let Some(k) = side {
+                let idx = (tile.wrapping_sub(start[k]) + base[k]) as usize;
+                t.side_behaviour[tile as usize] = behaviour[idx];
+                t.result_hi[tile as usize] = result_hi[idx];
             }
         }
         for (i, v) in t.item_types.iter_mut().enumerate() {

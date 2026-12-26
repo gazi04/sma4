@@ -116,6 +116,20 @@ pub struct CameraZones {
     level: u16,
 }
 
+/// The camera bands' ends in an enemy list, left x and right x: a left end pairs with the
+/// nearest right end after it with the same slot (0x0805780C).
+pub(crate) fn band_ends(list: &[EnemySpawn]) -> impl Iterator<Item = (i32, i32)> + '_ {
+    list.iter().filter(|s| s.kind == BAND_LEFT).filter_map(|l| {
+        let r = band_right(list, l)?;
+        Some((l.col as i32 * TILE_PX, r.col as i32 * TILE_PX))
+    })
+}
+
+fn band_right<'a>(list: &'a [EnemySpawn], l: &EnemySpawn) -> Option<&'a EnemySpawn> {
+    // 0x0804B5F4 for 0xE0 / 0xE1: +0x1D = extra byte 1 (slot), +0x1C = byte 2.
+    list.iter().filter(|r| r.kind == BAND_RIGHT && r.col > l.col && r.extra[0] == l.extra[0]).min_by_key(|r| r.col)
+}
+
 impl CameraZones {
     /// The triggers of an enemy list in level `level` with these settings, the camera
     /// starting at `y` (the header's, 0x0813600E) with the player at `player_y` (frame y).
@@ -146,11 +160,7 @@ impl CameraZones {
             .iter()
             .filter(|s| s.kind == BAND_LEFT)
             .filter_map(|l| {
-                // 0x0804B5F4 for 0xE0 / 0xE1: +0x1D = extra byte 1 (slot), +0x1C = byte 2.
-                let r = list
-                    .iter()
-                    .filter(|r| r.kind == BAND_RIGHT && r.col > l.col && r.extra[0] == l.extra[0])
-                    .min_by_key(|r| r.col)?;
+                let r = band_right(list, l)?;
                 let (x, y) = at(l);
                 Some(Band {
                     slot: l.extra[0],
@@ -188,6 +198,13 @@ impl CameraZones {
         if self.params.mode == 2 {
             self.base = if self.y >= GROUND_TOP { GROUND_TOP } else { self.params.top as i32 };
         }
+    }
+
+    /// This frame's screen shake: 0x03003CE0, which the next scroll measures the player
+    /// against, is the camera y with it (mGBA, 0x18E: the camera rises 1-3 px with Mario
+    /// jumping while a Thwomp's landing shakes the screen).
+    pub(crate) fn shake(&mut self, by: i32) {
+        self.last = self.y + by;
     }
 
     /// Puts the camera at `y` (a pipe's arrival).
@@ -324,7 +341,10 @@ impl CameraZones {
     fn window(&mut self, player: &Player) {
         let p = self.params;
         let zone = p.dead_zone.map(i32::from);
-        let d = player.frame().1 - self.last;
+        // It runs in the player's main between the move and the collision, so it sees the
+        // frame before a slope follow or a landing snap (mGBA, World 2-2: up a hill the
+        // camera turns a frame after the player is lifted).
+        let d = player.moved_frame().1 - self.last;
         let delta = if player.flight != 0 && d < 0 {
             -WINDOW_UP
         } else if d < zone[0] {
@@ -423,6 +443,24 @@ mod tests {
     const BONUS_ROOM: CameraParams =
         CameraParams { bottom: 0x19F, fixed: 0, dead_zone: [0x20, 0x40], dead_zone_flying: [0x20, 0x40], top: 0, mode: 2 };
     const FORTRESS: CameraParams = CameraParams { dead_zone: [0x10, 0x30], dead_zone_flying: [0x10, 0x30], ..BONUS_ROOM };
+
+    #[test]
+    fn a_shake_moves_what_the_next_scroll_measures_against() {
+        // 0x03003CE0 is the camera y with the shake's offset (mGBA, 0x18E).
+        let run = |by: i32| {
+            let mut z = CameraZones::new(&[], CameraParams { mode: 0, ..PARAMS }, 0, 0, 0);
+            let p = big_at(10 * TILE_PX, 0x120);
+            for _ in 0..200 {
+                z.step(&p);
+            }
+            z.shake(by);
+            let y = z.y;
+            z.step(&p);
+            z.y - y
+        };
+        assert_eq!(run(0), 0);
+        assert_eq!(run(-1), 1, "a pixel further from the player");
+    }
 
     #[test]
     fn mode_2_starts_high_and_stays_in_a_window_0x20_tall_from_the_top() {

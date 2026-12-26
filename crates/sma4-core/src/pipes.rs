@@ -13,26 +13,67 @@
 //!   ends 0xBD / 0xBE lead to the world's end room (transition 4, 0x080056A0: level
 //!   0x08131EDA[world], list 0x08131EEA, tileset 0x08131EFA; frame (0x28, 0x180), up out
 //!   of a pipe, camera y 0xF0). Seen in mGBA on World 1-5's last pipe: +0x4A = 0x13.
+//! * Sideways pipes (end 0xB5, World 2-2's last pipe): walking into one on the ground
+//!   (`Player::enters_side_pipe`); 0x0809BCB8 clears the frame x's fraction and rounds y to
+//!   the cell. While the timer is 0x10 or more 0x080A8FEC walks the player in at +8 / -8
+//!   (0x08173888[dir & 1]) with the walk cycle by 0x03003AE8 (0x080A85CC); from timer 0x23
+//!   down it hides him (0x0804B040 with 0x08131860: OBJ y 0xA0). Checked in mGBA, 2-2: 44
+//!   frames of 1/2 px from x 0x7C3 to 0x7D9, then still until the switch.
 //! * Exit 0x0809F2B8 -> 0x080A866C: up (0x080A86F4: 0x3F frames at -8) or down (0x080A8764:
 //!   7 frames at +8, then falling at 0x38).
+//! * Transit pipes within the area (ends 0xB3 / 0xB4 where the class has no end pipes,
+//!   kind 5: World 2's fortress 0x18E): after the way in, 0x03003BF1 = 5 and 0x080A87FC
+//!   carries the player through the pipe to its other end (`transit`), then the way out.
 
 use sma4_assets::{EndRoom, PipeExit};
 
 use crate::Buttons;
 use crate::level::{Level, TILE_PX};
-use crate::player::{Form, Player};
+use crate::player::{Form, Player, SUB};
 
 /// Pipe-end metatiles that lead to the other area (0x0809B598: 0xB0 - id >> 1 == 1).
 const PIPE_LEFT: u8 = 0xAD;
 const PIPE_RIGHT: u8 = 0xAE;
+/// Transit pipe ends (0x0809B598: 0xB4 - id < 2, kind 2 -> +0x4A kind 5), checked after
+/// the end pipes.
+const TRANSIT_LEFT: u8 = 0xB3;
+const TRANSIT_RIGHT: u8 = 0xB4;
+/// 0x080A87FC: the camera's step a frame (0x03003876 = -2 / 2), the player's 16 px.
+const TRANSIT_CAMERA_STEP: i32 = 2;
+/// Up, the way through ends with the player at least 0x50 px down the screen and the
+/// camera at 0x1F or above; down, with the camera at 0xF0 or below (0x110 at most).
+const TRANSIT_UP_SCREEN_Y: i32 = 0x50;
+const TRANSIT_UP_CAMERA: i32 = 0x1F;
+const TRANSIT_DOWN_CAMERA: i32 = 0xF0;
+const TRANSIT_DOWN_MAX: i32 = 0x110;
+/// The probe (0x081737F0[dir], x + 8): the head going up, the feet (+0x1F) going down.
+const TRANSIT_PROBE: [i32; 2] = [0, 0x1F];
+
+/// What a pipe end leads to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PipeKind {
+    /// The level's other area (junction).
+    Area,
+    /// The world's end room.
+    End,
+    /// Its other end in this area.
+    Transit,
+}
+
 /// End-of-level pipe ends, and the class flag that enables them.
 const END_LEFT: u8 = 0xBD;
 const END_RIGHT: u8 = 0xBE;
 pub const END_PIPES: u8 = 0x80;
+/// The fade out before the area switch (0x0800373C, mode 0x1D: 8 steps, one every other
+/// frame). Checked in mGBA, World 2-2's end pipe: 16 frames of mode 0x1D, 0x03003AE8 running.
+pub const SWITCH_FADE_FRAMES: u8 = 0x10;
 /// Entry timer (0x0809BCB8: +0x64 = 0x3C).
 pub const ENTER_FRAMES: u8 = 0x3C;
-/// Exit timers 0x08173018[dir]: up 0x3F, down 7.
-const EXIT_UP_FRAMES: u8 = 0x3F;
+/// Exit timers 0x08173018[dir]: up 0x3F, down 7. The way out up moves 0x40 times by -0x80:
+/// once on the arrival frame (`arrive`), then 0x3F frames with the speed byte at -8, then
+/// one frame still before the input counts (checked in mGBA, World 2-2's goal room: y
+/// 0x18000 to 0x16000, +0x1D 0 on arrival, -8 for 0x3F frames, then 0).
+const EXIT_UP_FRAMES: u8 = 0x40;
 const EXIT_DOWN_FRAMES: u8 = 7;
 /// Half a pixel a frame (speed byte 8, in 1/16 px), in 1/256 px.
 const SLIDE: i32 = 8 * 16;
@@ -46,6 +87,16 @@ const UP_WINDOW: std::ops::RangeInclusive<i32> = 3..=12;
 /// Direction byte +0x4A / 0x03003BF1: 1 up, 2 down.
 pub const UP: u8 = 1;
 pub const DOWN: u8 = 2;
+/// Ways into a sideways pipe (0x03003BF1's 3 right, 4 left).
+pub const RIGHT: u8 = 3;
+pub const LEFT: u8 = 4;
+/// The sideways pipe end (0x0809B598: probe +0x10 = 0xB5).
+pub const SIDE_PIPE: u8 = 0xB5;
+/// 0x080A8000: the sideways walk in stops below this timer, and the player is hidden from
+/// 0x23 down.
+const SIDE_WALK_END: u8 = 0x10;
+const SIDE_HIDDEN: u8 = 0x23;
+
 /// Arriving from below by the sky flight (World 1-5's pointer to its coin heaven): no exit
 /// animation (0x08173018[7] = 0).
 pub const SKY_EXIT: u8 = 7;
@@ -58,6 +109,8 @@ pub enum Pipe {
     Switching,
     /// Coming out in the new area.
     Exit { dir: u8, timer: u8 },
+    /// Carried through a transit pipe in the same area (0x080A87FC).
+    Transit { dir: u8 },
 }
 
 /// Where the area switch goes: the other area, and the player's frame and camera there.
@@ -69,13 +122,55 @@ pub struct AreaRequest {
     pub exit: PipeExit,
 }
 
-/// The pipe end at `(tx, ty)` (its left column): Some(true) for an end-of-level pipe.
-fn pipe_end(level: &Level, tx: i32, ty: i32) -> Option<bool> {
+/// The pipe end at `(tx, ty)` (its left column) and where it leads.
+fn pipe_end(level: &Level, tx: i32, ty: i32) -> Option<PipeKind> {
     match (level.collision_id(tx, ty)?, level.collision_id(tx + 1, ty)?) {
-        (PIPE_LEFT, PIPE_RIGHT) if level.junction.is_some() => Some(false),
-        (END_LEFT, END_RIGHT) if level.pipe_flags & END_PIPES != 0 => Some(true),
+        (PIPE_LEFT, PIPE_RIGHT) if level.junction.is_some() => Some(PipeKind::Area),
+        (END_LEFT, END_RIGHT) if level.pipe_flags & END_PIPES != 0 => Some(PipeKind::End),
+        (TRANSIT_LEFT, TRANSIT_RIGHT) => Some(PipeKind::Transit),
         _ => None,
     }
+}
+
+/// A transit pipe's end (0x080A87FC: 0xB3 - id < 2).
+fn transit_end(id: Option<u8>) -> bool {
+    matches!(id, Some(TRANSIT_LEFT | TRANSIT_RIGHT))
+}
+
+/// One frame of the way through a transit pipe (0x080A87FC without 0x03003CB3, 0x03003A2F
+/// clear): the camera y (0x03003754) moves 2 px toward the way; while the probe isn't on
+/// a pipe end the player moves 16 px (the frame y rounded down to its cell); at the end,
+/// once the camera is far enough, the way out starts (0x03003BF1 = 1 up / 2 down,
+/// 0x0809F2B8). Checked in mGBA, 0x18E's pipe at columns 78-79: y 0x10F, then 0xF0 to 0x90
+/// in 7 frames while the camera goes 0x110 -> 0x1E by 2 a frame, then out up from 0x90.
+pub fn transit(level: &Level, p: &mut Player, dir: u8, camera_y: &mut i32) -> Option<Pipe> {
+    p.vx = 0;
+    p.vy = 0;
+    p.on_ground = false;
+    let up = dir == UP;
+    let mut cam = *camera_y + if up { -TRANSIT_CAMERA_STEP } else { TRANSIT_CAMERA_STEP };
+    let done = if up && cam < 0 {
+        cam = 0;
+        true
+    } else if !up && cam >= TRANSIT_DOWN_MAX {
+        cam = TRANSIT_DOWN_MAX;
+        true
+    } else {
+        let (fx, fy) = p.frame();
+        let probe = level.collision_id((fx + 8).div_euclid(TILE_PX), (fy + TRANSIT_PROBE[!up as usize]).div_euclid(TILE_PX));
+        if !transit_end(probe) {
+            let fy = fy + if up { -TILE_PX } else { TILE_PX };
+            p.y += (fy & !0xF) * SUB - p.frame().1 * SUB;
+            false
+        } else if up {
+            fy - cam >= TRANSIT_UP_SCREEN_Y && cam <= TRANSIT_UP_CAMERA
+        } else {
+            cam >= TRANSIT_DOWN_CAMERA
+        }
+    };
+    *camera_y = cam;
+    // 0x0809F2B8 on the last frame: the way out's first move (as on an arrival).
+    Some(if done { Pipe::arrive(p, dir) } else { Pipe::Transit { dir } })
 }
 
 /// Left edge of the player's 16 px frame (`Player::frame`, the ROM's x).
@@ -85,7 +180,7 @@ fn frame_x(p: &Player) -> i32 {
 
 /// The pipe the player is lined up with: its left column, if the frame's left edge is
 /// within `window` px of the pipe's left edge.
-fn lined_up(level: &Level, p: &Player, ty: i32, window: std::ops::RangeInclusive<i32>) -> Option<bool> {
+fn lined_up(level: &Level, p: &Player, ty: i32, window: std::ops::RangeInclusive<i32>) -> Option<PipeKind> {
     let x = frame_x(p);
     let tx = (x - window.start()).div_euclid(TILE_PX);
     if window.contains(&(x - tx * TILE_PX)) { pipe_end(level, tx, ty) } else { None }
@@ -94,18 +189,30 @@ fn lined_up(level: &Level, p: &Player, ty: i32, window: std::ops::RangeInclusive
 /// 0x0809B598: down held standing on a pipe end, or up held with the head against one:
 /// the direction, and whether it is an end-of-level pipe. Only areas with somewhere to go
 /// have working junction pipes.
-pub fn entry(level: &Level, p: &Player, held: Buttons) -> Option<(u8, bool)> {
+pub fn entry(level: &Level, p: &Player, held: Buttons) -> Option<(u8, PipeKind)> {
     let (_, py) = p.px();
     if p.on_ground && held.contains(Buttons::DOWN) {
         let feet = (py + p.height()).div_euclid(TILE_PX);
-        return lined_up(level, p, feet, DOWN_WINDOW).map(|end| (DOWN, end));
+        return lined_up(level, p, feet, DOWN_WINDOW).map(|kind| (DOWN, kind));
     }
-    // The head against the tile above (+0x72): `Player::move_y` stops it on the tile
-    // boundary, and it stays in that pixel for the first frames of the fall, so up may
-    // come a little after the jump.
-    if !p.on_ground && held.contains(Buttons::UP) && py.rem_euclid(TILE_PX) == 0 {
-        let head = py.div_euclid(TILE_PX) - 1;
-        return lined_up(level, p, head, UP_WINDOW).map(|end| (UP, end));
+    // With slopes, the head against the tile above (+0x72): the slope pass stops it on
+    // the tile boundary, and it stays in that pixel for the first frames of the fall, so
+    // up may come a little after the jump.
+    // Without slopes the ROM's collision leaves the head inside the tile it hit and sets
+    // +0x72 on that frame only (0x0809E898; checked in mGBA, 0x18E's transit pipe: in on
+    // the bump frame, y 0x12D).
+    if !p.on_ground && held.contains(Buttons::UP) {
+        let head = if level.has_slopes() {
+            if py.rem_euclid(TILE_PX) != 0 {
+                return None;
+            }
+            py.div_euclid(TILE_PX) - 1
+        } else if p.head_bumped {
+            py.div_euclid(TILE_PX)
+        } else {
+            return None;
+        };
+        return lined_up(level, p, head, UP_WINDOW).map(|kind| (UP, kind));
     }
     None
 }
@@ -136,10 +243,25 @@ const LOWER_ARRIVAL: i32 = 0x10;
 pub fn place(p: &mut Player, exit: &PipeExit, level: u16) {
     let form = p.form;
     let facing_left = p.facing_left;
+    let dither = p.dither;
+    // 0x08005290 writes the pixel bytes only: the x fraction carries over (mGBA, 0x18E's
+    // door at col 141: x 0x8D0C0 in, 0x20C0 out; the pipes' ways in clear it).
+    let fraction = p.x & (SUB - 1);
+    // The P-meter (0x03003C9F), its timer (+0x69) and the take-off permission (+0x1F)
+    // carry over too (mGBA, 0x18E's door: 0x7F in and out, the timer held through the
+    // switch, and a jump in 0x18F takes off: +0x20 = 0x7F).
+    let (p_meter, p_timer, fly_ready) = (p.p_meter, p.p_timer, p.fly_ready);
     let lower = if level == LOWER_ARRIVAL_LEVEL { LOWER_ARRIVAL } else { 0 };
     *p = Player::spawn(exit.x as i32 + 2, exit.y as i32 + lower + 32 - Form::Small.height());
     p.set_form(form);
+    p.x += fraction;
+    (p.p_meter, p.p_timer, p.fly_ready) = (p_meter, p_timer, fly_ready);
     p.facing_left = facing_left;
+    // The speed dither carries over, stepped by the switch's first frame, where the
+    // player's main still runs (checked in mGBA, World 2-2's goal room: 0x03003CED 0xB0
+    // held through the switch, so the run out of the pipe speeds up 1, 2, 2, 3).
+    p.dither = dither;
+    p.step_dither();
 }
 
 impl Pipe {
@@ -147,19 +269,78 @@ impl Pipe {
         Pipe::Enter { dir, timer: ENTER_FRAMES }
     }
 
+    /// The way in up or down (0x0809BCB8): the frame's x and y fractions cleared.
+    pub fn enter_vertical(p: &mut Player, dir: u8) -> Self {
+        let (fx, fy) = p.frame();
+        p.set_frame_sub(fx * SUB, fy * SUB);
+        p.bump_speed = false;
+        Pipe::enter(dir)
+    }
+
+    /// The arrival frame of a way out: up, the first move is already made.
+    pub fn arrive(p: &mut Player, dir: u8) -> Self {
+        if dir == UP {
+            p.y -= SLIDE;
+        }
+        Pipe::exit(dir)
+    }
+
     pub fn exit(dir: u8) -> Self {
         let timer = if dir == DOWN { EXIT_DOWN_FRAMES } else { EXIT_UP_FRAMES };
         Pipe::Exit { dir, timer }
     }
 
+    /// Starts a sideways entry (0x0809BCB8 with direction 0 / 1): the frame x's fraction
+    /// cleared, the frame y rounded to the nearest cell, no speed.
+    pub fn enter_sideways(p: &mut Player, dir: u8) -> Self {
+        let drop = (p.height() - crate::player::FRAME_H) * SUB;
+        let fy = p.y + drop;
+        p.y = ((fy + 0x800) & !0xFFF) - drop;
+        p.x &= !(SUB - 1);
+        p.vx = 0;
+        p.vy = 0;
+        p.facing_left = dir == LEFT;
+        Pipe::enter(dir)
+    }
+
+    /// The player is hidden (0x080A8000: the sideways way in from timer 0x23).
+    pub fn hides_player(self) -> bool {
+        matches!(self, Pipe::Enter { dir: RIGHT | LEFT, timer } if timer <= SIDE_HIDDEN)
+    }
+
     /// One frame. Returns the pipe's next state (None once the player is out).
-    pub fn step(self, p: &mut Player) -> Option<Self> {
+    pub fn step(self, p: &mut Player, frame: u32) -> Option<Self> {
+        if let Pipe::Enter { dir: dir @ (RIGHT | LEFT), timer } = self {
+            p.vy = 0;
+            // The speed byte holds the walk's +8 / -8 from the second frame to the switch,
+            // still or not (mGBA, World 2-2: +0x1C reads 0 on the first frame, then 8); the
+            // walk itself moves x here.
+            let walk = if dir == RIGHT { SLIDE } else { -SLIDE };
+            p.vx = if timer == ENTER_FRAMES { 0 } else { walk };
+            if timer > SIDE_WALK_END {
+                p.x += walk;
+                p.set_walk_step(((frame & 0xC) >> 2) as u8);
+            }
+            let timer = timer - 1;
+            return Some(if timer == 0 { Pipe::Switching } else { Pipe::Enter { dir, timer } });
+        }
         match self {
             Pipe::Enter { dir, timer } | Pipe::Exit { dir, timer } => {
                 p.vx = 0;
                 p.vy = 0;
                 p.on_ground = false;
-                p.y += if dir == UP { -SLIDE } else { SLIDE };
+                let exit = matches!(self, Pipe::Exit { .. });
+                if exit && dir == UP {
+                    if timer > 1 {
+                        p.y -= SLIDE;
+                        p.vy = -SLIDE;
+                    }
+                } else if timer > 1 || exit {
+                    // The way in: 0x0809BCB8's frame already counts the timer down, so it
+                    // moves 0x3B times; the frame the timer runs out holds (mGBA, 0x18E's
+                    // transit pipe: y 0x12D00 to 0x10F80, then still for a frame).
+                    p.y += if dir == UP { -SLIDE } else { SLIDE };
+                }
                 let timer = timer - 1;
                 if timer != 0 {
                     return Some(match self {
@@ -178,6 +359,8 @@ impl Pipe {
                 }
             }
             Pipe::Switching => Some(Pipe::Switching),
+            // Stepped by the game (`transit`), which has the level and the camera.
+            Pipe::Transit { .. } => Some(self),
         }
     }
 }
@@ -187,7 +370,6 @@ mod tests {
     use super::*;
     use crate::Game;
     use crate::level::{SKY, TEST_SOLIDITY};
-    use crate::player::SUB;
     use sma4_assets::{BlockRules, Junction};
 
     const W: usize = 20;
@@ -229,7 +411,14 @@ mod tests {
         assert_eq!(g.pipe, Some(Pipe::enter(DOWN)));
         run(&mut g, Buttons::DOWN, ENTER_FRAMES as u32);
         assert_eq!(g.pipe, Some(Pipe::Switching));
-        assert_eq!(g.player.y - y0, ENTER_FRAMES as i32 * SLIDE, "half a pixel a frame");
+        assert_eq!(g.player.y - y0, (ENTER_FRAMES as i32 - 1) * SLIDE, "half a pixel a frame, 0x3B times");
+        // The fade out comes first; nothing moves meanwhile.
+        assert!(g.pending_area.is_none());
+        let y = g.player.y;
+        run(&mut g, Buttons::DOWN, SWITCH_FADE_FRAMES as u32 - 1);
+        assert!(g.pending_area.is_none());
+        run(&mut g, Buttons::DOWN, 1);
+        assert_eq!(g.player.y, y);
         let to = g.pending_area.expect("the pipe leads somewhere");
         assert_eq!((to.level, to.exit), (0x23, into_room));
         // Nothing moves while the host loads the room.
@@ -263,15 +452,34 @@ mod tests {
         }
         assert!(entered, "jumping into the pipe from below with up held");
         assert_eq!(g.pipe, Some(Pipe::enter(UP)));
-        run(&mut g, Buttons::empty(), ENTER_FRAMES as u32);
+        run(&mut g, Buttons::empty(), (ENTER_FRAMES + SWITCH_FADE_FRAMES) as u32);
         let to = g.pending_area.take().expect("back to the level");
         assert_eq!((to.level, to.exit), (0x22, back));
 
         g.enter_area(area(0x22, 11, 0x23, into_room), &[], &to);
-        let y = g.player.y;
+        // The arrival frame made the first move.
+        let y = g.player.y + SLIDE;
         run(&mut g, Buttons::empty(), EXIT_UP_FRAMES as u32);
         assert_eq!(g.pipe, None);
         assert_eq!(g.player.y - y, -(EXIT_UP_FRAMES as i32) * SLIDE);
+    }
+
+    /// 0x080A86F4 clears +0x4A as its timer ends, and the objects run again on that frame,
+    /// the one before he stands (mGBA, 0x18E's transit pipe).
+    #[test]
+    fn the_objects_run_again_on_the_way_outs_last_two_frames() {
+        let exit = PipeExit { page: 0, x: 0x48, y: 0xA0, dir: UP, camera_y: 0 };
+        let to = AreaRequest { level: 0x22, enemies: 0, tileset: 1, exit };
+        let goomba = sma4_assets::EnemySpawn { kind: crate::enemies::WALKER, col: 12, row: 12, ..Default::default() };
+        let mut g = Game::new();
+        g.enter_area(area(0x22, 11, 0x23, exit), &[goomba], &to);
+        let mut left = 0;
+        while g.pipe.is_some() {
+            assert!(g.enemies.is_empty() || left == 0);
+            left += !g.enemies.is_empty() as u32;
+            g.step(Buttons::empty());
+        }
+        assert_eq!(left, 1, "they ran on the frame before the last");
     }
 
     /// World 1-5's orange note block: the sky flight leaves the top of the area and the
@@ -329,16 +537,17 @@ mod tests {
             }
         }
         assert_eq!(g.pipe, Some(Pipe::enter(UP)));
-        run(&mut g, Buttons::empty(), ENTER_FRAMES as u32);
+        run(&mut g, Buttons::empty(), (ENTER_FRAMES + SWITCH_FADE_FRAMES) as u32);
         let to = g.pending_area.take().expect("the end room");
         assert_eq!((to.level, to.enemies, to.tileset), (0x27, 0x52, 1));
         assert_eq!((to.exit.x, to.exit.y, to.exit.dir), (0x28, 0x180, UP));
     }
 
     /// The room's exit pipe hangs 6 px above the raccoon's head: the head hits it on the
-    /// second frame of the jump. Up pressed a couple of frames after the jump still works.
+    /// second frame of the jump, and up counts only with the bump (+0x72 on that frame,
+    /// 0x0809E898 -> 0x0809B598).
     #[test]
-    fn up_may_come_just_after_the_jump() {
+    fn up_counts_on_the_bump_frame_only() {
         let exit = PipeExit { page: 0, x: 0, y: 0, dir: UP, camera_y: 0 };
         // Pipe end at row 8 (bottom y 144); a ledge at row 11 (top y 176), 32 px lower.
         let mut level = area(0x23, 8, 0x22, exit);
@@ -355,7 +564,7 @@ mod tests {
                 g.step(if f < late { Buttons::A } else { Buttons::A | Buttons::UP });
                 entered |= g.pipe.is_some();
             }
-            assert!(entered, "up {late} frames after the jump");
+            assert_eq!(entered, late < 2, "up {late} frames after the jump");
         }
     }
 

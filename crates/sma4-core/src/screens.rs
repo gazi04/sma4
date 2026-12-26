@@ -8,7 +8,8 @@
 pub const DEATH_FREEZE: u8 = 0x30;
 pub const DEATH_HOP: i32 = -64;
 pub const DEATH_GRAVITY: i32 = 2;
-/// Off the screen: the ROM waits for the player's screen y to reach 0xB0.
+/// Off the screen: 0x080A8DAC stops the fall once the player's screen y (+0x18, left by
+/// the last draw) & 0xFFF0 is 0xB0 (mGBA, 0x18F: the fall ends at screen y 0xB3).
 pub const DEATH_DROP: i32 = 0xB0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,8 +27,12 @@ impl Dying {
         Self { freeze: DEATH_FREEZE, vy: DEATH_HOP, drop: 0, hit: false }
     }
 
-    /// One frame; returns the y movement in 1/256 px, or None when the sequence is over.
-    pub fn step(&mut self) -> Option<i32> {
+    /// One frame, with the player's screen y; returns the y movement in 1/256 px, or None
+    /// when the sequence is over.
+    pub fn step(&mut self, screen_y: i32) -> Option<i32> {
+        if screen_y & !0xF == DEATH_DROP {
+            return None;
+        }
         if self.freeze > 0 {
             self.freeze -= 1;
             return Some(0);
@@ -35,7 +40,7 @@ impl Dying {
         self.vy = (self.vy + DEATH_GRAVITY).min(0x40);
         let dy = self.vy * 16;
         self.drop += dy;
-        (self.drop < DEATH_DROP * 256).then_some(dy)
+        Some(dy)
     }
 }
 
@@ -360,7 +365,7 @@ mod tests {
         let mut frames = 0;
         let mut top = 0;
         let mut y = 0;
-        while let Some(dy) = d.step() {
+        while let Some(dy) = d.step(0x40 + y / 256) {
             y += dy;
             top = top.min(y);
             frames += 1;

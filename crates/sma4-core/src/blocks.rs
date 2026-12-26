@@ -13,6 +13,7 @@ use sma4_assets::TileKind;
 
 use crate::level::{Level, TILE_PX};
 use crate::obj::ObjSprite;
+use crate::enemies::NO_SLOT;
 use crate::player::{Form, HITBOX_W, Player, SUB};
 
 /// Metatile left in the cell while the block bounces: solid, drawn by the bump sprite.
@@ -78,6 +79,8 @@ const DROP_VY: i32 = 0x10 * 16 - ITEM_GRAVITY;
 // Item timings from 0x0804E118: emerge timer starts at 0x3D, rising begins below 0x2D and
 // moves 1 px every 3 frames (sub-counter reloads with 2).
 const EMERGE_FRAMES: u8 = 0x3D;
+/// 0x0804A0C4's fall-out line: y 0x20000 (1/256 px).
+const ITEM_GONE_Y: i32 = 0x20000;
 const RISE_BELOW: u8 = 0x2D;
 const RISE_EVERY: u8 = 3;
 /// Horizontal speed byte 0x10 (1/16 px per frame) = 1 px per frame.
@@ -96,6 +99,9 @@ pub struct Bump {
     pub timer: u8,
     /// Upward displacement of the bouncing block, 1/256 px.
     pub lift: i32,
+    /// Displacement across of a block bumped sideways, and its speed (+0x10), 1/256 px.
+    pub shift: i32,
+    speed: i32,
     pub result: u8,
     /// Metatile the cell turns into when the bounce ends.
     pub final_metatile: u16,
@@ -131,6 +137,11 @@ pub struct Item {
     pub phase: ItemPhase,
     /// Frames left before the player can take it.
     pub grace: u8,
+    /// Its object slot (0x03007848 + 0x70 each), shared with the list's enemies
+    /// (`enemies::NO_SLOT` until the game gives it one, `Game::slot_items`).
+    pub slot: u8,
+    /// The floor probe found ground last frame (+0x13 bit 2).
+    pub grounded: bool,
 }
 
 impl Item {
@@ -290,6 +301,10 @@ pub enum HitFrom {
     Below,
     /// The raccoon's tail or a kicked shell (probe 4): bricks break even for a small player.
     Side,
+    /// A side probe (2 or 3, 0x0809FC1C): a wood block bumps sideways (object 0x1B), to
+    /// the right (0x03003CFB = 2) when the player moves right, or stands in the left half
+    /// of a cell; to the left (3) otherwise.
+    Wall { right: bool },
 }
 
 /// Tile 0x66 is skipped outside tileset 0 (0x0809FC1C); World 1 never uses tileset 0.
@@ -306,6 +321,7 @@ pub fn hit_block(level: &mut Level, player: &Player, tx: i32, ty: i32, from: Hit
     let behaviour = match from {
         HitFrom::Below | HitFrom::Side => level.rules.bump_behaviour[m as usize],
         HitFrom::Above => level.rules.land_behaviour[m as usize],
+        HitFrom::Wall { .. } => level.rules.side_behaviour[m as usize],
     };
     let small = player.form == Form::Small;
     let mut hi = level.rules.result_hi[m as usize];
@@ -376,7 +392,9 @@ pub fn hit_block(level: &mut Level, player: &Player, tx: i32, ty: i32, from: Hit
         k => level.rules.final_metatile[(k - 1) as usize],
     };
     level.set(tx, ty, BUMP_PLACEHOLDER);
-    let bump = Bump { tx, ty, timer: BUMP_FRAMES, lift: 0, result, final_metatile, from, high: false };
+    // The sideways bump's main runs from the frame after its init (`Bump::step_wall`).
+    let timer = if matches!(from, HitFrom::Wall { .. }) { BUMP_FRAMES + 1 } else { BUMP_FRAMES };
+    let bump = Bump { tx, ty, timer, lift: 0, shift: 0, speed: 0, result, final_metatile, from, high: false };
     Some((Some(bump), outcome))
 }
 
@@ -463,6 +481,9 @@ impl Bump {
     /// whether it ended. A block stood on carries the player and launches it at the end;
     /// `a_pressed` is this frame's new A press (0x03003AEC bit 0).
     pub fn step(&mut self, level: &mut Level, player: &mut Player, a_pressed: bool) -> (Option<Item>, bool) {
+        if let HitFrom::Wall { right } = self.from {
+            return self.step_wall(level, player, right);
+        }
         let mut spawned = None;
         if self.timer == BUMP_FRAMES {
             let kind = level.rules.item_types[(self.result & 0xF) as usize];
@@ -490,7 +511,7 @@ impl Bump {
         // above, it goes down first (+0x12 = the table value, not its negation).
         let speed = level.rules.bounce[self.timer as usize] as i32 * 16;
         match self.from {
-            HitFrom::Below | HitFrom::Side => self.lift += speed,
+            HitFrom::Below | HitFrom::Side | HitFrom::Wall { .. } => self.lift += speed,
             HitFrom::Above => {
                 self.lift -= speed;
                 // The player rides it: its speed follows the block's while the block rises
@@ -506,6 +527,62 @@ impl Bump {
     }
 }
 
+impl Bump {
+    /// A wood block bumped sideways (object 0x1B; init 0x08069E30, main 0x08069ECC; mGBA,
+    /// World 2-2's wood block at (26, 19), walked into while rising). The init (the frame
+    /// of the hit) sets the player's speed byte to -0x10 (pushed right) or 0x10 and sound
+    /// 0x60; the main runs from the next frame with the slot's timer 0x03003CC0 = 10:
+    /// * at 10 the item 0x08170340[result & 0xF] comes out of the cell, 1 px up, as from a
+    ///   head hit (the inits see 0x03003CFB = 2 / 3, not 0);
+    /// * each frame the block moves by its speed (0x08049DE0), then takes the next one,
+    ///   0x08170377[timer] (negated for a push to the left): 4 px out, back by timer 1;
+    /// * touching the player (0x08048AC4 with box 0x08169F44[1] = (1, 13, 2, 8)), it puts
+    ///   him beside it while the timer is 6 or more, then carries him by its speed;
+    /// * at 0 the cell gets its final tile and the object goes.
+    fn step_wall(&mut self, level: &mut Level, player: &mut Player, right: bool) -> (Option<Item>, bool) {
+        if self.timer > BUMP_FRAMES {
+            self.timer -= 1;
+            return (None, false);
+        }
+        if self.timer == 0 {
+            level.set(self.tx, self.ty, self.final_metatile);
+            return (None, true);
+        }
+        let mut spawned = None;
+        if self.timer == BUMP_FRAMES {
+            let kind = level.rules.item_types[(self.result & 0xF) as usize];
+            if matches!(kind, GROWTH_ITEM | ONE_UP | LEAF | FIRE_FLOWER | STAR) {
+                spawned = Some(Item::spawn(kind, self.tx, self.ty, player, self.from));
+            }
+        }
+        self.shift += self.speed;
+        let speed = level.rules.bounce[self.timer as usize] as i32 * 16;
+        self.speed = if right { speed } else { -speed };
+        // TODO(re): the push is not checked in mGBA (2-2's run moves away from the block).
+        let at = (self.tx * TILE_PX + self.shift.div_euclid(SUB), self.ty * TILE_PX);
+        if crate::enemies::rom_touch(player, at, WALL_BUMP_BOX) {
+            if self.timer < WALL_CARRY_BELOW {
+                player.x += self.speed;
+            } else {
+                // The frame's x (+0) is set, its fraction with it.
+                let frame_dx = (HITBOX_W / 2 - TILE_PX / 2) * SUB;
+                let block = self.tx * TILE_PX * SUB + self.shift;
+                let to = if block < player.x + frame_dx { block + TILE_PX * SUB } else { block - TILE_PX * SUB };
+                player.x = to - frame_dx;
+            }
+        }
+        self.timer -= 1;
+        (spawned, false)
+    }
+}
+
+/// The sideways bump's box (0x08169F44[0x0816A516[0x1B] & 0x3F]: x + 1, 13 wide, y + 2, 8
+/// high), and the timer below which it carries the player instead of placing him.
+const WALL_BUMP_BOX: (i32, i32, i32, i32) = (1, 13, 2, 8);
+const WALL_CARRY_BELOW: u8 = 6;
+/// 0x08069E30: the player's speed byte after hitting a wood block from the left / right.
+pub const WALL_BUMP_KNOCK: i32 = 0x10 * 16;
+
 impl Item {
     fn spawn(kind: u16, tx: i32, ty: i32, player: &Player, from: HitFrom) -> Self {
         let x = tx * TILE_PX;
@@ -516,7 +593,7 @@ impl Item {
         let dir = if player.px().0 <= x { 1 } else { -1 };
         if kind == LEAF {
             let (vy, timer, y) = if above { (LEAF_DROP, LEAF_DROP_TIME, y + LEAF_DROP_SUB) } else { (LEAF_POP, LEAF_POP_TIME, y + LEAF_POP_SUB) };
-            return Self { kind, x: x * SUB, y, vx: 0, vy: vy * 16, phase: ItemPhase::Popping { timer }, grace: LEAF_GRACE };
+            return Self { kind, x: x * SUB, y, vx: 0, vy: vy * 16, phase: ItemPhase::Popping { timer }, grace: LEAF_GRACE, slot: NO_SLOT, grounded: false };
         }
         // +0x24 = 0x10 for all three (0x0804E480 / 0x0804E548 / 0x0804E4E0), counted down
         // every frame, the rise included.
@@ -527,14 +604,14 @@ impl Item {
                 STAR => (dir * STAR_SPEED, ItemPhase::Walking),
                 _ => (0, ItemPhase::Walking),
             };
-            return Self { kind, x: x * SUB, y, vx, vy: DROP_VY, phase, grace };
+            return Self { kind, x: x * SUB, y, vx, vy: DROP_VY, phase, grace, slot: NO_SLOT, grounded: false };
         }
         let (vx, vy) = match kind {
             FIRE_FLOWER => (0, 0),
             STAR => (dir * STAR_SPEED, STAR_LAUNCH),
             _ => (dir * ITEM_SPEED, 0),
         };
-        Self { kind, x: x * SUB, y, vx, vy, phase: ItemPhase::Emerging { timer: EMERGE_FRAMES, sub: 0 }, grace }
+        Self { kind, x: x * SUB, y, vx, vy, phase: ItemPhase::Emerging { timer: EMERGE_FRAMES, sub: 0 }, grace, slot: NO_SLOT, grounded: false }
     }
 
     /// Leaf (0x0804EBE4), speeds in 1/16 px per frame.
@@ -586,6 +663,13 @@ impl Item {
                     if self.kind == STAR {
                         return self.walking(level);
                     }
+                    // 0x0804EA38: the speed across (0x0804E0F4) is set only with the floor
+                    // flag up and none yet, so it lands first and walks from the frame after
+                    // (checked in mGBA, World 2-2: the wood block's mushroom).
+                    if self.vx != 0 {
+                        self.phase = ItemPhase::Dropping { dir: self.vx.signum() };
+                        self.vx = 0;
+                    }
                 }
                 true
             }
@@ -595,14 +679,21 @@ impl Item {
                     self.vx = dir * ITEM_SPEED;
                     self.phase = ItemPhase::Walking;
                 }
-                self.px().1 < level.pixel_height() + TILE_PX
+                self.in_level(level)
             }
             ItemPhase::Walking => self.walking(level),
             ItemPhase::Popping { .. } | ItemPhase::Swaying { .. } => {
                 self.leaf();
-                self.px().1 < level.pixel_height() + TILE_PX
+                self.in_level(level)
             }
         }
+    }
+
+    /// 0x0804A0C4: gone once y reaches 0x200 px (its high half above 1; checked in mGBA,
+    /// World 2-2: the mushroom that fell down the shaft goes at y 0x1FF50 + 0x400); the
+    /// port keeps its old limit, the level's bottom + 16, in taller levels.
+    fn in_level(&self, level: &Level) -> bool {
+        self.y < ITEM_GONE_Y.max((level.pixel_height() + TILE_PX) * SUB)
     }
 
     fn walking(&mut self, level: &Level) -> bool {
@@ -611,11 +702,14 @@ impl Item {
         if landed && self.kind == STAR {
             self.vy = STAR_BOUNCE;
         }
-        self.px().1 < level.pixel_height() + TILE_PX
+        self.in_level(level)
     }
 
     /// Returns true if it is standing on the ground.
     fn walk(&mut self, level: &Level) -> bool {
+        if level.has_slopes() {
+            return self.walk_slopes(level);
+        }
         // Horizontal: turn around at walls.
         self.x += self.vx;
         let (px, py) = self.px();
@@ -645,6 +739,40 @@ impl Item {
             return true;
         }
         false
+    }
+
+    /// 0x08049EC0 in a slope tileset: move across and down by the speeds, the feet probe
+    /// (0x08045E00: (8, 16), as the enemies' `slope_floor`), then gravity, and on the
+    /// ground the snap 0x08045384 with speed 0. The port's speed is this frame's move
+    /// (gravity added first), so the frame after a landing moves by none (checked in mGBA,
+    /// World 2-2: the mushroom walks off the wood block once x + 8 is past its edge).
+    // TODO(re): the snap's slope offset (0x03007848 + 0xBD9) and slope floors.
+    fn walk_slopes(&mut self, level: &Level) -> bool {
+        self.x += self.vx;
+        let old_bottom = self.px().1 + ITEM_SIZE;
+        self.vy = if self.grounded { 0 } else { (self.vy + ITEM_GRAVITY).min(ITEM_MAX_FALL) };
+        self.y += self.vy;
+        let (px, py) = self.px();
+        // After both moves, the side probe (the enemies' (0 left, 15 right; 9 down)) in a
+        // wall only turns it, without a push back (mGBA, World 2-2: falling down a shaft one
+        // cell wide, x swings between its walls).
+        let front = px + if self.vx > 0 { ITEM_SIZE - 1 } else { 0 };
+        if self.vx != 0 && level.at(front.div_euclid(TILE_PX), (py + 9).div_euclid(TILE_PX)) == TileKind::Solid {
+            self.vx = -self.vx;
+        }
+        let ty = (py + ITEM_SIZE).div_euclid(TILE_PX);
+        let top = ty * TILE_PX;
+        self.grounded = self.vy >= 0
+            && match level.at((px + ITEM_SIZE / 2).div_euclid(TILE_PX), ty) {
+                TileKind::Solid => true,
+                TileKind::Top => old_bottom <= top,
+                TileKind::Empty => false,
+            };
+        if self.grounded {
+            self.y = (top - ITEM_SIZE) * SUB;
+            self.vy = 0;
+        }
+        self.grounded
     }
 
     /// Whether the item's box overlaps the player's.
@@ -838,12 +966,13 @@ mod tests {
             item.step(&lvl);
         }
         assert_eq!(start_y - item.px().1, 15);
-        // Walks right (away from the player) at 1 px/frame, then falls to the ground.
+        // Lands on the block for a frame (0x0804EA38 sets the speed with the floor flag
+        // up), then walks right (away from the player) at 1 px/frame and falls to the ground.
         let x0 = item.px().0;
         for _ in 0..10 {
             item.step(&lvl);
         }
-        assert_eq!(item.px().0 - x0, 10);
+        assert_eq!(item.px().0 - x0, 9);
         for _ in 0..200 {
             item.step(&lvl);
         }
@@ -863,6 +992,8 @@ mod tests {
             vy: 0,
             phase: ItemPhase::Walking,
             grace: 0,
+            slot: NO_SLOT,
+            grounded: false,
         };
         for _ in 0..80 {
             item.step(&lvl);

@@ -29,10 +29,12 @@ pub const DOOR_EXIT: u8 = 8;
 /// The door the player can go through: Some(frame x to snap to) for a wooden door, Some(None)
 /// for a dark one.
 pub fn entry(level: &Level, p: &Player, pressed: Buttons, class: u8) -> Option<Option<i32>> {
-    if !pressed.contains(Buttons::UP) || !p.on_ground {
+    // 0x0809588C runs before the move: the port's player is one ahead (mGBA, 0x18F: Up pressed
+    // at frame x 598 running to 600 does not open the door at 608, whose probe is x + 8).
+    let ((fx, fy), ground) = p.seen_frame();
+    if !pressed.contains(Buttons::UP) || !ground {
         return None;
     }
-    let (fx, fy) = p.frame();
     let big = p.form != Form::Small;
     let y = fy + if big { BODY_BIG } else { BODY_SMALL };
     let (tx, ty) = ((fx + 8).div_euclid(TILE_PX), level.row_at(y));
@@ -45,8 +47,12 @@ pub fn entry(level: &Level, p: &Player, pressed: Buttons, class: u8) -> Option<O
     if code != DOOR || (m >= 0x100) != big {
         return None;
     }
-    let x = fx + if fx & 8 != 0 { 0x10 } else { 0 };
-    Some(Some(x & !0xF))
+    Some(Some(snap_x(fx)))
+}
+
+/// The frame x a door centres the player at: the nearer 16-px column.
+pub fn snap_x(fx: i32) -> i32 {
+    (fx + if fx & 8 != 0 { 0x10 } else { 0 }) & !0xF
 }
 
 #[cfg(test)]
@@ -68,8 +74,12 @@ mod tests {
         level.solidity.high[0] = DOOR;
         let mut p = Player::spawn(3 * 16 + 6, 4 * 16);
         p.on_ground = true;
+        p.seen = (p.x, p.y, true);
         assert_eq!(p.form, Form::Small);
         assert_eq!(entry(&level, &p, Buttons::UP, 0), Some(Some(0x30)));
         assert_eq!(entry(&level, &p, Buttons::empty(), 0), None);
+        // The ROM tests the door before the move: here still a pixel short of it.
+        p.seen.0 = p.x - 15 * 256;
+        assert_eq!(entry(&level, &p, Buttons::UP, 0), None);
     }
 }

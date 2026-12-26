@@ -223,7 +223,17 @@ const STOMP_DEPTH: i32 = 32 - 19;
 /// 0x08169624[0] (small, or crouching) and [1] (big): x, width, y, height from the
 /// player's frame; 0x08169F44[1]: the object box of the Goomba-like types.
 const PLAYER_BOXES: [(i32, i32, i32, i32); 2] = [(4, 8, 17, 13), (3, 10, 5, 25)];
-const OBJECT_BOX: (i32, i32, i32, i32) = (1, 13, 2, 8);
+
+/// 0x08048718: an object's box (x, width, y, height from its position `at`, px) against
+/// the player's 0x08169624 box at his frame: the gap from the left (top) box's start to
+/// the other's may be up to the left (top) box's width (height).
+pub(crate) fn rom_touch(player: &Player, at: (i32, i32), (ox, ow, oy, oh): (i32, i32, i32, i32)) -> bool {
+    let (fx, fy) = player.frame();
+    let (bx, bw, by, bh) = PLAYER_BOXES[player.rom_box()];
+    let near = |a: i32, aw: i32, b: i32, bw: i32| if a <= b { b - a <= aw } else { a - b <= bw };
+    near(fx + bx, bw, at.0 + ox, ow) && near(fy + by, bh, at.1 + oy, oh)
+}
+pub(crate) const OBJECT_BOX: (i32, i32, i32, i32) = (1, 13, 2, 8);
 /// The Thwomp's box 0x08169F44[0x0816A516[0x8A] & 0x3F = 0x34]: x + 4, 0x11 wide, y + 4,
 /// 0x13 high.
 const THWOMP_BOX: (i32, i32, i32, i32) = (4, 0x11, 4, 0x13);
@@ -1092,6 +1102,21 @@ impl Enemy {
         !matches!(self.state, EnemyState::Squished(_) | EnemyState::Dead | EnemyState::Puff(_) | EnemyState::Sinking(_))
     }
 
+    /// A frame with the objects paused (0x03007848 + 0xBD1), for the kinds whose main does
+    /// more than draw then: the Boo's 0x0804FC28 keeps counting the frames the player looks
+    /// away (mGBA, 0x18E's transit pipe: it sets off as soon as he is out).
+    pub(crate) fn pause(&mut self, player: &Player) {
+        // A new one's first frame (its init 0x0804381C) passes all the same.
+        self.fresh = false;
+        // 0x08043DC8: a carried shell stays in Mario's hands, its timer held.
+        if matches!(self.state, EnemyState::Carried(_)) {
+            self.hold(player);
+        }
+        if self.kind == BOO && self.state == EnemyState::Walking {
+            self.step_boo(player, true);
+        }
+    }
+
     /// One frame. Returns false when the enemy should be removed.
     pub fn step(&mut self, level: &Level, player: &Player, frame: u32) -> bool {
         self.idle = std::mem::take(&mut self.fresh);
@@ -1127,7 +1152,7 @@ impl Enemy {
             EnemyState::Walking if self.kind == FIRE_SNAKE => self.step_fire_snake(level, player, frame),
             EnemyState::Walking if self.kind == CHAIN_CHOMP => self.step_chain_chomp(player),
             EnemyState::Walking if self.kind == THWOMP => self.step_thwomp(level, player),
-            EnemyState::Walking if self.kind == BOO => self.step_boo(player),
+            EnemyState::Walking if self.kind == BOO => self.step_boo(player, false),
             EnemyState::Walking if self.kind == ANGRY_SUN => self.step_angry_sun(player, frame),
             EnemyState::Walking if self.kind == WHIRLWIND => return self.step_whirlwind(player, frame),
             // Main 0x08051A08 in any other state (knocked out: state 6) breaks it into four
@@ -1197,10 +1222,9 @@ impl Enemy {
                 // ledge already falling (0x0C + 3).
                 let landed = if level.has_slopes() {
                     self.x += self.water_vx();
-                    let old_bottom = self.px().1 + self.height();
                     self.y += self.vy;
                     let wall = self.vx != 0 && self.slope_wall(level);
-                    let landed = self.fall_moved(level, old_bottom);
+                    let landed = self.fall_moved(level);
                     if wall {
                         self.wall_hit = Some(self.wall_probe());
                         self.vx = -self.vx;
@@ -1270,7 +1294,6 @@ impl Enemy {
             }
         }
         self.x += self.vx;
-        let old_bottom = self.px().1 + SIZE;
         self.y += self.vy;
         let v = (self.vy / 16) as i8;
         let v = if v >= PILE_DRIVER_MAX_FALL {
@@ -1285,7 +1308,7 @@ impl Enemy {
             self.vy = 16;
         }
         let hard = (self.vy / 16) as i8 > PILE_DRIVER_THUD_SPEED;
-        if self.land(level, old_bottom) {
+        if self.land(level) {
             self.thud = hard;
             self.vx = 0;
         }
@@ -1313,12 +1336,11 @@ impl Enemy {
             }
         }
         self.x += self.vx;
-        let old_bottom = self.px().1 + SIZE;
         self.y += self.vy;
         let turn = self.turn_px.contains(&((self.x >> 8) as u8)) || {
             let wall = self.vx != 0 && self.slope_wall(level);
             let probe = self.px();
-            self.floor_bit(level, old_bottom);
+            self.floor_bit(level);
             self.water(level, probe);
             wall
         };
@@ -1346,7 +1368,7 @@ impl Enemy {
         let mut probe = *self;
         let floor = self.vy >= 0
             && if level.has_slopes() {
-                probe.land(level, probe.px().1 + SIZE)
+                probe.land(level)
             } else {
                 let (px, py) = self.px();
                 probe.y = py.div_euclid(TILE_PX) * TILE_PX * SUB;
@@ -1483,7 +1505,9 @@ impl Enemy {
     /// least 16 px below him, 0x0804A3D8) by 0x0816E411, it faces 0x0816E413[side] and moves
     /// (0x08049DE0, 0x08049EA0). Else both speeds are 0. Then the contact (0x08048AC4: a
     /// touch hurts, 0x0804A5F4), the draw and the trail (0x08046970).
-    fn step_boo(&mut self, player: &Player) {
+    ///
+    /// `paused` (0xBD1): the count and the trail go on, a Boo on the move holds still.
+    fn step_boo(&mut self, player: &Player, paused: bool) {
         let (fx, fy) = player.frame();
         let (rx, ry) = (fx * SUB + player.x.rem_euclid(SUB), fy * SUB + player.y.rem_euclid(SUB));
         // 0x0804A3AC: +0x40 when (its x - his) >> 8 < 1.
@@ -1494,9 +1518,13 @@ impl Enemy {
             self.boo.stare = old + 1;
         }
         let moving = old >= BOO_STARE && self.x >> 8 != rx >> 8;
-        self.boo.started = moving && !self.boo.moving;
-        self.boo.moving = moving;
-        if moving {
+        self.boo.started = moving && !self.boo.moving && !paused;
+        if !paused || !moving {
+            self.boo.moving = moving;
+        }
+        if moving && paused {
+            // 0x0804FC28 only draws; the speeds stay.
+        } else if moving {
             let approach = |v: i32, plus: bool| {
                 let target = if plus { BOO_SPEED * 16 } else { -BOO_SPEED * 16 };
                 if v == target { v } else if plus { v + 16 } else { v - 16 }
@@ -1504,7 +1532,9 @@ impl Enemy {
             let right = toward(player, self.x) > 0;
             self.vx = approach(self.vx, right);
             self.facing_right = right;
-            let steps = ((self.y - ry) >> 10) as u8;
+            // In 0x18F he is a pixel off on the frames the room moves (`Player::room_step`;
+            // mGBA: the Boo turns up at 0x18F of his 0x181 when the ceiling comes down one).
+            let steps = ((self.y - ry - player.room_step * SUB) >> 10) as u8;
             let rise = (steps.wrapping_sub(BOO_RISE_STEPS) as i8) >= 0;
             self.vy = approach(self.vy, !rise);
             self.x += self.vx;
@@ -2253,9 +2283,8 @@ impl Enemy {
         self.wings_drawn = self.wings;
         // 0x08049EC0: move, collide, gravity; then one less (+0x12 - 1).
         let wall = self.move_x(level);
-        let old_bottom = self.px().1 + SIZE;
         self.y += self.vy;
-        let landed = self.land(level, old_bottom);
+        let landed = self.land(level);
         self.vy = (self.vy + GRAVITY).min(MAX_FALL) - HOP_LIFT;
         // Wings beat faster while it rises from the high hop.
         if self.hops == 0 && self.vy < 0 {
@@ -2365,7 +2394,6 @@ impl Enemy {
         self.wings_drawn = self.wings;
         // TODO(re): the mask is 0x0816E57E[0xC02 of the last floor test], 8 off slopes.
         self.body = (self.walk_count & 8 != 0) as u8;
-        let old_bottom = self.px().1 + SIZE;
         match self.phase {
             // 0x08054084: walk like a Goomba, take off when the timer runs out.
             0 => {
@@ -2373,7 +2401,7 @@ impl Enemy {
                 self.vx = if self.facing_right { WALK_SPEED } else { -WALK_SPEED };
                 let wall = self.move_x(level);
                 self.y += self.vy;
-                let landed = self.land(level, old_bottom);
+                let landed = self.land(level);
                 // 0x08049EC0: gravity after the move, then 2 less.
                 self.vy = (self.vy + GRAVITY).min(MICRO_PARA_MAX_FALL) - MICRO_PARA_LIFT;
                 if landed {
@@ -2408,7 +2436,7 @@ impl Enemy {
                     self.vy = MICRO_PARA_RISE;
                 }
                 self.y += self.vy;
-                self.fly(level, player, old_bottom);
+                self.fly(level, player);
             }
             // 0x080541C4: hover, bobbing, dropping a Micro-Goomba every 0x20 frames.
             _ => {
@@ -2423,7 +2451,7 @@ impl Enemy {
                     self.dropped = Some(MicroGoomba::new(self.x + 4 * SUB, self.y + 4 * SUB));
                 }
                 self.vy = if self.walk_count & 0x10 == 0 { MICRO_PARA_BOB } else { -MICRO_PARA_BOB };
-                self.fly(level, player, old_bottom);
+                self.fly(level, player);
             }
         }
     }
@@ -2560,7 +2588,7 @@ impl Enemy {
     /// 0x08053FBC and the flying phases' collision: speed toward 0x14 the way it faces, a
     /// turn toward the player every 0x40 frames of +0x1D, move; land (back to phase 0),
     /// walls (reverse), ceiling (stop rising and hover).
-    fn fly(&mut self, level: &Level, player: &Player, old_bottom: i32) {
+    fn fly(&mut self, level: &Level, player: &Player) {
         let target = if self.facing_right { MICRO_PARA_FLY } else { -MICRO_PARA_FLY };
         if self.vx != target {
             self.vx += if self.facing_right { 16 } else { -16 };
@@ -2571,7 +2599,7 @@ impl Enemy {
         }
         let wall = self.move_x(level);
         self.y += self.vy;
-        if self.land(level, old_bottom) {
+        if self.land(level) {
             self.vy = 0;
             self.phase = 0;
             self.hop_timer = MICRO_PARA_PHASE;
@@ -2796,16 +2824,15 @@ impl Enemy {
     /// returns true if standing on ground after the move.
     /// In water the speed is held above -0x18, gravity is 1 and the fall at most 0x10.
     fn fall(&mut self, level: &Level) -> bool {
-        let old_bottom = self.px().1 + self.height();
         self.y += self.vy;
-        self.fall_moved(level, old_bottom)
+        self.fall_moved(level)
     }
 
     /// `fall` once y has moved: land, water, gravity.
-    fn fall_moved(&mut self, level: &Level, old_bottom: i32) -> bool {
+    fn fall_moved(&mut self, level: &Level) -> bool {
         // 0x08046358 takes the water probe before the floor snaps the object.
         let probe = self.px();
-        let landed = self.land(level, old_bottom);
+        let landed = self.land(level);
         self.water(level, probe);
         if !landed {
             let (g, max) = if self.in_water { (WATER_GRAVITY, WATER_MAX_FALL) } else { (GRAVITY, MAX_FALL) };
@@ -2850,9 +2877,9 @@ impl Enemy {
     /// follow +0x33; falling (rising takes the ceiling branch) with no floor and a follow
     /// pending, it moves y down by it (0x0804545C) and tests again. Nothing is snapped and
     /// the speed is kept.
-    fn floor_bit(&mut self, level: &Level, old_bottom: i32) {
+    fn floor_bit(&mut self, level: &Level) {
         let mut test = *self;
-        self.grounded = test.land(level, old_bottom);
+        self.grounded = test.land(level);
         if level.has_slopes() {
             self.floor = test.floor;
             if self.grounded {
@@ -2868,14 +2895,16 @@ impl Enemy {
 
     /// Moves by `vy` and lands on the ground below.
     fn drop(&mut self, level: &Level) -> bool {
-        let old_bottom = self.px().1 + self.height();
         self.y += self.vy;
-        self.land(level, old_bottom)
+        self.land(level)
     }
 
-    /// Lands on the ground under the box if it is falling onto it; `old_bottom` is the
-    /// bottom before this frame's move.
-    fn land(&mut self, level: &Level, old_bottom: i32) -> bool {
+    /// 0x08045E00 -> 0x08045ABC(obj, 6), falling only: the feet probe (x + 8, y + height) in a
+    /// tile at least top-solid lands it when the feet are less than 6 px into the tile
+    /// (0x080453E8), and snaps it there (0x08045384). One point, so it falls off a ledge as
+    /// soon as its middle is past the edge (mGBA, 0x18E's Dry Bones). The Pile Driver's main
+    /// 0x08051A08 passes 0xFF (0x08045DF4): any depth.
+    fn land(&mut self, level: &Level) -> bool {
         if self.sinks(level) {
             return false;
         }
@@ -2888,12 +2917,8 @@ impl Enemy {
         let h = self.height();
         let ty = (py + h).div_euclid(TILE_PX);
         let top = ty * TILE_PX;
-        let cols = (px + 2).div_euclid(TILE_PX)..=(px + SIZE - 3).div_euclid(TILE_PX);
-        let lands = cols.into_iter().any(|tx| match level.at(tx, ty) {
-            TileKind::Solid => true,
-            TileKind::Top => old_bottom <= top,
-            TileKind::Empty => false,
-        });
+        let deep = self.kind != PILE_DRIVER && py + h - top >= FLOOR_DEPTH;
+        let lands = !deep && level.at((px + SIZE / 2).div_euclid(TILE_PX), ty) != TileKind::Empty;
         if lands && self.vy >= 0 {
             self.y = (top - h) * SUB;
             self.vy = 0;
@@ -3003,7 +3028,7 @@ impl Enemy {
     fn overlaps(&self, player: &Player) -> bool {
         if matches!(
             self.kind,
-            WALKER | KOOPA | RED_KOOPA | PARATROOPA | RED_PARATROOPA | FLYING_PARATROOPA | BUZZY | PARAGOOMBA | MICRO_PARAGOOMBA | DRY_BONES | CHAIN_CHOMP | FIRE_SNAKE | GREEN_CHEEP
+            WALKER | KOOPA | RED_KOOPA | PARATROOPA | RED_PARATROOPA | FLYING_PARATROOPA | BUZZY | PARAGOOMBA | MICRO_PARAGOOMBA | DRY_BONES | CHAIN_CHOMP | FIRE_SNAKE | GREEN_CHEEP | BOO
         ) {
             return self.touches(player);
         }
@@ -3018,12 +3043,7 @@ impl Enemy {
     /// may be up to the left (top) box's width (height). mGBA, 0x59: a Paratroopa 14 px
     /// below small Mario's box top is not touched yet.
     fn touches(&self, player: &Player) -> bool {
-        let (fx, fy) = player.frame();
-        let (bx, bw, by, bh) = PLAYER_BOXES[player.rom_box()];
-        let (ex, ey) = self.drawn.unwrap_or_else(|| self.px());
-        let (ox, ow, oy, oh) = OBJECT_BOX;
-        let near = |a: i32, aw: i32, b: i32, bw: i32| if a <= b { b - a <= aw } else { a - b <= bw };
-        near(fx + bx, bw, ex + ox, ow) && near(fy + by, bh, ey + oy, oh)
+        rom_touch(player, self.drawn.unwrap_or_else(|| self.px()), OBJECT_BOX)
     }
 
     /// Player contact for this frame.
@@ -3077,8 +3097,8 @@ impl Enemy {
         match self.state {
             // +0x64 bit 0x1000: 0x08048F80 sends even a landing to 0x08048D88, which hurts.
             EnemyState::Plant { .. } => Contact::HurtPlayer,
-            // 0x0816A516[0x59] = [0x89] = 0x1201: the Fire Snake and the Chain Chomp only hurt;
-            // [0x8A] = 0x1234, the Thwomp too.
+            // 0x0816A516[0x59] = [0x89] = 0x1201, [0x77] = 0x1001: the Fire Snake, the Chain
+            // Chomp and the Green Cheep Cheep only hurt too; [0x8A] = 0x1234, the Thwomp.
             EnemyState::Walking if matches!(self.kind, FIRE_SNAKE | CHAIN_CHOMP | THWOMP) => Contact::HurtPlayer,
             // The Boo's 0x08048AC4 -> 0x08048B18 -> 0x081698C8[0x2F] = 0x08048AD4: any
             // touch hurts (0x0804A5F4).
@@ -3435,8 +3455,18 @@ const OFFSCREEN_LEFT_WIDE: i32 = 0x60;
 /// 0x08169DA8[2] / [3]: the flying green Paratroopa's (0x0804A1B4).
 const OFFSCREEN_RIGHT_FAR: i32 = 0x180;
 const OFFSCREEN_LEFT_FAR: i32 = 0x80;
+/// 0x08045E00's depth: feet this far into a tile don't land on it.
+const FLOOR_DEPTH: i32 = 6;
+
 /// 0x0804B768: list objects take the highest free slot from here down (0xF: goal card).
-const LIST_SLOT_TOP: u8 = 0xE;
+pub(crate) const LIST_SLOT_TOP: u8 = 0xE;
+/// No object slot given yet.
+pub const NO_SLOT: u8 = 0xFF;
+
+/// 0x0804B768: the highest free object slot from 0xE down.
+pub(crate) fn top_free_slot(used: impl Iterator<Item = u8> + Clone) -> u8 {
+    (0..=LIST_SLOT_TOP).rev().find(|&i| !used.clone().any(|u| u == i)).unwrap_or(0)
+}
 
 impl GoombaPipe {
     pub fn new(s: &EnemySpawn) -> Self {
@@ -3497,9 +3527,12 @@ impl Enemy {
     // TODO(re): the other mains and states (shells) have their own.
     pub fn list_leaves(&self, camera_x: i32, counter: u32) -> bool {
         let limits = match (self.state, self.kind) {
-            (EnemyState::Walking, WALKER | KOOPA | PARATROOPA) => (OFFSCREEN_RIGHT_WIDE, OFFSCREEN_LEFT_WIDE),
+            // The green Cheep Cheep's 0x0805455C, state 2, also 0x0804A1A8 (mGBA, World 2-2).
+            (EnemyState::Walking, WALKER | KOOPA | PARATROOPA | GREEN_CHEEP) => (OFFSCREEN_RIGHT_WIDE, OFFSCREEN_LEFT_WIDE),
             // The Boo's 0x0804FC28 also 0x0804A1C0 (mGBA, 0x18E: freed past camera + 0x120).
             (EnemyState::Walking, RED_KOOPA | RED_PARATROOPA | BOO) | (EnemyState::Plant { .. }, _) => (OFFSCREEN_RIGHT, OFFSCREEN_LEFT),
+            // The Dry Bones' 0x0806EDE8 and the Thwomp's 0x0806E8F0 too (mGBA, 0x18E).
+            (EnemyState::Walking, DRY_BONES | THWOMP) | (EnemyState::Collapsed { .. }, _) => (OFFSCREEN_RIGHT, OFFSCREEN_LEFT),
             // 0x08053C04: 0x0804A1B4 (param 2).
             (EnemyState::Walking, FLYING_PARATROOPA) => (OFFSCREEN_RIGHT_FAR, OFFSCREEN_LEFT_FAR),
             _ => return false,
@@ -3537,6 +3570,21 @@ pub struct Spawner {
     fortress: Vec<EnemySpawn>,
     /// The airship's generators and propellers whose column was reached (`crate::ship`).
     ship: Vec<EnemySpawn>,
+    /// The camera bands (0xE0 / 0xE1 pairs) of the list, for the object slots they hold.
+    bands: Vec<BandSlot>,
+}
+
+/// A camera band's object (`crate::camera_zones` does its work): it takes a slot when the
+/// column of one of its ends comes up (the other end, spawned later, deletes itself: its
+/// init sees the band's flag, 0x08057AA4), and frees it off screen (0x08057FD8: the right
+/// end more than 0x40 px left of the camera, or the left end past camera + 0x12F). The
+/// slots count for the others' off-screen test, which is phased by them (mGBA, 0x18E: the
+/// Thwomps spawn in slots 0xC, 0xB, 0xA next to its band in 0xD).
+#[derive(Debug, Clone, Copy)]
+struct BandSlot {
+    left: i32,
+    right: i32,
+    slot: u8,
 }
 
 impl Spawner {
@@ -3548,7 +3596,23 @@ impl Spawner {
                 || crate::fortress::OBJECTS.contains(k)
                 || crate::ship::handles(*k)
         };
-        Self { pending: list.iter().copied().filter(|e| wanted(&e.kind)).collect(), ..Self::default() }
+        let bands = crate::camera_zones::band_ends(list).map(|(l, r)| BandSlot { left: l, right: r, slot: NO_SLOT }).collect();
+        let band = |k: u16| k == crate::camera_zones::BAND_LEFT || k == crate::camera_zones::BAND_RIGHT;
+        Self { pending: list.iter().copied().filter(|e| wanted(&e.kind) || band(e.kind)).collect(), bands, ..Self::default() }
+    }
+
+    /// The object slots the camera bands hold.
+    pub(crate) fn band_slots(&self) -> impl Iterator<Item = u8> + '_ {
+        self.bands.iter().map(|b| b.slot).filter(|&s| s != NO_SLOT)
+    }
+
+    /// 0x08057FD8, the bands' off-screen test.
+    pub(crate) fn step_bands(&mut self, camera_x: i32) {
+        for b in &mut self.bands {
+            if b.right - camera_x < -0x40 || b.left - camera_x > 0x12F {
+                b.slot = NO_SLOT;
+            }
+        }
     }
 
     /// The columns (left edge, px) whose entries spawn this frame: on the first frame
@@ -3568,7 +3632,8 @@ impl Spawner {
     /// Moves list entries whose column came up into `active`, Goomba pipes into `pipes`
     /// (0x0804B460 shifts the eight generator slots and puts the new one first). Columns
     /// left of the level never spawn anything (the page test fails on them).
-    pub fn spawn(&mut self, camera_x: i32, player: &Player, active: &mut Vec<Enemy>, pipes: &mut Vec<GoombaPipe>) {
+    /// `taken`: the other objects' slots (the block items').
+    pub fn spawn(&mut self, camera_x: i32, player: &Player, active: &mut Vec<Enemy>, pipes: &mut Vec<GoombaPipe>, taken: &[u8]) {
         let columns = self.columns(camera_x);
         let mut goal = false;
         let mut autoscroll = None;
@@ -3577,12 +3642,22 @@ impl Spawner {
         let quota = &mut self.quota;
         let fortress = &mut self.fortress;
         let ship = &mut self.ship;
+        let bands = &mut self.bands;
         self.pending.retain(|s| {
             let x = s.col as i32 * TILE_PX;
             if !columns.contains(&x) {
                 return true;
             }
             match s.kind {
+                crate::camera_zones::BAND_LEFT | crate::camera_zones::BAND_RIGHT => {
+                    let held: Vec<u8> = active.iter().map(|a| a.slot).chain(taken.iter().copied()).chain(bands.iter().map(|b| b.slot)).collect();
+                    if let Some(b) = bands.iter_mut().find(|b| b.left == x || b.right == x)
+                        && b.slot == NO_SLOT
+                    {
+                        b.slot = top_free_slot(held.into_iter());
+                    }
+                    return true;
+                }
                 GOOMBA_PIPE => {
                     pipes.insert(0, GoombaPipe::new(s));
                     pipes.truncate(GENERATOR_SLOTS);
@@ -3598,8 +3673,7 @@ impl Spawner {
                     let mut e = Enemy::spawn(s, player);
                     e.fresh = true;
                     e.record = Some(*s);
-                    // 0x0804B768: the highest free object slot from 0xE down.
-                    e.slot = (0..=LIST_SLOT_TOP).rev().find(|&i| !active.iter().any(|a| a.slot == i)).unwrap_or(0);
+                    e.slot = top_free_slot(active.iter().map(|a| a.slot).chain(taken.iter().copied()).chain(bands.iter().map(|b| b.slot)));
                     active.push(e);
                 }
             }
@@ -4213,6 +4287,41 @@ mod tests {
     }
 
     #[test]
+    fn a_walker_falls_once_its_middle_is_past_the_ledge() {
+        // One floor probe, 8 px across (0x08169E78): mGBA, 0x18E's Dry Bones at x 0x2C780.
+        let (w, h) = (12, 10);
+        let mut kinds = vec![TileKind::Empty; w * h];
+        kinds[5 * w + 6..6 * w].fill(TileKind::Solid);
+        let lvl = Level::from_kinds(w, h, &kinds);
+        let p = Player::spawn(0, 4 * TILE_PX);
+        for kind in [WALKER, DRY_BONES] {
+            let mut e = Enemy::spawn_at(kind, 8 * TILE_PX, 4 * TILE_PX, &p);
+            let mut f = 0;
+            while e.vy == 0 && f < 400 {
+                e.step(&lvl, &p, f);
+                f += 1;
+            }
+            assert!(f > 1 && f < 400, "{kind:#x} walked, then fell");
+            assert_eq!((e.x + 8 * SUB).div_euclid(SUB), 6 * TILE_PX - 1, "{kind:#x}");
+        }
+    }
+
+    #[test]
+    fn a_boo_counts_the_players_back_through_a_pause_but_holds_still() {
+        // 0x0804FC28 with 0xBD1 set (mGBA, 0x18E's transit pipe).
+        let mut p = Player::spawn(200, 100);
+        p.facing_left = false;
+        let mut b = Enemy::spawn_at(BOO, 40, 100, &p);
+        for _ in 0..40 {
+            b.pause(&p);
+        }
+        assert_eq!(b.boo.stare, BOO_STARE);
+        assert_eq!((b.px(), b.vx, b.boo.moving), ((40, 100), 0, false));
+        b.step_boo(&p, false);
+        assert!(b.boo.started && b.vx > 0, "off on the first frame after");
+    }
+
+    #[test]
     fn stomped_koopa_becomes_a_shell_that_wakes_up_later() {
         let lvl = level();
         let p0 = far_player();
@@ -4593,16 +4702,16 @@ mod tests {
         let mut sp = Spawner::new(&[enemy(WALKER, 5), enemy(WALKER, 0x12), enemy(0xA7, 6), enemy(KOOPA, 0x11), enemy(WALKER, 0x40)]);
         let player = Player::spawn(0, 0);
         let mut active = Vec::new();
-        sp.spawn(0, &player, &mut active, &mut Vec::new());
+        sp.spawn(0, &player, &mut active, &mut Vec::new(), &[]);
         assert_eq!(active.len(), 2);
-        sp.spawn(0, &player, &mut active, &mut Vec::new());
+        sp.spawn(0, &player, &mut active, &mut Vec::new(), &[]);
         assert_eq!(active.len(), 2, "the camera has not moved");
         // Scrolling right: column 0x12 comes up at camera 0x10 (0x10 + 0x110 = 0x120).
-        sp.spawn(0x0F, &player, &mut active, &mut Vec::new());
+        sp.spawn(0x0F, &player, &mut active, &mut Vec::new(), &[]);
         assert_eq!(active.len(), 2);
-        sp.spawn(0x10, &player, &mut active, &mut Vec::new());
+        sp.spawn(0x10, &player, &mut active, &mut Vec::new(), &[]);
         assert_eq!(active.len(), 3);
-        sp.spawn(0x10, &player, &mut active, &mut Vec::new());
+        sp.spawn(0x10, &player, &mut active, &mut Vec::new(), &[]);
         assert_eq!(active.len(), 3, "once");
     }
 
@@ -5024,6 +5133,20 @@ mod tests {
         e.frame_seen = 2;
         assert_eq!(e.contact(&small), Contact::None, "tested every other frame");
     }
+    /// 0x08048718 with box 1: x + 1, 13 wide, against a small player's x + 4 (mGBA, 0x18F: he
+    /// is hurt 13 px from box to box, not 14).
+    #[test]
+    fn a_boo_touches_by_the_roms_box() {
+        let mut p = Player::spawn(200, 200);
+        p.on_ground = true;
+        let (fx, fy) = p.frame();
+        for (gap, hurt) in [(14, Contact::None), (13, Contact::HurtPlayer)] {
+            let mut b = Enemy::spawn_at(BOO, fx + 4 - 1 - gap, fy + 17, &p);
+            b.idle = false;
+            assert_eq!(b.contact(&p), hurt, "gap {gap}");
+        }
+    }
+
     #[test]
     fn boo_follows_while_the_player_looks_away() {
         let lvl = level();
