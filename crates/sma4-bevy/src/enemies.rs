@@ -300,6 +300,8 @@ fn sync_enemies(
         let dead = e.state == EnemyState::Dead || e.flipped || on_ceiling;
         let mut sprite = Sprite::from_image(image.clone());
         sprite.flip_y = dead;
+        // A shell about to wake rocks (0x08046D58).
+        let x = x + e.rocked as i32;
         // Cell centre in level pixels. Koopa cells put the 16x16 box at KOOPA_ORIGIN; flipped
         // upside down, the shell must stay over the box, so the centre moves down 16 px.
         let (cx, cy) = if kind == enemies::WALKER {

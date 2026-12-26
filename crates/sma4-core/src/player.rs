@@ -339,6 +339,16 @@ impl Pose {
     }
 }
 
+/// What the ROM's scroll reads of the player (`Player::look_ahead`): his speeds (1/256 px) once
+/// updated after the move, whether he still slides and where he faces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Ahead {
+    vx: i32,
+    vy: i32,
+    slides: bool,
+    facing_left: bool,
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Player {
     /// Top-left of the hitbox, 1/256 px.
@@ -445,6 +455,15 @@ pub struct Player {
     push_taken: i32,
     /// x after this frame's move, before the walls (`scroll_centre`).
     moved_x: Option<i32>,
+    /// The speed x that move left, before a wall stopped it (`look_ahead`).
+    moved_vx: i32,
+    /// That move began on a slope (+0x94), and sliding (+0x28).
+    moved_on_slope: bool,
+    moved_slide: bool,
+    /// This step only made the move a hold had put off (`put_off`, `late_move`).
+    let_go: bool,
+    /// What the scroll reads of the update after this move (`look_ahead`).
+    ahead: Option<Ahead>,
     /// Sliding down a slope (+0x28): the speed byte, set as the speed every frame.
     pub slide: i32,
     /// The head probe's y (pixels) when the last head hit was reported, before the snap
@@ -656,16 +675,13 @@ impl Player {
         self.ceiling_touch.then_some(self.head_probe_y)
     }
 
-    /// The frame y the scroll of modes 0 and 1 follows: from before this step's collision
-    /// (a slope's follow shows a frame later), but on the floor on the step he lands
-    /// (mGBA, 0x040: 17 landings on its slopes, 3 on its flat floor).
-    pub(crate) fn scroll_y(&self) -> i32 {
-        if self.on_ground && !self.grounded { self.frame().1 } else { self.moved_frame().1 }
-    }
-
-    /// The speed y (1/256 px) of that step's move.
+    /// The speed y (1/256 px) the vertical scroll reads (+0x1D).
     pub(crate) fn scroll_vy(&self) -> i32 {
-        if self.moved_now { self.moved_vy } else { self.vy }
+        match self.ahead {
+            Some(a) => a.vy,
+            None if self.moved_now => self.moved_vy,
+            None => self.vy,
+        }
     }
 
     /// Moved by a pipe instead: `moved_frame` is where he is.
@@ -850,6 +866,8 @@ impl Player {
         // 0x080A8000: the puff (+0x3E) and the grow / shrink steps (+0x3B) replace the
         // player's update while they run.
         self.moved_now = false;
+        self.let_go = false;
+        self.ahead = None;
         self.skidding = false;
         self.held = held;
         self.side_pipe = None;
@@ -878,11 +896,13 @@ impl Player {
             self.caught_up = true;
             self.x += dx;
             self.y += dy;
+            self.let_go = true;
             return None;
         }
         if let Some((dx, dy)) = self.late_move.take() {
             self.x += dx;
             self.y += dy;
+            self.let_go = true;
             return None;
         }
         self.update(held, pressed, map, frame)
@@ -1566,7 +1586,7 @@ impl Player {
     /// Tail hit box (x, y, w, h) in pixels while the whip is on a hitting frame
     /// (0x08049970: x + 0x08169D82[facing], 12 wide; y + 16, 15 high in the 16x32 frame).
     pub fn tail_box(&self) -> Option<(i32, i32, i32, i32)> {
-        if !self.is_raccoon() || !matches!(self.whip, 8 | 9 | 12 | 13) {
+        if !self.tail_hitting_for_projectiles() {
             return None;
         }
         let (fx, fy) = self.frame();
@@ -1574,7 +1594,7 @@ impl Player {
         Some((fx + dx, fy + 16, 12, 15))
     }
 
-    /// Whether the ROM's projectiles (0x0808EAA4) see the tail on a hitting frame
+    /// Whether the ROM's objects (0x08049970) and projectiles (0x0808EAA4) see the tail on a hitting frame
     /// (0x08169D88[+0x6A]: 8, 9, 12, 13). The ROM sets +0x6A = 0x12 before its timer loop
     /// takes 1 off in the same frame (mGBA: 17 after the press frame), so its +0x6A is
     /// `whip` - 1 when they run.
@@ -1948,6 +1968,60 @@ impl Player {
             self.vx = 0;
         }
         self.moved_x = Some(self.x);
+        self.moved_vx = if self.stopped_from != 0 { self.stopped_from } else { self.vx };
+        self.moved_on_slope = self.push != 0;
+        self.moved_slide = self.slide != 0;
+    }
+
+    /// Works out `ahead`, what the scroll of this step reads. The ROM moves, updates the speeds,
+    /// scrolls and then collides (0x080952F0); the port updates before it moves, so those are
+    /// the next step's speeds, taken with the buttons held now and from the speeds before this
+    /// step's collision.
+    pub(crate) fn look_ahead(&mut self, held: Buttons, map: &Level, frame: u32) {
+        self.ahead = None;
+        if !self.moved_now && !self.let_go {
+            return;
+        }
+        let mut next = self.clone();
+        if self.landed() {
+            next.on_ground = false;
+        }
+        if next.vy == 0 && !next.on_ground {
+            next.vy = self.moved_vy;
+        }
+        (next.bonk, next.bump_speed) = (false, false);
+        next.step(held, Buttons::empty(), map, frame);
+        if next.moved_now {
+            self.ahead = Some(Ahead { vx: next.moved_vx, vy: next.moved_vy, slides: next.moved_slide, facing_left: next.facing_left });
+        }
+    }
+
+    /// A step for the camera's tests: moved `dy` px lower than where the collision left him.
+    #[cfg(test)]
+    pub(crate) fn moved_lower(&mut self, dy: i32, landed: bool, on_slope: bool) {
+        (self.moved_now, self.on_ground, self.grounded) = (true, true, !landed);
+        self.moved = (self.x, self.y + dy * SUB);
+        self.moved_on_slope = on_slope;
+    }
+
+    /// Landed in this step's collision (in the air when the step began, +0x87).
+    pub(crate) fn landed(&self) -> bool {
+        self.moved_now && self.on_ground && !self.grounded
+    }
+
+    /// The speed x the horizontal scroll reads (+0x1C).
+    pub(crate) fn scroll_vx(&self) -> i32 {
+        self.ahead.map_or(self.vx, |a| a.vx)
+    }
+
+    /// The facing the horizontal scroll reads (+0x60), true left.
+    pub(crate) fn scroll_facing(&self) -> bool {
+        self.ahead.map_or(self.facing_left, |a| a.facing_left)
+    }
+
+    /// On a slope (+0x94, from the last collision) or sliding (+0x28), for the vertical scroll.
+    pub(crate) fn scroll_on_slope(&self) -> bool {
+        self.moved_now && self.moved_on_slope || self.ahead.map_or(self.slide != 0, |a| a.slides)
     }
 
     /// The centre x the horizontal scroll follows: where this frame's move put the player,

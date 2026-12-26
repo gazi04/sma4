@@ -1409,12 +1409,50 @@ also throws him to the GBA's side (it was the other one).
 
 ### 79. The pyramid's ceiling beetles
 - `enemies.rs`: the ceiling Buzzy Beetle 0x68: walks upside down, turns where the ceiling ends and
-  at walls, drops near Mario as a Buzzy's shell that sets off toward him from the floor and
-  passes other enemies by until carried.
+  at walls, drops near Mario as a Buzzy's shell that sets off toward him from the floor. (It was
+  written to pass other enemies by; wrong, see group 80.)
 - `enemies.rs`, `lib.rs`: sliding shells, all of them, are removed off screen like other enemies
   (0x08042E2C) and their enemy can come back; before, they slid on.
 - `sma4-bevy`: drawn from the Buzzy's sheet upside down; upside-down Buzzy shells sit 2 px lower.
 - Checked in mGBA. The fortress's 13 replays and 8a's scripts are unchanged. No re-extraction.
+
+### 80. Shells and stomps as in the ROM
+- `enemies.rs`: a shell dropped from the ceiling knocks out other enemies like any other (group 79
+  had it wrong). The ceiling beetle ignores touches and the star; the tail knocks it out.
+- Resting shells bounce and lose half their speed on landing, turn walkers away and are removed
+  off screen. Sliding ones hit one enemy a time, in slot order, and spare Mario only when he runs
+  after them.
+- The tail hits a frame later than before, throws enemies higher, waits 8 frames before hitting
+  the same one again, and gives no points for a Koopa or Buzzy turned into a shell.
+- Stomps: to the subpixel, and not while Mario rises, but for chains and flight. Rising over a Dry
+  Bones does nothing. An enemy that hurts Mario turns toward him.
+- Knocked-out enemies move before their speed grows, as in the ROM.
+- Checked in mGBA with 446 random scripts in the pyramid's hall (201915 rows, small, big, fire
+  and raccoon Mario, star); what is left is in `docs/world2.md`. Of the fortress's 13 replays 12
+  are unchanged and one passes over a Dry Bones it used to stomp. No re-extraction.
+
+### 81. Buzzys and shells on slopes
+- `enemies.rs`: walking enemies that meet turn away from each other (they walked through), and a
+  walker turns from a resting shell whichever came first.
+- A shell kicked at the foot of a step in a slope gets over it. A knocked-out enemy falls past
+  slopes as in the ROM.
+- Shells about to wake rock 1 px from side to side (`sma4-bevy` too), and are touched there.
+- Walkers and shells leave past the level's left edge instead of turning at it.
+- `enemies.rs`, `lib.rs`: an enemy that falls into a pit lasts to y 0x200 and can come back;
+  knocked-out ones go once far off screen; both also while the game is paused. A shell thrown up
+  comes back down off a ceiling.
+- A shell let go starts from where it was held, the way Mario faces; let go inside a wall it is
+  knocked out for 100 points. Picked up from a slope it sits up to a follow lower for one frame.
+- `lib.rs`, `camera_zones.rs`, `player.rs` (`look_ahead`): the camera reads Mario's speed and
+  facing as the ROM's does, after the speed update and before the collision. On slopes it follows
+  him up or down by up to 7 px a frame, a landing that lifts him lifts it too, it scrolls through
+  a tail whip, and it stays while he is frozen. This is in every level, not just the pyramid.
+- `enemies.rs`: list entries spawn at the side the scroll faces (0x03003AFE), also with the camera
+  at rest.
+- Checked in mGBA with 320 random scripts on the pyramid's slopes and stairs, 36 with shells let go
+  at walls, and 8d's 446 (what is left is in `docs/world2.md`). 12 of the fortress's 13 replays
+  are unchanged; in `b48` the camera is 1 px off the old port's on 7 rows its ROM recording does
+  not cover. No re-extraction.
 
 ## Documentation
 

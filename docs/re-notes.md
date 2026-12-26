@@ -1028,7 +1028,9 @@ which dispatches the map sub-state 0x0300385D through 0x08135D88 (34 entries; 0 
   Hits on 0x08169D88[+0x6A] = frames 8, 9, 12, 13 (0x08049970): box x + 0x08169D82[facing]
   (17 / -12), 12 wide, y + 0x10, 15 high in the 16x32 frame. 0x080496B8 -> 0x0804955C:
   0x0816A3E8[type] bit 0x40 clear (Goomba) -> state 6; set (Koopas) -> state 3, timer 0xFF,
-  upside down (+0x1A = 0x80), Paratroopa -> Koopa; vy 0xD0, vx 0x08169D80[side] (-8/+8).
+  upside down (+0x1A = 0x80), Paratroopa -> Koopa; vy 0xB0 (0xE4 in water), vx 0x08169D80[side]
+  (-8/+8, half more in water), +0x26 = 8 (0x10 with the player in water): no second tail hit
+  until it runs out. Not on state 4.
   Blocks: 0x0809A748 on frame 9 probes (dy, dx) 0x08172DF8 = (24, -7) / (24, 22) and calls
   the block hit 0x0809FC1C(4).
 * Damage 0x0804A5F4: forms 1-3 request form 1 (+0x50 = 2); big shrinks (+0x3B = 0x2F).
@@ -1114,7 +1116,21 @@ Paragoomba, 0xA0/0xA2 Piranha Plants, 0xA4 Venus Fire Trap, 0x41 goal card.
   0x08042C10 every other frame: touched object
   -> 0x08042BA4 state 6, vy 0xD0, vx +/-0x10 in the shell's direction (two shells: both).
   Spin frames 0x0816942A[(0x03003CF6 >> 1) & 3] = 4,6,5,6 with h-flip 0x08169426.
-* Side contact with a sliding shell (0x08048D88) hurts only when it moves toward the player.
+* Side contact with a sliding shell (0x08048D88) hurts unless the player's speed byte is not 0,
+  has the shell's sign and he is behind it (his side, 0x08049F48, is not the one he heads for).
+  Any other hurting touch turns types with 0x0816A770 bit 0x10 (Goomba, Koopas, Buzzy, ...)
+  toward him.
+* 0x08048F80, stomp or side: a stomp needs his frame's y at most object y - 0x13 px, compared in
+  1/256 px (0x12 on an object rising faster than 0x20, 0xE sliding, 8 for one in water: not
+  ported), and no rising player (+0x1D < 0, the speed after this frame's gravity) unless he is
+  flying (+0x20) or in a chain (+0x5A). The Dry Bones' own 0x0806EE40: touched from above by a
+  rising player, nothing happens.
+* 0x08042C10 picks one object a time, on frames where slot + 0x03003AE8 is odd, slots 14 to 0.
+* State 3 (0x08043984): on landing the speed byte halves and it bounces with -(vy >> 2) when that
+  is over 2. 0x080438BC, frames where slot + counter is even: walkers in lower slots touching the
+  resting shell turn away from it. States 3 and 5 are both removed off screen by 0x0804A1C0.
+* Sliding (+0x28) into a shell from the side knocks it out too (0x080493AC); into a walker it hurts.
+* State 6: moved, then + 3 to the speed.
 
 ## Paragoomba (type 0x73, main 0x08053E9C)
 1-1 has one at column 0x3B, row 0x18. Init 0x080533A0 like the Goomba (faces the player);
@@ -2173,6 +2189,21 @@ then 0x080675D0 draws the box. Ghidra: register the touch table with
   +0x20, +0x26, +0x104 bits, +0x7B, +0x7C, +0x98). 0x0809C638 first: a lock (+0xA2) moves
   the camera 3 px a frame toward +0xAC. Else 0x08099624: camera < 0xF0 or +0xC6 -> the
   flying zone and 0x080996F0(+0xDA), otherwise 0x080996F0(0xF0).
+* Order in the player's update (0x080952F0): move and speeds (0x0809588C), scroll (0x0809869C),
+  collision (0x0809A190). So the scroll reads the speeds after the update and before a wall,
+  floor or ceiling stops them, and +0x94 (the slope's push, 0x0809ECA8) and +0x28 from the last
+  collision. The port updates before it moves: `Player::look_ahead` runs the next update for it.
+* 0x080996F0's step is 0x08172D6F[|+0x1D| >> 4], but 7 with +0x28, +0x94 or +0x104 bit 0x20 set:
+  on any slope, whatever the speed.
+* 0x080A49FC, from the landing 0x080A3A5C: in the air last frame (+0x87), no fixed camera, no
+  autoscroll, and the y before the collision (+0x10) - camera y = +0xCE (the camera is following
+  him down): camera y -= what the collision lifted him, not above 0xF0 / +0xDA (mode 2: +0x9C).
+  mGBA, 0x040: up to 8 px in one frame.
+* The x scroll during a tail whip (+0x6A; also +0x1E, +0x7A): the direction bit +0x104 & 0x40
+  follows the speed's sign alone, and the turn does not skip the scroll.
+* 0x03003AFE with the camera at rest: facing left it is 1 up to screen x 0x70, but 0 at 0x71
+  (the branch that scrolls right, by 0). The edge spawner reads it, so a turn alone can spawn an
+  entry of the other side (mGBA, 0x040).
 * 0x03003CE0 includes the screen shake: after a Thwomp's landing the camera moves by up to
   the shake's offset while the player is at the edge of the dead zone (mGBA, 0x18E).
 * 0x0809869C skips the x scroll (to 0x080992A6) on the frame the facing +0x60 differs from
@@ -4102,8 +4133,40 @@ Checked in mGBA from the map node on (`target/mgba/pyr/`), except where a routin
   level (lists 0x80, 0xE5, 0xE9), only unit tests.
 * Off-screen test 0x0804A0C4 in levels less than 0x200 px tall (0x03007848 + 0xDEA = 0): a list
   enemy fallen to y 0x200 is removed and its record can spawn again. mGBA: two Buzzy Beetles
-  that fell into 0x040's pit came back when Mario did. The port removes them at the level's
-  bottom (y 0x1C0) and they stay gone: open, see `docs/world2.md`, 8e.
+  that fell into 0x040's pit came back when Mario did. It runs while objects are paused too.
+  Left of the level its x is divided by 0x100 toward 0, not down.
+
+## Walkers meeting, shells and slopes
+
+* Object loop 0x08044AF0: slots high to low; per slot +0x23.., +0x2E and the timer +0x34 count
+  down (+0x34 at 0x60 and above only on every 2nd frame, 4th when carried), then 0x08044958:
+  +0x6C = 0 unless state 5, the off-screen flags +0x1B / +0x14, the state's main. A higher slot
+  that looks at a lower one's flags sees last frame's.
+* 0x0805353C (from 0x08053704, 0x080538FC, 0x0806EDE8 ...): on even frames, for types with
+  0x0816A9CA & 3 = 1, away from walls, not just turned (+0x27) and in view: each lower slot in
+  state 2 or 3 whose box touches (0x08048718) turns this one away from it (+0x1A bit 6); in state
+  2 it turns too, away from this one, and both slope follows +0x33 change sign (0x080534B0).
+  0x08053704 calls it after its move, 0x080538FC before.
+* Probes left of the level read column 0 (0x08045FE4; not in level 0x158).
+* State 5, first frame (+0x6C = 0) with a wall: y - 0x300 and all probes again (0x080441A4). On a
+  step in a slope tileset the grounded wall probe (2, 1 / 14) then clears the step's top.
+* State 6 in a slope tileset: 0x08045ABC still runs on it, so a pending +0x33 moves it down once
+  (0x0804545C) and is set again over a slope; nothing lands it, and 0x08045430 (feet in the fill
+  under a slope) leaves states 4 and 6 where they are.
+* Its removal 0x080437A8: y >= 0x200, or x - camera outside -0x80..0x16F: slot freed, record kept
+  (no respawn), but for types with 0x0816A18E bit 1.
+* A shell about to wake rocks: 0x08042A00, after the draw, sets +0x2E = timer & 7 while the timer
+  is below 0x60; 0x08046D58 draws at x + (+0x2E & 1), and contacts use that place. A kick draws it
+  twice in its frame. mGBA: read from the object's bytes over a whole run.
+* B let go, 0x080436A0 from state 4: 0x08043434 does not run, so the shell keeps last frame's
+  place; side by the player's facing +0x60 (not by where it is), speed 0x08169420[side] + half the
+  player's if he goes that way. First 0x08043630 (not for 0x5C): the probes 0x08045DF4 facing
+  that way, then 2 px lower; a wall in either: state 6, speed (0, 0xC0), 100 points (0x08093560
+  kind 5). mGBA, 0x040: 12 of 12 at the stairs.
+* 0x08043434 ends with 0x08045DF4 too: a follow +0x33 left from the slope it was picked up from
+  puts it that much lower on the first held frame.
+* Resting shell and ceiling (+0x13 bit 3): the speed byte y changes sign, never up again. From the
+  code; no recorded shell met a ceiling that way on a slope.
 
 ## The ceiling Buzzy Beetle 0x68
 
@@ -4117,8 +4180,14 @@ Checked in mGBA from the map node on (`target/mgba/pyr/`), except where a routin
 * Near: (byte)(player x - x + 0x30) < 0x60, in px. Only the low byte counts, so 0x100 px away is
   near as well (from the code; in no run).
 * The drop: state 5, type 0x70, speed x 0, +0x6B = 1. The shell falls from speed byte -1, takes
-  0x08169457[side] = 0x18 / -0x18 toward the player on its first floor (0x080441A4), and
-  0x08077C00 (hits on others) returns at once until 0x08043F0C (carried) clears +0x6B.
+  0x08169457[side] = 0x18 / -0x18 toward the player on its first floor (0x080441A4). +0x6B does
+  not spare other enemies: it only stops 0x08077C00 -> 0x08077AC0, the search for the special
+  types 0xB5, 0xF9, 0xFA, 0x126 and 0xCC, until 0x08043F0C (carried) clears it. The hits on
+  enemies are 0x08042C10's, which has no such test (mGBA: a dropped shell nobody touched
+  knocks out a Buzzy).
+* Hits on the walking one: none from stomps, touches or the star (no contact call); the tail
+  knocks it out without a shell (0x0816A3E8[0x68] = 5, no bit 0x40), fireballs burst on it
+  (0x0816A516[0x68] = 0x201), hammers knock it out.
 * State 5 draws through 0x08042E2C, which starts with the off-screen test 0x0804A1C0: any sliding
   shell off screen is removed and its record can spawn again.
 * Pictures: 0x0816B4A0[0x68] starts with 0x70's two walking pictures. 0x08046D58 draws 1 px low

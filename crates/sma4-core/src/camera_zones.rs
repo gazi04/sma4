@@ -58,6 +58,8 @@ const VIEW_LAST_ROW: i32 = 0x9F;
 const GROUND_TOP: i32 = 0xF0;
 /// 0x08172D6F: follow speed by |speed byte| >> 4.
 const FOLLOW_SPEED: [i32; 9] = [2, 2, 3, 4, 5, 6, 7, 7, 32];
+/// 0x080996F0: the follow speed on a slope (+0x94) and while the player slides (+0x28).
+const SLOPE_FOLLOW: i32 = 7;
 /// Scroll mode 2 (0x08099A48): the window's height below +0x9C and its steps up / down.
 const WINDOW: i32 = 0x20;
 const WINDOW_UP: i32 = 3;
@@ -395,9 +397,14 @@ impl CameraZones {
         // 0x080996F0. The scroll runs between the move and the collision: it sees the frame
         // from before a slope follow and the speed from before a landing (mGBA, 0x040:
         // walking down the slope of col 22 the camera follows a frame after each pixel, and
-        // a landing at speed 69 still scrolls 4 px).
-        let speed = FOLLOW_SPEED[((player.scroll_vy() / UNIT).unsigned_abs() >> 4).min(8) as usize];
-        let d = player.scroll_y() - self.last;
+        // a landing at speed 69 still scrolls 4 px, which `landing` then takes back).
+        // On a slope (+0x94) or sliding (+0x28) it is 7 px whatever the speed.
+        let speed = if player.scroll_on_slope() {
+            SLOPE_FOLLOW
+        } else {
+            FOLLOW_SPEED[((player.scroll_vy() / UNIT).unsigned_abs() >> 4).min(8) as usize]
+        };
+        let d = player.moved_frame().1 - self.last;
         let delta = if flying && d < 0 {
             d.max(-speed)
         } else if d < zone[0] as i32 {
@@ -418,6 +425,18 @@ impl CameraZones {
         // TODO(re): 0x080A1A4C's scroll stops on tiles (none in World 1-5 checked).
         self.y = y;
         self.last = y;
+        self.landing(player, zone[1] as i32, top);
+    }
+
+    /// 0x080A49FC, from the landing 0x080A3A5C after the scroll: with the player exactly at the
+    /// dead zone's lower end (the camera is following him down), the camera goes up by what the
+    /// collision lifts him, but not above `top`. (Not done with a fixed camera or an autoscroll.)
+    fn landing(&mut self, player: &Player, zone_end: i32, top: i32) {
+        let from = player.moved_frame().1;
+        let lift = from - player.frame().1;
+        if player.landed() && from - self.y == zone_end && lift > 0 {
+            self.set((self.y - lift).max(top));
+        }
     }
 
     /// 0x08099C60: the first armed band (by slot) keeps the camera above its limit.
@@ -469,6 +488,7 @@ impl CameraZones {
         }
         self.y = y;
         self.last = y;
+        self.landing(player, zone[1], self.base);
     }
 }
 
@@ -519,6 +539,33 @@ mod tests {
             z.step(&p);
         }
         assert_eq!(z.y, GROUND_TOP);
+    }
+
+    #[test]
+    fn a_landing_lifts_a_following_camera_and_slopes_scroll_7() {
+        let mut z = CameraZones::new(&[], PARAMS, 0, 0, 0);
+        for _ in 0..200 {
+            z.step(&big_at(10 * TILE_PX, 0x120));
+        }
+        assert_eq!(z.y, 0x120 - 0x30);
+        // 0x080A49FC (mGBA, 0x040: landings that end with the camera at y - 80, up to 8 px up).
+        let mut p = big_at(10 * TILE_PX, 0x11C);
+        p.moved_lower(6, true, false);
+        z.step(&p);
+        assert_eq!(z.y, 0x11C - 0x30);
+        // Not following: the camera stays.
+        let mut p = big_at(10 * TILE_PX, 0x110);
+        p.moved_lower(6, true, false);
+        z.step(&p);
+        assert_eq!(z.y, 0x11C - 0x30);
+        // 0x080996F0: 7 px a frame on a slope (+0x94), 2 off it at this speed.
+        for (on_slope, by) in [(true, 7), (false, 2)] {
+            let y = z.y;
+            let mut p = big_at(10 * TILE_PX, y + 0x30 + 20);
+            p.moved_lower(0, false, on_slope);
+            z.step(&p);
+            assert_eq!(z.y - y, by);
+        }
     }
 
     #[test]

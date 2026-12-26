@@ -182,6 +182,8 @@ const SLOPE_WALL_PROBE: (i32, i32, i32) = (2, 1, 14);
 // Shared object gravity (0x08049EC0): speed byte += 0x08169D9E[0] = 3 each frame, capped
 // at 0x08169D9C[0] = 64 while falling (1/16 px per frame; water uses 1 and 16, not ported).
 const GRAVITY: i32 = 3 * 16;
+/// 0x080441A4: a kicked shell that meets a wall on its first frame goes up 0x300.
+const KICK_LIFT: i32 = 3 * SUB;
 const MAX_FALL: i32 = 64 * 16;
 /// In water (+0x32): gravity 0x08169D9E[1] = 1, falling at most 0x08169D9C[1] = 0x10, and
 /// rising at most 0x18 (0x08049EC0).
@@ -228,6 +230,10 @@ const SIZE: i32 = 16;
 /// Stomp check in 0x08048F80: the enemy counts as stomped when the player's 32 px frame is
 /// at least 19 px above it, i.e. the player's feet are within its top 13 px.
 const STOMP_DEPTH: i32 = 32 - 19;
+/// The object speed (byte -0x20) past which that is 0x12 px.
+const STOMP_RISING_VY: i32 = -0x20 * 16;
+/// What a jump's fall adds near its top (`player::GRAVITY`).
+const APEX_GRAVITY: i32 = 5 * 16;
 /// 0x08169624[0] (small, or crouching) and [1] (big): x, width, y, height from the
 /// player's frame; 0x08169F44[1]: the object box of the Goomba-like types.
 const PLAYER_BOXES: [(i32, i32, i32, i32); 2] = [(4, 8, 17, 13), (3, 10, 5, 25)];
@@ -328,8 +334,12 @@ const STOMP_GRACE: u8 = 8;
 /// Knocked out (0x08042BA4): state 6, speed byte 0xD0 up, +/-0x10 sideways.
 const KNOCKOUT_SPEED: i32 = -48 * 16;
 const KNOCKOUT_DRIFT: i32 = 16 * 16;
-/// Tail hit (0x0804955C): sideways speed 0x08169D80 = -8/+8, contact ignored for 12
-/// frames (+0x24 = 0x0C).
+/// Tail hit (0x0804955C): speed byte 0xB0 up (0xE4 in water), sideways 0x08169D80 = -8/+8
+/// (half as much again in water), contact ignored for 12 frames (+0x24 = 0x0C), the tail for
+/// 8 (+0x26, 0x080496B8; 0x10 with the player in water).
+const TAIL_SPEED: i32 = -0x50 * 16;
+const TAIL_WATER_SPEED: i32 = -0x1C * 16;
+const TAIL_WAIT: (u8, u8) = (8, 0x10);
 const TAIL_DRIFT: i32 = 8 * 16;
 const TAIL_GRACE: u8 = 0x0C;
 /// Sliding (0x08048F80 with +0x28 set): the player counts as above an enemy once his frame
@@ -692,8 +702,6 @@ pub struct Ceiling {
     off: u8,
     /// +0x13 bits 0-1: the last probe read a wall.
     wall: bool,
-    /// +0x6B: dropped by itself, its shell knocks nothing out (0x08077C00).
-    pub quiet: bool,
 }
 
 /// A Boo's own bytes (main 0x0804FC28).
@@ -759,6 +767,23 @@ pub struct Enemy {
     pub age: u32,
     /// Frames left in which player contact is ignored (after a kick).
     pub grace: u8,
+    /// +0x26: frames until the tail can hit it again.
+    tail_wait: u8,
+    /// +0x1B / +0x14 as its last main left them, for the higher slots that look at it before
+    /// it runs again: wholly in view, partly in view.
+    view: (bool, bool),
+    /// +0x2E: a shell close to waking rocks. Its draw (0x08042A00) sets it to timer & 7 below
+    /// 0x60, the object loop 0x08044AF0 counts it down, and 0x08046D58 draws the object
+    /// 1 px to the right while it is odd (`rocked`), where the player also touches it.
+    rock: u8,
+    pub rocked: bool,
+    /// +0x6C, cleared in every state but 5 (0x08044958): a kicked shell has moved once.
+    slid: bool,
+    /// Wall flags (+0x13 & 3) of its last move.
+    at_wall: bool,
+    /// Turned by another walker (0x080534B0) after this frame's move: facing right, and the
+    /// slope follow's sign changed.
+    turn_after: Option<(bool, bool)>,
     /// Shell lying upside down after a tail hit (+0x1A bit 7).
     pub flipped: bool,
     /// Cell a sliding shell ran into this frame; the game bumps it like a head hit.
@@ -875,6 +900,12 @@ pub struct Enemy {
     pub record: Option<EnemySpawn>,
     /// The camera (top-left px) this frame, set by the game before `step`.
     pub camera: (i32, i32),
+    /// Where the last frame drew it and from which camera (+0x0C, +0x0E), set by the game
+    /// after `step`: a shell's mains draw last, so its contact sees that place on the screen.
+    pub shown: Option<((i32, i32), (i32, i32))>,
+    /// `shown` in this frame's level pixels, and where it was (1/256 px) before this frame's step.
+    seen: Option<(i32, i32)>,
+    start: (i32, i32),
 }
 
 /// What touching an enemy did this frame.
@@ -893,6 +924,8 @@ pub enum Contact {
     Grabbed,
     /// Slid into it: knocked out, the stomp's chain points, no bounce (0x080493AC).
     SlideKill,
+    /// Slid into a shell from the side: knocked out, no points.
+    SlideKnock,
     HurtPlayer,
 }
 
@@ -949,6 +982,13 @@ impl Enemy {
             state: EnemyState::Walking,
             age: 0,
             grace: 0,
+            tail_wait: 0,
+            view: (true, true),
+            rock: 0,
+            rocked: false,
+            slid: false,
+            at_wall: false,
+            turn_after: None,
             flipped: false,
             wall_hit: None,
             knockouts: 0,
@@ -1010,6 +1050,9 @@ impl Enemy {
             sun: Sun::default(),
             whirl: Whirl { life: if kind == WHIRLWIND { WIND_LIFE } else { 0 }, ..Whirl::default() },
             drawn: None,
+            shown: None,
+            seen: None,
+            start: (0, 0),
             fresh: false,
             idle: false,
             record: None,
@@ -1030,6 +1073,13 @@ impl Enemy {
             state: EnemyState::Plant { phase: 0, timer: 0 },
             age: 0,
             grace: 0,
+            tail_wait: 0,
+            view: (true, true),
+            rock: 0,
+            rocked: false,
+            slid: false,
+            at_wall: false,
+            turn_after: None,
             flipped: false,
             wall_hit: None,
             knockouts: 0,
@@ -1083,6 +1133,9 @@ impl Enemy {
             sun: Sun::default(),
             whirl: Whirl::default(),
             drawn: None,
+            shown: None,
+            seen: None,
+            start: (0, 0),
             fresh: false,
             idle: false,
             record: None,
@@ -1148,14 +1201,22 @@ impl Enemy {
     /// One frame. Returns false when the enemy should be removed.
     pub fn step(&mut self, level: &Level, player: &Player, frame: u32) -> bool {
         self.idle = std::mem::take(&mut self.fresh);
+        self.seen = self.shown.map(|_| self.shown_at());
+        self.start = (self.x, self.y);
         if self.idle {
             return true;
         }
         self.age = self.age.wrapping_add(1);
-        self.drawn = (self.state == EnemyState::Walking && matches!(self.kind, WALKER | KOOPA | RED_KOOPA | PARATROOPA | BOO))
-            .then(|| self.px());
+        self.view = (self.in_view(self.camera, true), self.in_view(self.camera, false));
+        self.rock = self.rock.saturating_sub(1);
+        self.rocked = self.rock & 1 != 0;
+        let shell = matches!(self.state, EnemyState::Shell(_) | EnemyState::Kicked) && self.is_koopa();
+        let walks = self.state == EnemyState::Walking && matches!(self.kind, WALKER | KOOPA | RED_KOOPA | BUZZY | PARATROOPA | BOO);
+        self.drawn = if shell { Some(self.shown_at()) } else { walks.then(|| self.px()) };
         self.grace = self.grace.saturating_sub(1);
+        self.tail_wait = self.tail_wait.saturating_sub(1);
         self.turn_wait = self.turn_wait.saturating_sub(1);
+        self.slid &= self.state == EnemyState::Kicked;
         self.wall_hit = None;
         self.woke_stuck = false;
         self.spit = None;
@@ -1215,10 +1276,9 @@ impl Enemy {
             }
             EnemyState::Walking => {
                 // Main 0x08053704: speed 0x0816E586[direction, +2 if +0x3E < 0].
-                if self.vx != 0 {
-                    self.vx = self.vx.signum() * if self.floor_seen < 0 { SLOPE_WALK_SPEED } else { WALK_SPEED };
-                }
+                self.vx = self.walk_speed();
                 let wall = self.move_x(level);
+                self.at_wall = wall;
                 let landed = self.fall(level);
                 if wall {
                     // With slopes the wall is only flagged; a Goomba (0x0816AAF7 bit 1)
@@ -1239,13 +1299,13 @@ impl Enemy {
                 }
                 self.floor_seen = self.floor;
                 self.walk_cycle(landed);
+                if let Some((right, follow)) = self.turn_after.take() {
+                    self.face(right);
+                    self.slope_drop = if follow { -self.slope_drop } else { self.slope_drop };
+                }
             }
             EnemyState::Shell(t) => self.shell(level, player, t, frame),
-            EnemyState::Carried(t) => {
-                // 0x08043F0C clears +0x6B: once held, a dropped ceiling Buzzy's shell hits others.
-                self.ceiling.quiet = false;
-                self.carried(level, player, t, frame)
-            }
+            EnemyState::Carried(t) => self.carried(level, player, t, frame),
             EnemyState::Kicked => {
                 // 0x08042FF0: the wall probe's cell is hit like a head hit (0x08042EF8 ->
                 // 0x0809FC1C(4)), then the shell turns around.
@@ -1253,37 +1313,52 @@ impl Enemy {
                 // one in slope tilesets at the new y, before the floor snaps it); on the
                 // floor the speed byte is set to 0x0C every frame, so the shell leaves a
                 // ledge already falling (0x0C + 3).
-                let landed = if level.has_slopes() {
+                if level.has_slopes() {
                     self.x += self.water_vx();
                     self.y += self.vy;
-                    let wall = self.vx != 0 && self.slope_wall(level);
+                    // 0x08046358: at speed 0 (a dropped ceiling Buzzy) the wall probe looks
+                    // right and left in turn, by the frame counter's bit 0.
+                    let right = self.vx > 0 || self.vx == 0 && frame & 1 != 0;
+                    let mut wall = self.slope_wall(level, right);
+                    // A wall on the first frame lifts it 3 px and all is probed again: a shell
+                    // kicked at the foot of a slope's step gets over it.
+                    if wall && !self.slid {
+                        self.floor_bit(level);
+                        self.y -= KICK_LIFT;
+                        wall = self.slope_wall(level, right);
+                    }
                     let landed = self.fall_moved(level);
+                    if wall {
+                        self.wall_hit = Some(self.wall_probe());
+                    }
+                    self.launch(player, landed);
+                    if wall {
+                        self.vx = -self.vx;
+                        self.shatter_on_wall();
+                    }
+                } else {
+                    let wall = self.move_x(level);
                     if wall {
                         self.wall_hit = Some(self.wall_probe());
                         self.vx = -self.vx;
                         self.shatter_on_wall();
                     }
-                    landed
-                } else {
-                    if self.move_x(level) {
-                        self.wall_hit = Some(self.wall_probe());
-                        self.vx = -self.vx;
-                        self.shatter_on_wall();
+                    if wall && !self.slid {
+                        self.y -= KICK_LIFT;
                     }
-                    self.fall(level)
-                };
-                if landed {
-                    // 0x080441A4: one with no speed (a dropped ceiling Buzzy) sets off now.
-                    if self.vx == 0 {
-                        self.vx = toward(player, self.x) * DROPPED_SHELL_SPEED;
-                    }
-                    self.vy = KICKED_FLOOR_SPEED;
+                    let landed = self.fall(level);
+                    self.launch(player, landed);
                 }
+                self.slid = true;
             }
             EnemyState::Dead => {
+                // 0x08044DB8: moved, then the fall's 3.
                 self.x += self.vx;
-                self.vy = (self.vy + GRAVITY).min(MAX_FALL);
                 self.y += self.vy;
+                if level.has_slopes() {
+                    self.fall_past_slopes(level);
+                }
+                self.vy = (self.vy + GRAVITY).min(MAX_FALL);
             }
             EnemyState::Plant { phase, timer } => self.step_plant(player, phase, timer.saturating_sub(1)),
             EnemyState::Puff(t) => {
@@ -1304,7 +1379,107 @@ impl Enemy {
                 return true;
             }
         }
-        self.px().1 < level.pixel_height() + TILE_PX
+        // The off-screen tests (`list_leaves`, `dead_gone`) come first, at y 0x200.
+        self.px().1 < OFFSCREEN_DOWN.max(level.pixel_height()) + TILE_PX
+    }
+
+    /// Knocked out by an object of a higher slot, which runs before it: its own main moved it
+    /// as such this frame already (state 6), not as what it was.
+    fn step_as_hit(&mut self) {
+        (self.x, self.y) = self.start;
+        self.x += self.vx;
+        self.y += self.vy;
+        self.vy += GRAVITY;
+    }
+
+    /// Its type's box 0x08169F44[0x0816A516[type] & 0x3F]: x, width, y, height.
+    fn object_box(&self) -> (i32, i32, i32, i32) {
+        if self.is_plant() {
+            let (dx, w, dy) = PLANT_BOX;
+            return (dx, w, dy, if is_red_plant(self.kind) { RED_PLANT_BOX_H } else { PLANT_BOX_H });
+        }
+        match self.kind {
+            PILE_DRIVER => PILE_DRIVER_BOX,
+            ANGRY_SUN => SUN_BOX,
+            THWOMP => THWOMP_BOX,
+            k if is_bro(k) => BRO_BOX,
+            _ => OBJECT_BOX,
+        }
+    }
+
+    /// Notes this frame's draw for the next (`shown`): the walkers' mains draw before they move.
+    pub fn note_draw(&mut self) {
+        let at = if self.state == EnemyState::Walking { self.drawn } else { None };
+        let (x, y) = at.unwrap_or(self.px());
+        self.shown = Some(((x + self.rocked as i32, y), self.camera));
+        if let EnemyState::Shell(t) | EnemyState::Carried(t) = self.state {
+            self.set_rock(t);
+        }
+    }
+
+    /// 0x08042A00, after a shell's draw.
+    fn set_rock(&mut self, t: u8) {
+        if t < SHELL_SLOW_TICKS && self.is_koopa() {
+            self.rock = t & 7;
+        }
+    }
+
+    /// The last frame's place on the screen, in this frame's level pixels.
+    fn shown_at(&self) -> (i32, i32) {
+        self.shown.map_or(self.px(), |((x, y), (cx, cy))| (x + self.camera.0 - cx, y + self.camera.1 - cy))
+    }
+
+    /// 0x08053704's speed 0x0816E586[direction, + 2 going up a slope (+0x3E < 0)].
+    fn walk_speed(&self) -> i32 {
+        self.vx.signum() * if self.floor_seen < 0 && self.kind != DRY_BONES { SLOPE_WALK_SPEED } else { WALK_SPEED }
+    }
+
+    /// The off-screen flags of 0x080481B4 (+0x1B, none set) and 0x08048138 (+0x14): `whole`, its
+    /// two columns both on the screen, else at least one (0x0816A18E[type] = 0x14, Dry Bones
+    /// 0x10).
+    fn in_view(&self, camera: (i32, i32), whole: bool) -> bool {
+        let (sx, sy) = (self.px().0 - camera.0, self.px().1 - camera.1);
+        let rows = -0x30..if self.kind == DRY_BONES { 0xC0 } else { 0xB0 };
+        rows.contains(&sy) && if whole { (0..0xE8).contains(&sx) } else { (-8..0xF0).contains(&sx) }
+    }
+
+    /// 0x08045ABC in a slope tileset for a knocked-out object: nothing lands it, but the slope
+    /// follow (+0x33) still moves it down once (0x0804545C) and is set again over a slope.
+    fn fall_past_slopes(&mut self, level: &Level) {
+        if self.vy >= 0 {
+            self.floor_bit(level);
+        }
+    }
+
+    /// Turns a walker (0x0816A770[type] bit 0x10; +0x1A bit 6 is its facing).
+    fn face(&mut self, right: bool) {
+        match self.kind {
+            WALKER | KOOPA | RED_KOOPA | BUZZY | PARATROOPA => self.vx = if right { self.vx.abs() } else { -self.vx.abs() },
+            RED_PARATROOPA | FLYING_PARATROOPA | DRY_BONES => self.facing_right = right,
+            _ => {}
+        }
+    }
+
+    /// 0x08048D88: a walker that hurts the player turns toward him.
+    pub fn turn_to(&mut self, player: &Player) {
+        if self.state == EnemyState::Walking {
+            self.face(toward(player, self.x) > 0);
+        }
+    }
+
+    /// 0x08048D88: the player's speed byte is not 0 and has the shell's sign (0 counts as
+    /// positive), and he walks after it: his side of it (0x08049F48) is not the one he heads for.
+    fn runs_ahead_of(&self, player: &Player) -> bool {
+        let speed = player.vx / 16;
+        speed != 0 && (speed < 0) == (self.vx < 0) && (toward(player, self.x) < 0) != (speed < 0)
+    }
+
+    /// 0x08045ABC, rising: the head probe (x + 8, y) in a solid cell, or in slope tilesets in
+    /// a top-solid one.
+    fn under_ceiling(&self, level: &Level) -> bool {
+        let (px, py) = self.px();
+        let over = level.at(probe_col(px + SIZE / 2), py.div_euclid(TILE_PX));
+        if level.has_slopes() { over != TileKind::Empty } else { over == TileKind::Solid }
     }
 
     /// Ceiling Buzzy main 0x08052084 (state 2, objects not paused): the picture from the frame
@@ -1316,10 +1491,9 @@ impl Enemy {
         self.body = (frame >> 3 & 1) as u8;
         self.x += self.vx;
         let (px, py) = self.px();
-        let over = level.at((px + SIZE / 2).div_euclid(TILE_PX), py.div_euclid(TILE_PX));
-        let ceiling = if level.has_slopes() { over != TileKind::Empty } else { over == TileKind::Solid };
+        let ceiling = self.under_ceiling(level);
         let dx = if self.vx > 0 { WALL_PROBE.2 } else { WALL_PROBE.1 };
-        self.ceiling.wall = level.at((px + dx).div_euclid(TILE_PX), (py + WALL_PROBE.0).div_euclid(TILE_PX)) == TileKind::Solid;
+        self.ceiling.wall = level.at(probe_col(px + dx), (py + WALL_PROBE.0).div_euclid(TILE_PX)) == TileKind::Solid;
         self.ceiling.off = if ceiling { 0 } else { self.ceiling.off + 1 };
         if self.ceiling.off == 1 {
             self.vx = -self.vx;
@@ -1336,7 +1510,6 @@ impl Enemy {
             self.flipped = true;
             self.vx = 0;
             self.vy = -16;
-            self.ceiling.quiet = true;
         } else if self.ceiling.wall {
             self.vx = -self.vx;
         }
@@ -1386,7 +1559,7 @@ impl Enemy {
         }
         let (px, py) = self.px();
         let dx = if self.vx > 0 { WALL_PROBE.2 } else { WALL_PROBE.1 };
-        if self.vx != 0 && level.at((px + dx).div_euclid(TILE_PX), (py + WALL_PROBE.0).div_euclid(TILE_PX)) == TileKind::Solid {
+        if self.vx != 0 && level.at(probe_col(px + dx), (py + WALL_PROBE.0).div_euclid(TILE_PX)) == TileKind::Solid {
             self.vx = -self.vx;
             self.facing_right = !self.facing_right;
         }
@@ -1410,7 +1583,7 @@ impl Enemy {
         self.x += self.vx;
         self.y += self.vy;
         let turn = self.turn_px.contains(&((self.x >> 8) as u8)) || {
-            let wall = self.vx != 0 && self.slope_wall(level);
+            let wall = self.vx != 0 && self.slope_wall(level, self.vx > 0);
             let probe = self.px();
             self.floor_bit(level);
             self.water(level, probe);
@@ -2265,11 +2438,13 @@ impl Enemy {
     /// 15 moving right) reverses the speed without pushing the object out. Returns whether
     /// it stands on the ground.
     fn move_and_turn(&mut self, level: &Level) -> bool {
+        self.at_wall = false;
         self.x += self.vx;
         let landed = self.fall(level);
         let (px, py) = self.px();
         let dx = if self.vx > 0 { WALL_PROBE.2 } else { WALL_PROBE.1 };
-        if self.vx != 0 && level.at((px + dx).div_euclid(TILE_PX), (py + WALL_PROBE.0).div_euclid(TILE_PX)) == TileKind::Solid {
+        if self.vx != 0 && level.at(probe_col(px + dx), (py + WALL_PROBE.0).div_euclid(TILE_PX)) == TileKind::Solid {
+            self.at_wall = true;
             // 0x0804A028: speed and facing both turn.
             self.vx = -self.vx;
             self.facing_right = !self.facing_right;
@@ -2773,13 +2948,33 @@ impl Enemy {
             return;
         }
         self.state = EnemyState::Shell(t);
-        if self.move_x(level) {
-            self.vx = -self.vx;
-        }
-        if self.fall(level) {
-            // Friction on the ground (0x08043984): the speed byte halves until it is tiny.
+        // 0x08049EC0: across and down, then the probes (in slope tilesets the wall one at the
+        // new y); its speed byte y has the fall's 3 when 0x08043984 looks at it.
+        let falling = (self.vy / 16 + GRAVITY / 16).min(MAX_FALL / 16);
+        let rising = self.vy < 0;
+        let (wall, landed) = if level.has_slopes() {
+            self.x += self.water_vx();
+            self.y += self.vy;
+            let wall = self.vx != 0 && self.slope_wall(level, self.vx > 0);
+            (wall, self.fall_moved(level))
+        } else {
+            (self.move_x(level), self.fall(level))
+        };
+        if landed {
+            // Friction on the ground: the speed byte halves until it is tiny. It bounces back
+            // at a quarter of its fall, unless that is under 3.
             let b = (self.vx / 16) >> 1;
             self.vx = if b == 0 || b == -1 { 0 } else { b * 16 };
+            if falling >> 2 > 2 {
+                self.vy = -(falling >> 2) * 16;
+            }
+        }
+        // Back down off a ceiling.
+        if rising && self.under_ceiling(level) {
+            self.vy = (-self.vy).max(0);
+        }
+        if wall {
+            self.vx = -self.vx;
         }
     }
 
@@ -2811,6 +3006,11 @@ impl Enemy {
         }
         self.state = EnemyState::Carried(t);
         self.hold(player);
+        // 0x08043434 ends with the probes 0x08045DF4: picked up from a slope, the follow left
+        // over (+0x33) puts it that much lower for one frame.
+        if level.has_slopes() {
+            self.floor_bit(level);
+        }
     }
 
     /// 0x08043434: in front of the player's frame by 0x0816943E[i] px (i from 0x08043354:
@@ -2823,21 +3023,43 @@ impl Enemy {
             i += if player.hold_turn > 4 { 3 } else { 2 };
         }
         let dy = if player.form == crate::player::Form::Small { HOLD_DY_SMALL } else { HOLD_DY_BIG };
-        self.x = (fx + HOLD_DX[i]) * SUB;
-        self.y = (fy + dy) * SUB;
+        self.x = (fx + HOLD_DX[i]) * SUB + player.x.rem_euclid(SUB);
+        self.y = (fy + dy) * SUB + player.y.rem_euclid(SUB);
         self.vx = player.vx;
         self.vy = player.vy;
     }
 
-    /// B let go (0x08043F0C -> 0x080436A0): kicked like from the side.
-    pub fn release(&mut self, player: &Player) {
-        self.kick(player);
+    /// B let go (0x08043F0C -> 0x080436A0): kicked the way the player faces (+0x60), from where
+    /// the last frame held it, 0x08043434 not running again. In a wall there (0x08043630: the
+    /// probes facing that way, and 2 px lower) it is knocked out instead (state 6, speed byte
+    /// 0xC0, 100 points: `woke_stuck`), but for the grab block.
+    pub fn release(&mut self, level: &Level, player: &Player) {
+        (self.x, self.y) = self.start;
+        let right = !player.facing_left;
+        if self.kind != GRAB_BLOCK && self.held_in_wall(level, right) {
+            self.state = EnemyState::Dead;
+            self.vx = 0;
+            self.vy = WAKE_STUCK_SPEED;
+            self.grace = KICK_GRACE;
+            self.woke_stuck = true;
+            return;
+        }
+        self.kick_to(player, if right { 1 } else { -1 });
+    }
+
+    /// 0x08043630's two wall probes (0x08045DF4 with the speed byte 1 / -1).
+    fn held_in_wall(&self, level: &Level, right_side: bool) -> bool {
+        let (px, py) = self.px();
+        let (dy, left, right) = WALL_PROBE;
+        let tx = probe_col(px + if right_side { right } else { left });
+        [0, 2].iter().any(|d| level.at(tx, (py + dy + d).div_euclid(TILE_PX)) == TileKind::Solid)
     }
 
     /// 0x080538FC: on walking off a ledge, turn around and step back onto it.
     fn walk_red(&mut self, level: &Level) {
         let (y, vy) = (self.y, self.vy);
-        if self.move_x(level) {
+        self.at_wall = self.move_x(level);
+        if self.at_wall {
             self.vx = -self.vx;
         }
         let landed = self.fall(level);
@@ -2865,6 +3087,17 @@ impl Enemy {
         (x.div_euclid(TILE_PX), (py + 9).div_euclid(TILE_PX))
     }
 
+    /// 0x080441A4 on a floor: a shell with no speed (a dropped ceiling Buzzy's) sets off toward
+    /// the player.
+    fn launch(&mut self, player: &Player, landed: bool) {
+        if landed {
+            if self.vx == 0 {
+                self.vx = toward(player, self.x) * DROPPED_SHELL_SPEED;
+            }
+            self.vy = KICKED_FLOOR_SPEED;
+        }
+    }
+
     /// The move across: in water anything but a walking enemy moves at half its speed byte
     /// (0x08049EC0).
     fn water_vx(&self) -> i32 {
@@ -2879,12 +3112,12 @@ impl Enemy {
             return false;
         }
         if level.has_slopes() {
-            return self.slope_wall(level);
+            return self.slope_wall(level, self.vx > 0);
         }
         let (px, py) = self.px();
         let rows = (py + 2).div_euclid(TILE_PX)..=(py + SIZE - 2).div_euclid(TILE_PX);
         let front = if self.vx > 0 { px + SIZE - 1 } else { px };
-        let tx = front.div_euclid(TILE_PX);
+        let tx = probe_col(front);
         if rows.into_iter().any(|ty| level.at(tx, ty) == TileKind::Solid) {
             self.x = if self.vx > 0 { (tx * TILE_PX - SIZE) * SUB } else { (tx + 1) * TILE_PX * SUB };
             return true;
@@ -2937,11 +3170,11 @@ impl Enemy {
 
     /// The wall probe of a slope tileset (0x08045ABC): one point, high up the body after a
     /// frame on the ground so the slope underfoot never counts. Nothing is pushed out.
-    fn slope_wall(&self, level: &Level) -> bool {
+    fn slope_wall(&self, level: &Level, right_side: bool) -> bool {
         let (dy, left, right) = if self.grounded { SLOPE_WALL_PROBE } else { WALL_PROBE };
         let (px, py) = self.px();
-        let x = px + if self.vx > 0 { right } else { left };
-        level.at(x.div_euclid(TILE_PX), (py + dy).div_euclid(TILE_PX)) == TileKind::Solid
+        let x = px + if right_side { right } else { left };
+        level.at(probe_col(x), (py + dy).div_euclid(TILE_PX)) == TileKind::Solid
     }
 
     /// 0x08045ABC's floor test for an object whose main does its own landing (the Green
@@ -2951,17 +3184,22 @@ impl Enemy {
     /// the speed is kept.
     fn floor_bit(&mut self, level: &Level) {
         let mut test = *self;
-        self.grounded = test.land(level);
-        if level.has_slopes() {
-            self.floor = test.floor;
-            if self.grounded {
-                self.slope_drop = test.slope_drop;
-            } else if self.vy >= 0 && self.slope_drop != 0 {
-                self.y += self.slope_drop * SUB;
-                self.slope_drop = 0;
-                let mut test = *self;
-                self.grounded = test.slope_floor(level);
-            }
+        if !level.has_slopes() {
+            self.grounded = test.land(level);
+            return;
+        }
+        test.floor = 0;
+        self.grounded = self.vy >= 0 && test.slope_floor(level);
+        if !self.grounded && self.vy >= 0 && self.slope_drop != 0 && !self.left_in_fill(level) {
+            self.y += self.slope_drop * SUB;
+            self.slope_drop = 0;
+            test = *self;
+            test.floor = 0;
+            self.grounded = test.slope_floor(level);
+        }
+        self.floor = test.floor;
+        if self.grounded {
+            self.slope_drop = test.slope_drop;
         }
     }
 
@@ -2990,7 +3228,7 @@ impl Enemy {
         let ty = (py + h).div_euclid(TILE_PX);
         let top = ty * TILE_PX;
         let deep = self.kind != PILE_DRIVER && py + h - top >= FLOOR_DEPTH;
-        let lands = !deep && level.at((px + SIZE / 2).div_euclid(TILE_PX), ty) != TileKind::Empty;
+        let lands = !deep && level.at(probe_col(px + SIZE / 2), ty) != TileKind::Empty;
         if lands && self.vy >= 0 {
             self.y = (top - h) * SUB;
             self.vy = 0;
@@ -3010,7 +3248,7 @@ impl Enemy {
             return false;
         }
         let (px, py) = self.px();
-        let id = level.collision_id((px + SIZE / 2).div_euclid(TILE_PX), (py + self.height()).div_euclid(TILE_PX));
+        let id = level.collision_id(probe_col(px + SIZE / 2), (py + self.height()).div_euclid(TILE_PX));
         if !id.is_some_and(|id| matches!(id, 0x49 | 0x4A)) {
             return false;
         }
@@ -3034,8 +3272,12 @@ impl Enemy {
         let (px, mut py) = self.px();
         let h = self.height();
         let (fx, mut ty) = (px + SIZE / 2, (py + h).div_euclid(TILE_PX));
-        let tx = fx.div_euclid(TILE_PX);
-        while level.collision_id(tx, ty).is_some_and(|id| SLOPE_FILL_IDS.contains(&id)) && ty > 0 {
+        let tx = probe_col(fx);
+        let fill = |ty| level.collision_id(tx, ty).is_some_and(|id| SLOPE_FILL_IDS.contains(&id));
+        if self.left_in_fill(level) {
+            return false;
+        }
+        while fill(ty) && ty > 0 {
             py = py.div_euclid(TILE_PX) * TILE_PX - 1;
             self.y = py * SUB;
             ty = (py + h).div_euclid(TILE_PX);
@@ -3068,10 +3310,18 @@ impl Enemy {
         true
     }
 
+    /// 0x08045430 leaves a knocked-out or carried object (states 6 and 4) with its feet in the
+    /// ground under a slope where it is, and nothing follows.
+    fn left_in_fill(&self, level: &Level) -> bool {
+        let (px, py) = self.px();
+        let id = level.collision_id(probe_col(px + SIZE / 2), (py + self.height()).div_euclid(TILE_PX));
+        matches!(self.state, EnemyState::Dead | EnemyState::Carried(_)) && id.is_some_and(|id| SLOPE_FILL_IDS.contains(&id))
+    }
+
     /// 0x0804545C: no floor under the feet; once, move down by +0x33 px and test again
     /// (0x08045DF4), so an enemy walking down a slope stays on it.
     fn follow_slope_down(&mut self, level: &Level) -> bool {
-        if self.slope_drop == 0 {
+        if self.slope_drop == 0 || self.left_in_fill(level) {
             return false;
         }
         self.y += self.slope_drop * SUB;
@@ -3132,6 +3382,10 @@ impl Enemy {
             self.vx = -toward(player, self.x) * STAR_DRIFT;
             return Contact::StarKill;
         }
+        // 0x08052084 (the ceiling Buzzy) has no contact call: not even the star touches it.
+        if self.kind == CEILING_BUZZY && self.state == EnemyState::Walking {
+            return Contact::None;
+        }
         if self.idle || !self.reachable() || self.grace > 0 || !self.overlaps(player) {
             return Contact::None;
         }
@@ -3150,11 +3404,22 @@ impl Enemy {
         }
         // 0x080493AC: sliding, a touch from above (it scores as a stomp, 0x08048B3C, whose
         // bounce the slide cancels) knocks the object out whatever the stomp did; from the
-        // side it hurts as usual. Plants only ever hurt (+0x64 bit 0x1000).
+        // side a walking one hurts as usual, but a shell (any state but 2) is knocked out as
+        // well, after what the touch does. Plants only ever hurt (+0x64 bit 0x1000).
         // The Boo's main touches through 0x08048AC4 only, which has no slide case.
-        if player.slide != 0 && !self.is_plant() && self.kind != BOO && player.frame().1 <= self.px().1 - SLIDE_ABOVE {
-            self.slide_knock_out(player);
-            return Contact::SlideKill;
+        if player.slide != 0 && !self.is_plant() && self.kind != BOO {
+            let above = player.frame().1 <= self.px().1 - SLIDE_ABOVE;
+            let touch = match self.state {
+                EnemyState::Shell(_) if above => Some(Contact::KickedFromAbove),
+                EnemyState::Shell(_) => Some(Contact::Kicked),
+                EnemyState::Kicked if !above && self.runs_ahead_of(player) => Some(Contact::SlideKnock),
+                EnemyState::Kicked if !above => Some(Contact::HurtPlayer),
+                _ => above.then_some(Contact::SlideKill),
+            };
+            if let Some(touch) = touch {
+                self.slide_knock_out(player);
+                return touch;
+            }
         }
         let feet = player.px().1 + player.height();
         // 0x080493AC -> 0x08049224 for 0x0816A2BB[type] bit 1 (Goomba, Koopas, Buzzy): with
@@ -3165,14 +3430,35 @@ impl Enemy {
         let side_only = matches!(self.kind, WALKER | KOOPA | RED_KOOPA | BUZZY)
             && player.on_ground
             && (self.grounded || self.vy >= GROUNDED_STOMP_VY);
-        let stomp = !side_only && feet <= self.px().1 + STOMP_DEPTH;
+        // 0x08048F80: a player on the way up is beside it too, unless in the middle of a chain
+        // or flying (+0x20). The ROM reads the speed its fall 0x080974C8 has already added to
+        // after the move, the port's is the one that moved (mGBA, 0x18E: a stomp at -4).
+        let speed = if player.in_water { player.vy } else { player.vy + APEX_GRAVITY };
+        let rising = speed < 0 && player.stomp_chain == 0 && player.flight == 0;
+        // The heights are compared in 1/256 px, 1 px deeper on something rising faster
+        // than 0x20.
+        let depth = STOMP_DEPTH + (self.vy < STOMP_RISING_VY) as i32;
+        let feet_sub = feet * SUB + player.y.rem_euclid(SUB);
+        let stomp = !side_only && !rising && feet_sub <= self.y + depth * SUB;
+        // 0x0806EE40, the Dry Bones' own: touched from above (0x03003ADF bit 0, which
+        // 0x08048960 leaves set with at most 9 px of overlap: 19 px here too, in whole pixels)
+        // it falls into a heap, but not under a player on the way up, who passes unhurt.
+        if self.kind == DRY_BONES && self.state == EnemyState::Walking && feet <= self.px().1 + STOMP_DEPTH {
+            if speed < 0 {
+                return Contact::None;
+            }
+            self.grace = STOMP_GRACE;
+            self.vx = 0;
+            self.step_collapsed_now();
+            return Contact::Stomped;
+        }
         match self.state {
+            // Any other touch of it hurts.
+            EnemyState::Walking if self.kind == DRY_BONES => Contact::HurtPlayer,
             // +0x64 bit 0x1000: 0x08048F80 sends even a landing to 0x08048D88, which hurts.
             EnemyState::Plant { .. } => Contact::HurtPlayer,
             // 0x0816A516[0x59] = [0x89] = 0x1201, [0x77] = 0x1001: the Fire Snake, the Chain
             // Chomp and the Green Cheep Cheep only hurt too; [0x8A] = 0x1234, the Thwomp.
-            // 0x08052084 has no contact call.
-            EnemyState::Walking if self.kind == CEILING_BUZZY => Contact::None,
             EnemyState::Walking if matches!(self.kind, FIRE_SNAKE | CHAIN_CHOMP | THWOMP) => Contact::HurtPlayer,
             // The Boo's 0x08048AC4 -> 0x08048B18 -> 0x081698C8[0x2F] = 0x08048AD4: any
             // touch hurts (0x0804A5F4).
@@ -3218,11 +3504,6 @@ impl Enemy {
                         self.vx = 0;
                         self.vy = 0;
                     }
-                    // 0x0806EE40: it falls into a heap at once (+0x3A = 9, speed 0).
-                    DRY_BONES => {
-                        self.vx = 0;
-                        self.step_collapsed_now();
-                    }
                     // 0x0816966C[0x74] = 0x72 too; its palette is the Goomba's.
                     MICRO_PARAGOOMBA => {
                         self.kind = WALKER;
@@ -3236,8 +3517,8 @@ impl Enemy {
             // 0x08048E8C: touched from the side with B held and nothing carried: picked up
             // (state 4).
             EnemyState::Shell(t) if !stomp && player.grab => {
+                // Its state 4 main 0x08043F0C puts it in his hands from the next frame on.
                 self.state = EnemyState::Carried(t);
-                self.hold(player);
                 Contact::Grabbed
             }
             // Landing on or touching a resting shell kicks it (0x08048E58 / 0x08048E8C).
@@ -3246,18 +3527,30 @@ impl Enemy {
                 if stomp { Contact::KickedFromAbove } else { Contact::Kicked }
             }
             EnemyState::Kicked if stomp => {
+                self.grace = STOMP_GRACE;
                 self.state = EnemyState::Shell(SHELL_TIMER);
                 Contact::Stomped
             }
             EnemyState::Carried(_) => Contact::None,
-            // 0x08048D88: a sliding shell only hurts when it moves toward the player.
-            EnemyState::Kicked if (self.vx > 0) != (toward(player, self.x) > 0) => Contact::None,
+            // 0x08048D88: a sliding shell going the way the player walks hurts only from behind
+            // him; it always does when he stands still or walks against it.
+            EnemyState::Kicked if self.runs_ahead_of(player) => Contact::None,
             _ => Contact::HurtPlayer,
         }
     }
 
     fn kick(&mut self, player: &Player) {
-        let mut speed = -toward(player, self.x) * KICK_SPEED;
+        // A resting shell's main draws it again after the kick's own draw (0x080432E4).
+        if let (EnemyState::Shell(_), Some(((x, _), _))) = (self.state, &mut self.shown) {
+            *x += (self.rock & 1) as i32 - self.rocked as i32;
+            self.rocked = self.rock & 1 != 0;
+        }
+        self.kick_to(player, -toward(player, self.x));
+    }
+
+    /// 0x080436A0: speed 0x08169420[side], and half the player's when he goes that way.
+    fn kick_to(&mut self, player: &Player, dir: i32) {
+        let mut speed = dir * KICK_SPEED;
         let pv = player.vx / 16;
         if speed * pv > 0 {
             speed += pv >> 1;
@@ -3276,7 +3569,15 @@ impl Enemy {
     pub fn tail_hit(&mut self, (x, y, w, h): (i32, i32, i32, i32), player: &Player) -> bool {
         // 0x080496B8: types with 0x0816A3E8 bit 7 (Dry Bones; the Thwomp, [0x8A] = 0x85;
         // the Boo, [0x2F] = 0x81) shrug off the tail.
-        if !self.reachable() || self.grace > 0 || matches!(self.kind, DRY_BONES | THWOMP | BOO) || !self.overlaps_box(x, y, w, h) {
+        // It runs right after the object's own main (0x08049A64), on what that drew; state 4
+        // is out (0x08049970).
+        let at = self.shown.map_or(self.px(), |s| s.0);
+        if !self.reachable()
+            || self.tail_wait > 0
+            || matches!(self.kind, DRY_BONES | THWOMP | BOO)
+            || matches!(self.state, EnemyState::Carried(_))
+            || !boxes_touch((x, y), (0, w, 0, h), at, self.object_box())
+        {
             return false;
         }
         // 0x080496B8: a plant hidden in its pipe (+0x14 set by main) is out of reach
@@ -3304,9 +3605,13 @@ impl Enemy {
         } else {
             self.state = EnemyState::Dead;
         }
-        self.vy = KNOCKOUT_SPEED;
-        self.vx = away * TAIL_DRIFT;
+        (self.vx, self.vy) = if self.in_water {
+            (away * (TAIL_DRIFT + TAIL_DRIFT / 2), TAIL_WATER_SPEED)
+        } else {
+            (away * TAIL_DRIFT, TAIL_SPEED)
+        };
         self.grace = TAIL_GRACE;
+        self.tail_wait = if player.in_water { TAIL_WAIT.1 } else { TAIL_WAIT.0 };
         true
     }
 
@@ -3449,51 +3754,174 @@ impl Enemy {
 /// 100-point popup (0x08093654 with chain 0).
 pub fn carried_hits(enemies: &mut [Enemy], player: &Player) -> Option<(i32, i32)> {
     let c = enemies.iter().position(|e| matches!(e.state, EnemyState::Carried(_)) && e.grace == 0)?;
-    let (sx, sy) = enemies[c].px();
-    let hit = (0..enemies.len()).find(|&j| {
-        j != c && enemies[j].reachable() && !enemies[j].is_plant() && enemies[j].overlaps_box(sx, sy, SIZE, SIZE)
-    })?;
+    // 0x08048868 widens its box by 2 px upward; 0x0804A038 has just placed it on the screen.
+    let (x, w, y, h) = OBJECT_BOX;
+    let at = enemies[c].px();
+    let hit = first_touched(enemies, c, at, (x, w, y - 2, h + 2), |e| !e.is_plant())?;
+    let before = enemies[hit].slot < enemies[c].slot;
     let o = &mut enemies[hit];
     o.state = EnemyState::Dead;
     o.flipped = false;
     o.vy = KNOCKOUT_SPEED;
+    if before {
+        o.step_as_hit();
+    }
     o.vx = -toward(player, o.x) * CARRY_KNOCK_DRIFT;
     let shell = &mut enemies[c];
     shell.state = EnemyState::Dead;
     shell.vy = KNOCKOUT_SPEED;
-    Some((sx, sy))
+    Some(at)
+}
+
+/// 0x08048790: the first other live object, from the highest slot down, whose box touches `b`
+/// at `at`. Objects run from the highest slot down, each drawn as it runs: those above slot
+/// `i`'s are where this frame drew them, those below still where the last one did.
+fn first_touched(enemies: &[Enemy], i: usize, at: (i32, i32), b: (i32, i32, i32, i32), wanted: impl Fn(&Enemy) -> bool) -> Option<usize> {
+    let mut order: Vec<usize> = (0..enemies.len()).filter(|&j| j != i).collect();
+    order.sort_by_key(|&j| std::cmp::Reverse(enemies[j].slot));
+    order.into_iter().find(|&j| {
+        let o = &enemies[j];
+        let there = if o.slot > enemies[i].slot { o.shown.map_or(o.px(), |s| s.0) } else { o.seen.unwrap_or(o.px()) };
+        o.reachable() && wanted(o) && boxes_touch(at, b, there, o.object_box())
+    })
+}
+
+/// Column of an object's probe (0x08045FE4): left of the level it is column 0's.
+fn probe_col(x: i32) -> i32 {
+    x.max(0).div_euclid(TILE_PX)
+}
+
+/// 0x08048718 for two objects' boxes (x, width, y, height from their positions).
+fn boxes_touch(a: (i32, i32), (ax, aw, ay, ah): (i32, i32, i32, i32), b: (i32, i32), (bx, bw, by, bh): (i32, i32, i32, i32)) -> bool {
+    let near = |a: i32, aw: i32, b: i32, bw: i32| if a <= b { b - a <= aw } else { a - b <= bw };
+    near(a.0 + ax, aw, b.0 + bx, bw) && near(a.1 + ay, ah, b.1 + by, bh)
+}
+
+/// The object loop 0x08044AF0 runs the slots from high to low: what the higher ones do to the
+/// lower ones before those move, on the places the last frame drew.
+pub fn meet(enemies: &mut [Enemy], level: &Level, camera: (i32, i32), frame: u32) {
+    let mut order: Vec<usize> = (0..enemies.len()).collect();
+    order.sort_by_key(|&i| std::cmp::Reverse(enemies[i].slot));
+    for (n, &i) in order.iter().enumerate() {
+        match enemies[i].state {
+            EnemyState::Shell(_) => turn_from_shell(enemies, i, camera, frame),
+            EnemyState::Walking | EnemyState::Collapsed { .. } => meet_walkers(enemies, i, &order[n + 1..], level, camera, frame),
+            _ => {}
+        }
+    }
+}
+
+/// 0x080438BC, at the end of a resting shell's main on every other frame: enemies walking in
+/// lower slots that touch it turn away from it (types with 0x0816A770 bit 0x10), both on the
+/// screen (0x08049D00).
+fn turn_from_shell(enemies: &mut [Enemy], i: usize, camera: (i32, i32), frame: u32) {
+    let shell = enemies[i];
+    let Some((at, _)) = shell.shown else { return };
+    if (shell.slot as u32 + frame) & 1 != 0 || !shell.is_koopa() || !shell.in_view(camera, true) {
+        return;
+    }
+    for e in enemies.iter_mut().filter(|e| e.slot < shell.slot && e.state == EnemyState::Walking) {
+        let Some((there, _)) = e.shown else { continue };
+        if e.view.0 && boxes_touch(at, OBJECT_BOX, there, e.object_box()) {
+            e.face(there.0 >= at.0);
+        }
+    }
+}
+
+/// 0x0805353C, in the mains of the Goomba, Koopas, Buzzy (0x08053704, 0x080538FC) and Dry Bones
+/// (0x0806EDE8) on even frames, away from walls: a walker turns away from one in a lower slot
+/// that it touches, and that one from it; a resting shell only turns the walker (0x080534B0).
+/// The last one it finds decides. The slope follow (+0x33) of two walkers changes sign too.
+fn meet_walkers(enemies: &mut [Enemy], i: usize, lower: &[usize], level: &Level, camera: (i32, i32), frame: u32) {
+    let me = enemies[i];
+    if frame & 1 != 0
+        || !matches!(me.kind, WALKER | KOOPA | RED_KOOPA | PARATROOPA | BUZZY | DRY_BONES)
+        || me.fresh
+        || me.emerging > 0
+        || me.turn_wait > 1
+        || !me.in_view(camera, false)
+    {
+        return;
+    }
+    // 0x080538FC looks before it moves, the others after; only the Dry Bones draws, and so
+    // sets the place its box is at, after the move as well.
+    let mut moved = me;
+    let wall = if me.kind == RED_KOOPA {
+        me.at_wall
+    } else {
+        moved.vx = me.walk_speed();
+        moved.move_x(level)
+    };
+    if wall {
+        return;
+    }
+    let at = if me.kind == DRY_BONES { moved.px() } else { me.px() };
+    for &j in lower {
+        let e = &mut enemies[j];
+        let walks = match e.state {
+            EnemyState::Walking => true,
+            EnemyState::Shell(_) | EnemyState::Collapsed { .. } => false,
+            _ => continue,
+        };
+        if !matches!(e.kind, WALKER | KOOPA | RED_KOOPA | PARATROOPA | RED_PARATROOPA | FLYING_PARATROOPA | BUZZY | DRY_BONES)
+            || e.fresh
+            || e.emerging > 0
+            || e.at_wall
+            || !e.view.1
+            || !boxes_touch(at, OBJECT_BOX, e.px(), e.object_box())
+        {
+            continue;
+        }
+        let right = e.x < moved.x;
+        if walks {
+            e.face(!right);
+        }
+        let follow = !matches!(e.state, EnemyState::Shell(_));
+        if follow {
+            e.slope_drop = -e.slope_drop;
+        }
+        let me = &mut enemies[i];
+        // 0x08053704 has taken this frame's speed from the facing already.
+        if matches!(me.kind, RED_KOOPA | DRY_BONES) {
+            me.face(right);
+            me.slope_drop = if follow { -me.slope_drop } else { me.slope_drop };
+        } else {
+            me.turn_after = Some((right, follow != me.turn_after.is_some_and(|t| t.1)));
+        }
+    }
 }
 
 /// 0x0816944A: an object hit by the carried shell moves away at speed byte 8.
 const CARRY_KNOCK_DRIFT: i32 = 8 * 16;
 
-/// Kicked shells knock out enemies they touch; two sliding shells knock each other out.
-/// Checked every other frame, like 0x08042C10. Returns (knocked-out enemy's top-left,
-/// the shell's knockout count before this one) for the score popups (0x08093654 with the
-/// shell's +0x0E counter).
-pub fn shell_hits(enemies: &mut [Enemy], frame: u32) -> Vec<((i32, i32), u16)> {
+/// Kicked shells knock out enemies they touch, one a frame, on the frames their slot picks
+/// (0x08042C10); two sliding shells knock each other out. A shell dropped from a ceiling does so
+/// too: +0x6B only keeps it from the special blocks of 0x08077C00. Returns (the shell's
+/// top-left, the chain, whether it sounds) for the score popups (0x08093654 with the +0x38
+/// counters).
+pub fn shell_hits(enemies: &mut [Enemy], frame: u32) -> Vec<((i32, i32), u16, bool)> {
     let mut out = Vec::new();
-    if frame & 1 == 0 {
-        return out;
-    }
-    for i in 0..enemies.len() {
-        // 0x08077C00 returns at once for a shell that dropped from a ceiling (+0x6B).
-        if enemies[i].state != EnemyState::Kicked || enemies[i].ceiling.quiet {
+    let mut order: Vec<usize> = (0..enemies.len()).collect();
+    order.sort_by_key(|&i| std::cmp::Reverse(enemies[i].slot));
+    for i in order {
+        if enemies[i].state != EnemyState::Kicked || (enemies[i].slot as u32 + frame) & 1 == 0 {
             continue;
         }
-        let (sx, sy) = enemies[i].px();
-        let dir = enemies[i].vx.signum();
-        for j in 0..enemies.len() {
-            if i == j || !enemies[j].reachable() || !enemies[j].overlaps_box(sx + 2, sy, SIZE - 4, SIZE) {
-                continue;
-            }
-            if enemies[j].state == EnemyState::Kicked {
-                enemies[i].knock_out(-dir);
-            }
-            enemies[j].knock_out(dir);
-            out.push((enemies[j].px(), enemies[i].knockouts));
-            enemies[i].knockouts += 1;
+        let at = enemies[i].drawn.unwrap_or(enemies[i].px());
+        let Some(j) = first_touched(enemies, i, at, OBJECT_BOX, |_| true) else { continue };
+        let dir = if enemies[i].vx < 0 { -1 } else { 1 };
+        let place = enemies[i].px();
+        if enemies[j].state == EnemyState::Kicked {
+            out.push((place, enemies[j].knockouts, false));
+            enemies[i].knock_out(-dir);
         }
+        let before = enemies[j].slot < enemies[i].slot;
+        enemies[j].knock_out(dir);
+        if before && enemies[j].state == EnemyState::Dead {
+            enemies[j].step_as_hit();
+        }
+        out.push((place, enemies[i].knockouts, true));
+        enemies[i].knockouts += 1;
     }
     out
 }
@@ -3524,6 +3952,8 @@ const PIPE_RISE: i32 = 3;
 /// Off-screen removal (0x0804A0C4, table 0x08169DA8): more than 0x120 px right of the
 /// camera, or 0x40 px left of it.
 const OFFSCREEN_RIGHT: i32 = 0x120;
+/// ... and any fallen this far, whatever the counter.
+const OFFSCREEN_DOWN: i32 = 0x200;
 const OFFSCREEN_LEFT: i32 = 0x40;
 const OFFSCREEN_RIGHT_WIDE: i32 = 0x140;
 const OFFSCREEN_LEFT_WIDE: i32 = 0x60;
@@ -3577,7 +4007,8 @@ impl Enemy {
     }
 
     fn leaves_by(&self, camera_x: i32, counter: u32, (right, left): (i32, i32)) -> bool {
-        let x = self.px().0;
+        // Left of the level the ROM divides toward 0.
+        let x = self.x / SUB;
         match (self.slot as u32 + counter) & 3 {
             0 => x > camera_x + right,
             // (camera - left - x) >> 8 as a byte, sign flipped: gone from camera - left on.
@@ -3611,12 +4042,21 @@ impl Enemy {
             (EnemyState::Walking, DRY_BONES | THWOMP | CEILING_BUZZY) | (EnemyState::Collapsed { .. }, _) => (OFFSCREEN_RIGHT, OFFSCREEN_LEFT),
             // Sliding shells, in 0x08042E2C at the end of their main 0x080441A4 (mGBA, 0x040: a
             // dropped ceiling Buzzy's is freed there and the Buzzy can come back).
-            (EnemyState::Kicked, _) => (OFFSCREEN_RIGHT, OFFSCREEN_LEFT),
+            // Resting ones too, in 0x08043984.
+            (EnemyState::Kicked | EnemyState::Shell(_), _) => (OFFSCREEN_RIGHT, OFFSCREEN_LEFT),
             // 0x08053C04: 0x0804A1B4 (param 2).
             (EnemyState::Walking, FLYING_PARATROOPA) => (OFFSCREEN_RIGHT_FAR, OFFSCREEN_LEFT_FAR),
             _ => return false,
         };
-        self.record.is_some() && self.leaves_by(camera_x, counter, limits)
+        self.record.is_some() && (self.px().1 >= OFFSCREEN_DOWN || self.leaves_by(camera_x, counter, limits))
+    }
+
+    /// 0x080437A8, first thing in a knocked-out object's main 0x0804448C (state 6): fallen to
+    /// y 0x200, or more than 0x80 px left of the camera or past 0x16F, it frees its slot
+    /// (0x08044EE0), but not its record: it does not come back.
+    pub fn dead_gone(&self, camera_x: i32) -> bool {
+        let (x, y) = self.px();
+        self.state == EnemyState::Dead && (y >= OFFSCREEN_DOWN || !(-0x80..=0x16F).contains(&(x - camera_x)))
     }
 
     /// 0x0804A0C4: off the screen for good.
@@ -3635,6 +4075,10 @@ pub struct Spawner {
     camera_x: Option<i32>,
     /// Scrolling left (0x03003AFE = 1; set by the camera update 0x0809869C).
     left: bool,
+    /// That side as this frame's scroll left it: it can change with the camera at rest
+    /// (mGBA, 0x040: turning round spawns the other edge's Buzzy). `None` without a scroll:
+    /// `left` then goes by the camera's moves.
+    pub(crate) side: Option<bool>,
     /// The goal card's column was reached.
     goal: bool,
     /// An autoscroll entry's column was reached: its row.
@@ -3718,7 +4162,9 @@ impl Spawner {
             let (first, end) = ((camera_x + START_FIRST) & !0xF, (camera_x + START_LAST) & !0xF);
             return (first..=end).step_by(16).map(|c| c + SPAWN_BEHIND).collect();
         };
-        if camera_x != last {
+        if let Some(side) = self.side {
+            self.left = side;
+        } else if camera_x != last {
             self.left = camera_x < last;
         }
         vec![(camera_x + if self.left { SPAWN_BEHIND } else { SPAWN_AHEAD }) & !0xF]
@@ -4806,7 +5252,7 @@ mod tests {
     }
 
     #[test]
-    fn ceiling_buzzies_drop_as_a_harmless_shell_over_mario() {
+    fn ceiling_buzzies_drop_as_a_shell_over_mario_that_knocks_others_out() {
         let lvl = ceiling_room(0, 40);
         let x = 20 * TILE_PX;
         // 0x30 px to its right is too far, 0x2F is not; to its left 0x30 is near enough.
@@ -4821,22 +5267,244 @@ mod tests {
         p.x += (x - 0x20 - p.frame().0) * SUB;
         let mut e = ceiling_buzzy(20, &p);
         e.step(&lvl, &p, 0);
-        assert_eq!((e.kind, e.vx, e.flipped, e.ceiling.quiet), (BUZZY, 0, true, true));
+        assert_eq!((e.kind, e.vx, e.flipped, e.state), (BUZZY, 0, true, EnemyState::Kicked));
         let from = e.x;
         while e.vx == 0 {
             assert_eq!(e.x, from, "straight down");
             e.step(&lvl, &p, 0);
         }
         assert_eq!(e.vx, -DROPPED_SHELL_SPEED, "toward him from the floor on");
-        // It passes others by (0x08077C00).
+        // 0x08042C10: on every other frame, by its slot.
         let mut other = Enemy::spawn(&enemy(WALKER, 0), &p);
         (other.x, other.y) = (e.x, e.y);
+        (e.slot, other.slot) = (1, 0);
         let mut all = vec![e, other];
-        shell_hits(&mut all, 1);
+        assert!(shell_hits(&mut all, 1).is_empty());
         assert_eq!(all[1].state, EnemyState::Walking);
-        all[0].ceiling.quiet = false;
-        shell_hits(&mut all, 1);
-        assert_eq!(all[1].state, EnemyState::Dead);
+        assert_eq!(shell_hits(&mut all, 2).len(), 1);
+        assert_eq!((all[0].state, all[1].state), (EnemyState::Kicked, EnemyState::Dead));
+        assert!(all[1].vx < 0, "the way the shell slides");
+    }
+
+    #[test]
+    fn a_ceiling_buzzy_ignores_mario_and_fire_but_not_the_tail() {
+        let mut p = Player::spawn(0, 0);
+        let mut e = ceiling_buzzy(20, &p);
+        let (x, y) = e.px();
+        p.x += (x - p.frame().0) * SUB;
+        p.y += (y - p.frame().1) * SUB;
+        assert_eq!(e.contact(&p), Contact::None);
+        p.star = 100;
+        assert_eq!(e.contact(&p), Contact::None, "the star neither: its main has no contact call");
+        assert_eq!(e.clone().fireball_hit((x + 4, y + 4), 1, false), Some(false), "the fireball bursts");
+        assert_eq!(e.clone().fireball_hit((x + 4, y + 4), 1, true), Some(true), "a hammer does not");
+        // 0x0816A3E8[0x68] = 5, no bit 0x40: knocked out, where a walking one becomes a shell.
+        assert!(e.tail_hit((x, y, 12, 15), &p));
+        assert_eq!((e.state, e.vy), (EnemyState::Dead, TAIL_SPEED));
+        let mut b = Enemy::spawn(&enemy(BUZZY, 8), &p);
+        let (x, y) = b.px();
+        assert!(b.tail_hit((x, y, 12, 15), &p));
+        assert!(matches!(b.state, EnemyState::Shell(_)));
+        assert!(!b.tail_hit((x, y, 12, 15), &p), "not again for 8 frames (+0x26)");
+    }
+
+    /// Mario over an enemy, his frame's top `above` px (and `sub`/256) over its own.
+    fn over(kind: u16, above: i32, sub: i32, vy: i32) -> Contact {
+        let mut p = Player::spawn(0, 0);
+        let mut e = Enemy::spawn(&enemy(kind, 8), &p);
+        let (x, y) = e.px();
+        p.x += (x - p.frame().0) * SUB;
+        p.y += (y - above - p.frame().1) * SUB + sub;
+        p.vy = vy * 16;
+        p.on_ground = false;
+        e.contact(&p)
+    }
+
+    #[test]
+    fn stomps_need_19_px_to_the_subpixel_and_a_player_not_on_the_way_up() {
+        assert_eq!(over(BUZZY, 19, 0, 40), Contact::Stomped);
+        assert_eq!(over(BUZZY, 19, 0xD0, 40), Contact::HurtPlayer);
+        // 0x08048F80 reads the speed the fall has already added its 5 to.
+        assert_eq!(over(BUZZY, 19, 0, -4), Contact::Stomped);
+        assert_eq!(over(BUZZY, 19, 0, -6), Contact::HurtPlayer);
+    }
+
+    #[test]
+    fn dry_bones_do_nothing_to_a_player_rising_over_them() {
+        // 0x0806EE40.
+        assert_eq!(over(DRY_BONES, 19, 0, 40), Contact::Stomped);
+        assert_eq!(over(DRY_BONES, 19, 0, -40), Contact::None);
+        assert_eq!(over(DRY_BONES, 18, 0, 40), Contact::HurtPlayer);
+    }
+
+    #[test]
+    fn a_sliding_shell_spares_mario_only_when_he_runs_after_it() {
+        // Mario on its left (0) or right (1), his speed, the shell's.
+        for (right, speed, shell, touch) in [
+            (0, 20, 24, Contact::None),
+            (0, 0, 24, Contact::HurtPlayer),
+            (0, 20, -24, Contact::HurtPlayer),
+            (1, 20, 24, Contact::HurtPlayer),
+            (1, -20, -24, Contact::None),
+        ] {
+            let mut p = Player::spawn(0, 0);
+            let mut e = Enemy::spawn(&enemy(BUZZY, 8), &p);
+            e.state = EnemyState::Kicked;
+            e.vx = shell * 16;
+            let (x, y) = e.px();
+            p.x += (x + if right == 1 { 6 } else { -6 } - p.frame().0) * SUB;
+            p.y += (y - 16 - p.frame().1) * SUB;
+            p.vx = speed * 16;
+            assert_eq!(e.contact(&p), touch, "{right} {speed} {shell}");
+        }
+    }
+
+    /// Buzzys at columns 8 and 8.5, the first facing right in slot `first`.
+    fn two_buzzys(first: u8, second: u8) -> Vec<Enemy> {
+        let p = far_player();
+        let mut a = Enemy::spawn(&enemy(BUZZY, 8), &p);
+        let mut b = Enemy::spawn(&enemy(BUZZY, 8), &p);
+        a.vx = -a.vx;
+        b.x += 8 * SUB;
+        (a.slot, b.slot) = (first, second);
+        let mut all = vec![a, b];
+        for e in &mut all {
+            e.fresh = false;
+            e.note_draw();
+        }
+        all
+    }
+
+    #[test]
+    fn walkers_that_meet_turn_away_from_each_other() {
+        let (p, lvl) = (far_player(), level());
+        for (a, b) in [(1, 2), (2, 1)] {
+            let mut all = two_buzzys(a, b);
+            meet(&mut all, &lvl, (0, 0), 1);
+            all.iter_mut().for_each(|e| assert!(e.step(&lvl, &p, 1)));
+            assert!(all[0].vx > 0 && all[1].vx < 0, "not on odd frames");
+            meet(&mut all, &lvl, (0, 0), 2);
+            all.iter_mut().for_each(|e| assert!(e.step(&lvl, &p, 2)));
+            assert!(all[0].vx < 0 && all[1].vx > 0, "slots {a} {b}");
+        }
+    }
+
+    #[test]
+    fn a_walker_turns_from_a_shell_in_a_lower_slot_and_the_shell_rests_on() {
+        let (p, lvl) = (far_player(), level());
+        let mut all = two_buzzys(2, 1);
+        all[1].state = EnemyState::Shell(100);
+        all[1].vx = 0;
+        meet(&mut all, &lvl, (0, 0), 0);
+        all.iter_mut().for_each(|e| assert!(e.step(&lvl, &p, 0)));
+        assert!(all[0].vx < 0);
+        assert!(all[1].vx == 0 && matches!(all[1].state, EnemyState::Shell(_)));
+    }
+
+    #[test]
+    fn walkers_leave_past_the_levels_left_edge() {
+        let (p, lvl) = (far_player(), level());
+        let mut e = Enemy::spawn(&enemy(BUZZY, 1), &p);
+        e.vx = -WALK_SPEED;
+        run(&mut e, &lvl, &p, 80);
+        assert!(e.x < 0 && e.vx < 0, "{:x}", e.x);
+        assert_eq!(e.y, 6 * TILE_PX * SUB, "column 0's floor goes on");
+        // 0x0804A0C4 rounds toward 0 there.
+        e.x = -0x60 * SUB - 1;
+        assert!(e.leaves_by(0, 2 + 4 - e.slot as u32 % 4, (0x140, 0x60)));
+        e.x += 2 * SUB;
+        assert!(!e.leaves_by(0, 2 + 4 - e.slot as u32 % 4, (0x140, 0x60)));
+    }
+
+    #[test]
+    fn a_shell_kicked_at_a_step_in_a_slope_level_gets_over_it() {
+        let slopes = sma4_assets::Slopes { height: [[0; 16]; sma4_assets::SLOPE_SHAPES], no_floor: [false; sma4_assets::SLOPE_SHAPES], ..Default::default() };
+        let (p, lvl) = (far_player(), level().with_slopes(Some(slopes)));
+        for (slid, over) in [(false, true), (true, false)] {
+            let mut e = Enemy::spawn(&enemy(BUZZY, 19), &p);
+            e.fresh = false;
+            e.state = EnemyState::Kicked;
+            e.vx = KICK_SPEED * 16;
+            (e.grounded, e.slid) = (true, slid);
+            e.step(&lvl, &p, 0);
+            assert_eq!(e.vx > 0, over, "slid before: {slid}");
+            assert_eq!(e.y == (6 * TILE_PX - 3) * SUB, over);
+        }
+    }
+
+    #[test]
+    fn a_shell_about_to_wake_rocks() {
+        let (p, lvl) = (far_player(), level());
+        let mut e = Enemy::spawn(&enemy(BUZZY, 8), &p);
+        e.fresh = false;
+        e.vx = 0;
+        e.state = EnemyState::Shell(0x61);
+        let mut seen = Vec::new();
+        for _ in 0..10 {
+            e.step(&lvl, &p, 0);
+            e.note_draw();
+            seen.push(e.rocked);
+        }
+        // Timer 0x60, 0x5F, 0x5E ... 0x57: +0x2E = timer & 7 after the draw, less 1 at the
+        // next one (at 0 it stays, so 0x57 rests).
+        assert_eq!(seen, [false, false, false, true, false, true, false, true, false, false]);
+    }
+
+    #[test]
+    fn fallen_enemies_go_at_0x200_and_only_a_knocked_out_one_keeps_its_record() {
+        let p = far_player();
+        let mut e = Enemy::spawn(&enemy(BUZZY, 8), &p);
+        e.record = Some(enemy(BUZZY, 8));
+        e.y = 0x1FF * SUB;
+        assert!((0..4).all(|c| !e.list_leaves(0, c)));
+        e.y = 0x200 * SUB;
+        assert!((0..4).all(|c| e.list_leaves(0, c)), "whatever the frame");
+        e.state = EnemyState::Dead;
+        assert!((0..4).all(|c| !e.list_leaves(0, c)), "its record is not released");
+        assert!(e.dead_gone(0));
+        e.y = 0;
+        assert!(!e.dead_gone(0));
+        assert!(e.dead_gone(8 * TILE_PX + 0x81) && !e.dead_gone(8 * TILE_PX + 0x80));
+    }
+
+    #[test]
+    fn a_shell_thrown_up_comes_back_down_off_a_ceiling() {
+        let (w, h) = (30, 8);
+        let mut kinds = vec![TileKind::Empty; w * h];
+        kinds[2 * w..3 * w].fill(TileKind::Solid);
+        kinds[7 * w..].fill(TileKind::Solid);
+        let (p, lvl) = (far_player(), Level::from_kinds(w, h, &kinds));
+        let mut e = Enemy::spawn(&enemy(BUZZY, 8), &p);
+        e.fresh = false;
+        e.state = EnemyState::Shell(SHELL_TIMER);
+        (e.vx, e.vy) = (0, -0x60 * 16);
+        let mut top = e.y;
+        for f in 0..60 {
+            e.step(&lvl, &p, f);
+            top = top.min(e.y);
+        }
+        assert!(top > 2 * TILE_PX * SUB, "never through it: {top:x}");
+        assert_eq!(e.y, 6 * TILE_PX * SUB);
+    }
+
+    #[test]
+    fn walkers_turn_from_a_resting_shell_in_a_higher_slot() {
+        let p = far_player();
+        for (slot, turned) in [(2, true), (0, false)] {
+            let mut shell = Enemy::spawn(&enemy(BUZZY, 8), &p);
+            shell.state = EnemyState::Shell(100);
+            shell.slot = slot;
+            let mut walker = Enemy::spawn(&enemy(BUZZY, 8), &p);
+            walker.x += 8 * SUB;
+            walker.slot = 1;
+            assert!(walker.vx < 0);
+            let mut all = vec![shell, walker];
+            all.iter_mut().for_each(|e| e.note_draw());
+            meet(&mut all, &level(), (0, 0), 1);
+            assert!(all[1].vx < 0, "every other frame");
+            meet(&mut all, &level(), (0, 0), 0);
+            assert_eq!(all[1].vx > 0, turned, "slot {slot}");
+        }
     }
 
     #[test]
@@ -4865,6 +5533,17 @@ mod tests {
         let mut e = red_plant();
         let (ex, ey) = e.px();
         assert!(!e.tail_hit((ex, ey, 16, 16), &far_player()));
+    }
+
+    #[test]
+    fn the_spawner_goes_by_the_scrolled_side_with_the_camera_at_rest() {
+        // 0x03003AFE turns with the player, before the camera moves (mGBA, 0x040).
+        let mut s = Spawner { left: true, ..Spawner::default() };
+        s.columns(0x400);
+        s.side = Some(false);
+        assert_eq!(s.columns(0x400), [0x400 + SPAWN_AHEAD]);
+        s.side = Some(true);
+        assert_eq!(s.columns(0x400), [0x400 + SPAWN_BEHIND]);
     }
 
     #[test]

@@ -61,9 +61,13 @@ are extracted from your ROM.
 Koopa Troopas (green, red, and green Paratroopas) walk as in the ROM: red ones turn at
 ledges, Paratroopas hop. Stomping a Koopa leaves its shell (it wakes up after ~7 s);
 touching the shell kicks it, and a sliding shell knocks out enemies it hits and bumps
-blocks it runs into (like the ? block sitting on the ground in 1-1). Holding B (Z) while
+blocks it runs into (like the ? block sitting on the ground in 1-1). It hurts Mario unless he
+is running after it. A resting shell turns enemies walking into it around, and walking enemies
+that meet turn away from each other. A shell about to wake rocks from side to side. An enemy that
+fell into a pit is back when you come by again. Holding B (Z) while
 walking into a resting shell picks it up: Mario carries it in front of him with his
-carrying poses (the shell swings round when he turns), and letting go of B kicks it, with
+carrying poses (the shell swings round when he turns), and letting go of B kicks it the way he
+faces (pressed into a wall it is knocked out instead, for 100 points), with
 his kick pose. A carried shell knocks out the first enemy it touches and goes with it (100
 points); held too long, the Koopa climbs out and walks at him. Landing on a shell still
 kicks it. Paratroopas
@@ -195,7 +199,9 @@ Debug: `--level 4b --spawn-col 150` starts by the Micro-Goomba Paragoomba; `--le
 In the last hall of World 2's pyramid (`--level 40 --spawn-col 84 --spawn-row 21`) the camera
 rises to one height and stays there until you leave it. Two Buzzy Beetles walk upside down on
 its ceiling; come within three tiles and one drops as a spinning shell, which slides at you once
-it lands but leaves other enemies alone.
+it lands and, like any sliding shell, knocks out enemies in its way. On the ceiling neither
+touching one nor the star does anything to it and fireballs burst on it; the raccoon tail or a
+hammer knocks it out.
 
 The Fire Flower and the Starman work as in the ROM. A big player hitting a flower block
 gets a Fire Flower that rises out and stays on the block; touching it makes Fire Mario
@@ -467,7 +473,7 @@ Debug: `--level 82 --spawn-col 26` starts in the first pool.
 World 1's mini-fortress works as in the ROM, from the lava pits to Boom Boom. Podoboos
 drop into the lava, wait a random while, then leap back up to where they started, trailing
 embers, with a splash going in and coming out; touching one hurts (the star knocks it out).
-Roto-Discs circle their blocks, and only hurt. Dry Bones walks and turns at walls; stomped,
+Roto-Discs circle their blocks, and only hurt. Dry Bones walks and turns at walls; stomped (rising past it does nothing),
 it falls into a heap, shakes, and pulls itself together facing you; fireballs and the
 raccoon tail do nothing to it. Lava is a pit: fall in and the life is lost. The screen stops
 at the wall before the arena; the wooden door (Up in front of it) leads to the room where

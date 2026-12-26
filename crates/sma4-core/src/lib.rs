@@ -762,27 +762,32 @@ impl Game {
     /// facing (+0x60 bit 6) is last frame's (+0x23): by the speed's sign, at speed 0 by the
     /// facing. mGBA, 0x59: the camera of a whole clear and of runs back and forth, every
     /// frame, once the whirlwind's pull moves Mario 4 px in a frame it lags 1 px.
-    /// The ROM reads the speed this frame's update left; the port reads its own speed now,
-    /// the update before that (it differs only on frames the speed crosses a table step;
-    /// mGBA, World 2-2: a wood block bumped from the side turns the speed round, 38 to -16,
-    /// and the camera follows Mario back 1 px that frame).
+    /// The ROM scrolls after the move and the speed update, before the collision: speed and
+    /// facing are `Player::look_ahead`'s (mGBA, 0x040: turning round, the last px he drifts
+    /// on do not scroll).
+    /// During the tail whip (+0x6A), which turns him every few frames, only the speed's sign
+    /// counts, and the camera does not wait for a turn.
     // TODO(re): the look-ahead (+0x104 bit 7, 0x10), the offset +0xBE, and a whirlwind's
     // hold (0x03007820 + 9) and catch (0x030038C5), which steer it by the push.
     fn scroll_step(&mut self) {
         let (min_x, max_x) = self.scroll_limits();
         let w = SCREEN_W as i32;
         let target = (self.player.scroll_centre() - w / 2).clamp(min_x, max_x);
-        let speed = self.player.vx / player::UNIT + self.player.slope_push();
-        let facing = self.player.facing_left;
+        let v = self.player.scroll_vx() / player::UNIT + self.player.slope_push();
+        let facing = self.player.scroll_facing();
         let Some(mut s) = self.scroll.filter(|s| (target - s.x).abs() <= SCROLL_SNAP) else {
             self.scroll = Some(Scroll { x: target, screen: SCROLL_SCREEN, left: facing, facing, side: false });
             return;
         };
         // Screen x of the player's frame, as the ROM keeps it.
         let screen = SCROLL_SCREEN + target - s.x;
-        let v = speed;
-        if screen != SCROLL_SCREEN && facing == s.facing {
-            s.left = if v != 0 { v < 0 } else { facing };
+        let spin = self.player.whip != 0;
+        if screen != SCROLL_SCREEN {
+            if v != 0 && (spin || facing == s.facing) {
+                s.left = v < 0;
+            } else if !spin && facing == s.facing {
+                s.left = facing;
+            }
         }
         let near = (SCROLL_SCREEN - 1..=SCROLL_SCREEN + 1).contains(&s.screen);
         let step = SCROLL_SPEEDS[((v.unsigned_abs() >> 4) as usize).min(7)] + !near as i32;
@@ -790,7 +795,7 @@ impl Game {
         // Turning round (+0x60 != +0x23), 0x0809869C jumps past the x scroll to 0x080992A6
         // (unless he stands on an object, 0x030038C5): the camera waits a frame (mGBA, 0x18E
         // and 0x18F: each change between Left and Right held).
-        let d = if facing != s.facing && self.player.riding.is_none() {
+        let d = if facing != s.facing && !spin && self.player.riding.is_none() {
             0
         } else if screen > hi {
             s.side = false;
@@ -799,7 +804,8 @@ impl Game {
             s.side = true;
             (screen - lo).max(-step)
         } else {
-            s.side = s.left;
+            // Facing left at screen x 0x71 is the branch that scrolls right, by 0.
+            s.side = s.left && screen < hi;
             0
         };
         s.x = (s.x + d).clamp(min_x, max_x);
@@ -1547,12 +1553,15 @@ impl Game {
     fn step_carried(&mut self, b_held: bool) {
         let cam_x = self.camera().0;
         for e in &mut self.enemies {
+            let released = matches!(e.state, EnemyState::Carried(_)) && !b_held;
+            if released {
+                e.release(&self.level, &self.player);
+            }
             if e.woke_stuck {
                 let (x, y) = e.px();
                 self.status.popup(x, y, 5);
             }
-            if matches!(e.state, EnemyState::Carried(_)) && !b_held {
-                e.release(&self.player);
+            if released {
                 self.player.kick = player::KICK_POSE_FRAMES;
                 // 0x080436A0: from the shell's screen x.
                 self.sounds.push_at(sound::KICK, e.px().0 - cam_x);
@@ -2803,7 +2812,9 @@ impl Game {
         }
         self.step_water(held);
         // 0x0809869C, the scroll, is part of the player's update.
-        if !busy {
+        // Frozen (+0x40) he is only drawn (0x080A8000), so nothing scrolls either.
+        if !busy && !frozen {
+            self.player.look_ahead(self.input.held, &self.level, self.frame.wrapping_add(1));
             self.camera_zones.step(&self.player);
             self.scroll_step();
         }
@@ -3061,6 +3072,15 @@ impl Game {
     fn hold_objects(&mut self, frozen: bool) {
         self.player.riding = None;
         self.pause_objects();
+        // Their off-screen tests go on (0x08053704, 0x08042E2C, 0x0804448C before +0xBD1).
+        let (camera_x, counter, spawner) = (self.camera().0, self.frame.wrapping_add(1), &mut self.spawner);
+        self.enemies.retain(|e| {
+            let leaves = e.list_leaves(camera_x, counter);
+            if leaves && let Some(r) = e.record {
+                spawner.release(r);
+            }
+            !leaves && !e.dead_gone(camera_x)
+        });
         self.step_larry(true);
         if let Some(sky) = &mut self.sky {
             sky.step(self.rng.byte(0), self.dying.is_none());
@@ -3093,6 +3113,7 @@ impl Game {
         // List entries' y is absolute: one spawned while 0x18F's ceiling is down is that
         // much lower against the floor the port keeps still (mGBA, 0x18F: the Boo of col 30).
         let sunk = self.crusher.as_ref().map_or(0, |c| c.shift());
+        self.spawner.side = if self.autoscroll.is_none() { self.scroll.map(|s| s.side) } else { None };
         self.spawner.spawn(camera_x, &self.player, &mut self.enemies, &mut self.goomba_pipes, &taken);
         for e in &mut self.enemies[before..] {
             e.y += sunk * player::SUB;
@@ -3185,6 +3206,7 @@ impl Game {
         // moves across, 0x08049DE0, so never set) moves with its y step (0x03003876).
         let carry_dy = if self.autoscroll.is_some() && self.level.camera.mode != 1 { self.scroll_step.1 } else { 0 };
         let mut released = Vec::new();
+        enemies::meet(&mut self.enemies, level, camera, frame);
         self.enemies.retain_mut(|e| {
             e.spits_twice = twice;
             e.camera = camera;
@@ -3193,17 +3215,18 @@ impl Game {
             // 0x59: removed 0x40 px left of the camera).
             // The green Cheep Cheep's main 0x0805455C runs its test after the move (mGBA,
             // World 2-2), and so does the Dry Bones' 0x0806EDE8; the others' before.
-            // A sliding shell's main 0x080441A4 too.
-            let after = matches!(e.kind, enemies::GREEN_CHEEP | enemies::DRY_BONES) || e.state == EnemyState::Kicked;
+            // A shell's mains 0x080441A4 and 0x08043984 too.
+            let after = matches!(e.kind, enemies::GREEN_CHEEP | enemies::DRY_BONES) || matches!(e.state, EnemyState::Kicked | EnemyState::Shell(_));
             let mut gone = if matches!(e.kind, ship::BULLET_BILL | enemies::WHIRLWIND) {
                 e.leaves(camera.0, frame)
             } else if !after && e.list_leaves(camera.0, frame) {
                 released.extend(e.record);
                 true
             } else {
-                e.from_pipe && e.off_screen(camera)
+                e.dead_gone(camera.0) || e.from_pipe && e.off_screen(camera)
             };
             let alive = e.step(level, player, frame);
+            e.note_draw();
             if after && alive && !gone && e.list_leaves(camera.0, frame) {
                 released.extend(e.record);
                 gone = true;
@@ -3406,8 +3429,12 @@ impl Game {
         });
         self.player.stuck = self.micro_goombas.iter().filter(|m| m.stuck()).count() as u8;
         self.suit_losses.retain_mut(|s| s.step(camera));
-        for ((x, y), chain) in enemies::shell_hits(&mut self.enemies, frame) {
+        for ((x, y), chain, sounds) in enemies::shell_hits(&mut self.enemies, frame) {
             self.status.chain_popup(x, y, chain);
+            // 0x08042C10: 0x80 to 0x86 along the chain, from the shell's screen x.
+            if sounds {
+                self.sounds.push_at(sound::KICK + (chain + 1).min(7) as u8, x - camera.0);
+            }
         }
         // Sliding shells bump blocks they run into, like the player's head (0x08042EF8).
         let walls: Vec<(i32, i32)> = self.enemies.iter().filter_map(|e| e.wall_hit).collect();
@@ -3429,7 +3456,12 @@ impl Game {
             for e in &mut self.enemies {
                 if e.tail_hit(tail, &self.player) {
                     let (x, y) = e.px();
-                    self.status.chain_popup(x, y, self.player.stomp_chain);
+                    // 0x0804955C: sound 0x7F; points only for what it knocks out, not for a
+                    // Koopa or Buzzy turned into a shell.
+                    self.sounds.push_at(sound::KICK, x - camera.0);
+                    if !matches!(e.state, EnemyState::Shell(_)) {
+                        self.status.chain_popup(x, y, self.player.stomp_chain);
+                    }
                     self.hit_star = Some(wand::HitStar::at_tail(&self.player));
                 }
             }
@@ -3463,6 +3495,8 @@ impl Game {
                     self.status.chain_popup(x, y, self.player.stomp_chain + e.stomp_bonus());
                     self.player.stomp_chain += 1;
                 }
+                // 0x0804955C.
+                Contact::SlideKnock => self.sounds.push_at(sound::KICK, ex),
                 Contact::KickedFromAbove => {
                     self.sounds.push_at(sound::KICK, ex);
                     self.player.kick = player::KICK_POSE_FRAMES;
@@ -3470,7 +3504,13 @@ impl Game {
                     self.status.chain_popup(x, y, self.player.stomp_chain);
                     self.player.stomp_chain += 1;
                 }
-                Contact::HurtPlayer => hurt = true,
+                Contact::HurtPlayer => {
+                    hurt = true;
+                    // 0x08048D88 does nothing while he flashes (+0x3C).
+                    if self.invulnerable == 0 {
+                        e.turn_to(&self.player);
+                    }
+                }
                 // 0x080488E4: the star's own chain (+0x107), 100 points up to a 1-UP.
                 Contact::StarKill => {
                     self.sounds.push_at(sound::KICK, ex);
@@ -4909,6 +4949,23 @@ mod tests {
     }
 
     #[test]
+    fn the_camera_stays_while_mario_is_frozen() {
+        // +0x40: 0x080A8000 only draws him.
+        let mut g = arena();
+        g.enemies.clear();
+        g.player.x = 60 * TILE_PX * player::SUB;
+        for _ in 0..80 {
+            g.step(Buttons::RIGHT);
+        }
+        let at = g.camera();
+        g.freeze = 5;
+        for _ in 0..5 {
+            g.step(Buttons::RIGHT);
+            assert_eq!(g.camera(), at);
+        }
+    }
+
+    #[test]
     fn a_dry_bones_left_behind_comes_back_with_its_column_and_bands_hold_a_slot() {
         let (w, h) = (160, 27);
         let mut kinds = vec![TileKind::Empty; w * h];
@@ -4939,6 +4996,42 @@ mod tests {
         assert_eq!(g.spawner.band_slots().count(), 0, "the band went off screen too");
         walk(&mut g, Buttons::LEFT, &|g| !g.enemies.is_empty());
         assert_eq!(g.enemies[0].kind, enemies::DRY_BONES);
+    }
+
+    #[test]
+    fn a_buzzy_that_fell_into_a_pit_comes_back_with_its_column() {
+        let (w, h) = (160, 27);
+        let mut kinds = vec![TileKind::Empty; w * h];
+        for x in (0..w).filter(|x| !(30..33).contains(x)) {
+            kinds[25 * w + x] = TileKind::Solid;
+        }
+        let list = [sma4_assets::EnemySpawn { kind: enemies::BUZZY, col: 36, row: 24, extra: Default::default() }];
+        let mut g = Game::new();
+        g.enter_level(Level::from_kinds(w, h, &kinds).with_start_camera_y(272), (18 * TILE_PX, 23 * TILE_PX), &list);
+        g.set_time_limit(300);
+        let until = |g: &mut Game, held: Buttons, end: &dyn Fn(&Game) -> bool| {
+            for _ in 0..2000 {
+                g.invulnerable = 100;
+                g.step(held);
+                if end(g) {
+                    return;
+                }
+            }
+            panic!("never");
+        };
+        until(&mut g, Buttons::RIGHT, &|g| !g.enemies.is_empty());
+        let mut deepest = 0;
+        for _ in 0..2000 {
+            g.invulnerable = 100;
+            g.step(Buttons::empty());
+            let Some(e) = g.enemies.first() else { break };
+            deepest = e.px().1;
+        }
+        assert!(g.enemies.is_empty() && (0x1F0..0x204).contains(&deepest), "{deepest:x}");
+        // Its column goes out of the band and comes in again.
+        until(&mut g, Buttons::LEFT, &|g| g.camera().0 == 0);
+        until(&mut g, Buttons::RIGHT, &|g| !g.enemies.is_empty());
+        assert_eq!(g.enemies[0].kind, enemies::BUZZY);
     }
 
     #[test]
@@ -5472,6 +5565,48 @@ mod tests {
             kick += (g.player.pose() == player::Pose::Kick) as u32;
         }
         assert_eq!(kick, 12);
+    }
+
+    /// 0x080436A0 (mGBA, 0x040): let go, the shell starts from where the last frame held it,
+    /// the way Mario faces.
+    #[test]
+    fn a_shell_let_go_starts_where_it_was_held_and_goes_where_mario_faces() {
+        let mut g = shell_game();
+        walk_into_shell(&mut g, Buttons::B | Buttons::RIGHT);
+        for _ in 0..10 {
+            g.step(Buttons::B | Buttons::RIGHT);
+        }
+        let held = (g.enemies[0].x, g.enemies[0].y);
+        assert!(g.player.vx > 0);
+        // Turning on the frame B goes up: the shell is still on Mario's right.
+        g.step(Buttons::LEFT);
+        assert_eq!((g.enemies[0].x, g.enemies[0].y), held);
+        assert_eq!(g.enemies[0].state, EnemyState::Kicked);
+        assert!(g.player.facing_left && g.enemies[0].vx < 0);
+    }
+
+    /// 0x08043630 (mGBA, 0x040's stairs: 12 of 12): let go inside a wall, the shell is knocked
+    /// out on the spot, up at speed byte 0xC0, for 100 points.
+    #[test]
+    fn a_shell_let_go_in_a_wall_is_knocked_out() {
+        let mut g = shell_game();
+        walk_into_shell(&mut g, Buttons::B | Buttons::RIGHT);
+        for _ in 0..5 {
+            g.step(Buttons::B);
+        }
+        let (x, y) = g.enemies[0].px();
+        let at = ((x + 15) / TILE_PX, (y + 9) / TILE_PX);
+        let solid = (0..g.level.width as i32)
+            .flat_map(|tx| (0..g.level.height as i32).map(move |ty| (tx, ty)))
+            .find(|&(tx, ty)| g.level.at(tx, ty) == TileKind::Solid)
+            .and_then(|(tx, ty)| g.level.metatile(tx, ty))
+            .unwrap();
+        g.level.set_quiet(at.0, at.1, solid);
+        g.step(Buttons::empty());
+        let e = &g.enemies[0];
+        assert_eq!((e.state, e.vx, e.vy), (EnemyState::Dead, 0, -64 * 16));
+        assert_eq!(e.px().1, y);
+        assert_eq!(g.status.popups.len(), 1);
     }
 
     /// Without B the shell is kicked as before; turning round with it shows the turn pose
